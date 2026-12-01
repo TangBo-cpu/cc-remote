@@ -358,10 +358,10 @@ class _EffortGaugePainter extends CustomPainter {
     final rect = Rect.fromCircle(center: hub, radius: radius);
     final trackColor = enabled
         ? compact
-              ? palette.iconAccent.withValues(alpha: 0.24)
+              ? palette.composerControlInk.withValues(alpha: 0.24)
               : Color.lerp(palette.inactiveLight, palette.inactive, 0.22)!
         : palette.line;
-    final iconColor = palette.iconAccent;
+    final iconColor = compact ? palette.composerControlInk : palette.iconAccent;
     final activeColor = enabled ? iconColor : palette.inactiveLight;
     final inkColor = enabled ? iconColor : palette.inactive;
     final strokeWidth = compact ? 1.8 : 7.0;

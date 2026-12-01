@@ -4,6 +4,43 @@ import 'package:cc_remote/attachments.dart';
 
 import 'permission_mode.dart';
 
+enum CommandSource { builtin, skill, unknown }
+
+class CommandCatalogEntry {
+  const CommandCatalogEntry({
+    required this.name,
+    required this.source,
+    this.description = '',
+  });
+
+  final String name;
+  final CommandSource source;
+  final String description;
+
+  static Map<String, CommandCatalogEntry> fromWire(Object? raw) {
+    if (raw is! List) return {};
+    final entries = <String, CommandCatalogEntry>{};
+    for (final item in raw) {
+      if (item is! Map) continue;
+      final name = item['name'];
+      if (name is! String || name.trim().isEmpty) continue;
+      final description = item['description'];
+      entries[name] = CommandCatalogEntry(
+        name: name,
+        source: switch (item['source']) {
+          'builtin' => CommandSource.builtin,
+          'skill' => CommandSource.skill,
+          _ => CommandSource.unknown,
+        },
+        description: description is String
+            ? description.replaceAll(RegExp(r'\s+'), ' ').trim()
+            : '',
+      );
+    }
+    return entries;
+  }
+}
+
 class PairingPayload {
   const PairingPayload({
     required this.origin,
@@ -378,10 +415,148 @@ class RemoteSessionSearchResult {
 }
 
 String formatModelName(String model) {
-  final match = RegExp(r'^claude-([a-z]+)-(\d+)-(\d+)$').firstMatch(model);
-  if (match == null) return model;
-  final family = match.group(1)!;
-  return '${family[0].toUpperCase()}${family.substring(1)} ${match.group(2)}.${match.group(3)}';
+  final trimmed = model.trim();
+  if (trimmed.isEmpty) return model;
+  final formatted = _formatRecognizedModel(trimmed, compact: false);
+  return formatted ?? trimmed;
+}
+
+/// Formats a compact, pure-text model label for the floating composer capsule.
+/// Falls back to the engine name ('Codex' or 'Claude') when no model is set or reported yet.
+String formatComposerModelLabel({
+  required SessionEngine engine,
+  String? modelName,
+  String? selectedCodexModel,
+  String? selectedClaudeLabel,
+}) {
+  if (engine == SessionEngine.codex) {
+    final raw = (selectedCodexModel ?? modelName)?.trim();
+    if (raw == null || raw.isEmpty) return 'Codex';
+    final base = _stripModelNamespace(raw);
+    return _formatRecognizedModel(base, compact: true) ?? base;
+  }
+  final explicit = selectedClaudeLabel?.trim();
+  if (explicit != null && explicit.isNotEmpty) return explicit;
+  final raw = modelName?.trim();
+  if (raw == null || raw.isEmpty) return 'Claude';
+  final base = _stripModelNamespace(raw);
+  return _formatRecognizedModel(base, compact: true) ?? base;
+}
+
+String _stripModelNamespace(String raw) {
+  final slashIndex = raw.lastIndexOf('/');
+  final afterSlash = slashIndex >= 0 && slashIndex + 1 < raw.length
+      ? raw.substring(slashIndex + 1)
+      : raw;
+  return afterSlash.replaceFirst(
+    RegExp(r'^(?:(?:global|us|eu|apac)\.)?anthropic\.', caseSensitive: false),
+    '',
+  );
+}
+
+String _stripModelSnapshotSuffix(String raw) {
+  return raw
+      .replaceFirst(RegExp(r'-(?:\d{4}-\d{2}-\d{2}|\d{8})$'), '')
+      .replaceFirst(RegExp(r'-v\d+(?::\d+)?$', caseSensitive: false), '')
+      .replaceFirst(RegExp(r'-latest$', caseSensitive: false), '');
+}
+
+String _titleCaseToken(String token) {
+  if (token.isEmpty) return token;
+  final lower = token.toLowerCase();
+  if (lower == 'gpt' || lower == 'oss') return lower.toUpperCase();
+  if (RegExp(r'^\d+[bm]$', caseSensitive: false).hasMatch(token)) {
+    return token.toUpperCase();
+  }
+  return '${lower[0].toUpperCase()}${lower.substring(1)}';
+}
+
+String? _formatRecognizedModel(String input, {required bool compact}) {
+  // Keep provider-qualified custom IDs intact in full-name surfaces.
+  if (!compact && input.contains('/')) return null;
+
+  final normalized = _stripModelSnapshotSuffix(_stripModelNamespace(input));
+
+  // Claude 4 / 4.5 / 4.6 / 4.8 / 5 / 5.2 / 5.5 (Opus, Sonnet, Haiku, Fable, Mythos...)
+  final claude = RegExp(
+    r'^claude-([a-z]+)-(\d+)(?:-(\d+))?$',
+    caseSensitive: false,
+  ).firstMatch(normalized);
+  if (claude != null) {
+    final family = _titleCaseToken(claude.group(1)!);
+    final major = claude.group(2)!;
+    final minor = claude.group(3);
+    final version = minor == null ? major : '$major.$minor';
+    return '$family $version';
+  }
+
+  // OpenAI GPT-6 planetary tiers (gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-terra, gpt-6-luna)
+  // and GPT-5 / GPT-4 / Codex variants (gpt-5.4, gpt-5.3-codex, gpt-5.1-codex-max, gpt-5-thinking).
+  final gpt = RegExp(
+    r'^gpt-(\d+(?:\.\d+)?)(?:-([a-z0-9.]+(?:-[a-z0-9.]+)*))?$',
+    caseSensitive: false,
+  ).firstMatch(normalized);
+  if (gpt != null) {
+    final version = gpt.group(1)!;
+    final rest = gpt.group(2);
+    if (rest == null || rest.isEmpty) {
+      return 'GPT-$version';
+    }
+    final tokens = rest
+        .split('-')
+        .where((token) => token.isNotEmpty)
+        .toList(growable: false);
+    if (tokens.isEmpty) return 'GPT-$version';
+    if (!compact) {
+      final formattedTokens = tokens.map(_titleCaseToken).join(' ');
+      return 'GPT-$version $formattedTokens';
+    }
+    // Compact composer label drops the redundant "GPT-" prefix when a tier name follows.
+    final nonCodex = tokens
+        .where((token) => token.toLowerCase() != 'codex')
+        .toList(growable: false);
+    if (nonCodex.isEmpty) {
+      return '$version Codex';
+    }
+    final primaryTier = _titleCaseToken(nonCodex.first);
+    return '$version $primaryTier';
+  }
+
+  // OpenAI GPT-OSS open-weight models (e.g. gpt-oss-120b, gpt-oss-20b).
+  final gptOss = RegExp(
+    r'^gpt-oss(?:-([a-z0-9.]+))?$',
+    caseSensitive: false,
+  ).firstMatch(normalized);
+  if (gptOss != null) {
+    final size = gptOss.group(1);
+    if (size == null) return compact ? 'OSS' : 'GPT-OSS';
+    final formattedSize = _titleCaseToken(size);
+    return compact ? 'OSS $formattedSize' : 'GPT-OSS $formattedSize';
+  }
+
+  // Legacy codex-mini(-latest).
+  final codexMini = RegExp(
+    r'^codex-([a-z0-9]+)$',
+    caseSensitive: false,
+  ).firstMatch(normalized);
+  if (codexMini != null) {
+    return 'Codex ${_titleCaseToken(codexMini.group(1)!)}';
+  }
+
+  // OpenAI o-series reasoning models (o3, o3-pro, o4-mini).
+  final oSeries = RegExp(
+    r'^(o\d+)(?:-(pro|mini|high))?$',
+    caseSensitive: false,
+  ).firstMatch(normalized);
+  if (oSeries != null) {
+    final base = oSeries.group(1)!.toLowerCase();
+    final tier = oSeries.group(2)?.toLowerCase();
+    if (tier == null) return base;
+    if (tier == 'mini') return '$base-mini';
+    return '$base ${_titleCaseToken(tier)}';
+  }
+
+  return null;
 }
 
 class RemoteStatus {

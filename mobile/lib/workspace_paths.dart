@@ -137,9 +137,7 @@ class WorkspaceChangeEcho {
   final List<String> paths;
   final String? branch;
 
-  String get label => changeCount == 1
-      ? '改了 ${paths.first.split('/').last}'
-      : '改了 $changeCount 个文件';
+  String get label => '已修改 $changeCount 个文件';
 
   String get caption => '看 diff · 仅桌面工作区';
 
@@ -481,7 +479,7 @@ class WorkspacePathLink extends StatelessWidget {
   }
 }
 
-class WorkspaceChangeEchoChip extends StatelessWidget {
+class WorkspaceChangeEchoChip extends StatefulWidget {
   const WorkspaceChangeEchoChip({
     super.key,
     required this.echo,
@@ -489,82 +487,141 @@ class WorkspaceChangeEchoChip extends StatelessWidget {
   });
 
   final WorkspaceChangeEcho echo;
-  final VoidCallback onTap;
+  final ValueChanged<String?> onTap;
+
+  @override
+  State<WorkspaceChangeEchoChip> createState() =>
+      _WorkspaceChangeEchoChipState();
+}
+
+class _WorkspaceChangeEchoChipState extends State<WorkspaceChangeEchoChip> {
+  bool expanded = false;
+
+  @override
+  void didUpdateWidget(WorkspaceChangeEchoChip oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.echo != widget.echo) expanded = false;
+  }
 
   @override
   Widget build(BuildContext context) {
-    final radius = BorderRadius.circular(AppRadii.surface);
-    return SizedBox(
+    final palette = AppPalette.of(context);
+    final echo = widget.echo;
+    final paths = expanded ? echo.paths : echo.paths.take(3);
+    return Container(
       width: double.infinity,
-      child: Semantics(
-        button: true,
-        label: '${echo.label}，${echo.caption}',
-        child: SignalPressEffect(
-          builder: (context, pressed, child) => SignalAnimatedSurface(
-            duration: appPressAnimationDuration(context, pressed),
-            decoration: AppLiquidGlass.thin(
-              context: context,
-              borderRadius: radius,
-              pressed: pressed,
-            ),
-            child: child,
-          ),
-          child: Material(
-            color: Colors.transparent,
-            child: InkWell(
-              onTap: onTap,
-              borderRadius: radius,
-              child: Padding(
-                padding: const EdgeInsets.all(AppSpacing.sm),
-                child: Row(
-                  children: [
-                    SmartIcon(
-                      LucideIcons.gitCompare,
-                      size: AppIconSizes.inline,
-                      color: AppPalette.of(context).accentStrong,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            echo.label,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: AppPalette.of(context).ink,
-                              fontSize: 13,
-                              height: 1.25,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            echo.caption,
-                            style: TextStyle(
-                              color: AppPalette.of(context).muted,
-                              fontSize: 11,
-                              height: 1.25,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: AppSpacing.sm),
-                    SmartIcon(
-                      LucideIcons.chevronRight,
-                      size: AppIconSizes.inline,
-                      color: AppPalette.of(context).muted,
-                    ),
-                  ],
+      decoration: AppLiquidGlass.thin(
+        context: context,
+        borderRadius: BorderRadius.circular(AppRadii.surface),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Material(
+        color: Colors.transparent,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.sm,
+              ),
+              horizontalTitleGap: 8,
+              minLeadingWidth: AppIconSizes.inline,
+              minTileHeight: AppSizes.touchTarget,
+              leading: SmartIcon(
+                LucideIcons.gitCompare,
+                size: AppIconSizes.inline,
+                color: palette.accentStrong,
+              ),
+              title: Text(
+                echo.label,
+                style: TextStyle(
+                  color: palette.ink,
+                  fontSize: 13,
+                  height: 1.25,
+                  fontWeight: FontWeight.w700,
                 ),
               ),
+              subtitle: Text(
+                echo.caption,
+                style: TextStyle(
+                  color: palette.muted,
+                  fontSize: 11,
+                  height: 1.25,
+                ),
+              ),
+              trailing: Text(
+                '查看变更',
+                style: TextStyle(color: palette.ink, fontSize: 12),
+              ),
+              onTap: () => widget.onTap(null),
             ),
+            Divider(height: 1, color: palette.line),
+            for (final path in paths) _fileRow(context, path),
+            if (echo.paths.length > 3)
+              SizedBox(
+                width: double.infinity,
+                child: TextButton.icon(
+                  onPressed: () => setState(() => expanded = !expanded),
+                  icon: SmartIcon(
+                    expanded ? LucideIcons.chevronUp : LucideIcons.chevronDown,
+                    size: AppIconSizes.inline,
+                    color: palette.muted,
+                  ),
+                  label: Text(
+                    expanded ? '收起文件列表' : '展开其余 ${echo.paths.length - 3} 个文件',
+                  ),
+                  style: TextButton.styleFrom(foregroundColor: palette.muted),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _fileRow(BuildContext context, String path) {
+    final palette = AppPalette.of(context);
+    final separator = path.lastIndexOf('/');
+    final name = path.substring(separator + 1);
+    final directory = separator < 0 ? '工作区根目录' : path.substring(0, separator);
+    return Tooltip(
+      message: path,
+      child: ListTile(
+        key: ValueKey('workspace-change-file-$path'),
+        contentPadding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
+        dense: true,
+        minTileHeight: AppSizes.touchTarget,
+        title: Text(
+          name,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: palette.ink,
+            fontFamily: AppTypography.codeFontFamily,
+            fontFamilyFallback: AppTypography.codeFontFamilyFallback,
+            fontSize: 13,
+            height: 1.25,
+            fontWeight: FontWeight.w500,
           ),
         ),
+        subtitle: Text(
+          directory,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: palette.muted,
+            fontFamily: AppTypography.codeFontFamily,
+            fontFamilyFallback: AppTypography.codeFontFamilyFallback,
+            fontSize: 11,
+            height: 1.25,
+          ),
+        ),
+        trailing: SmartIcon(
+          LucideIcons.chevronRight,
+          size: AppIconSizes.inline,
+          color: palette.muted,
+        ),
+        onTap: () => widget.onTap(path),
       ),
     );
   }

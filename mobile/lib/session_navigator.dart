@@ -8,9 +8,66 @@ typedef SessionSearch =
       bool? archived,
     });
 
-// 保留聊天区域作为返回入口，圆角外侧延续侧栏底色。
+// 右侧保留聊天区域，点击即可收起左侧会话列表。
 const double _sessionSidebarMaxWidth = 400;
-const double _sessionSidebarChatStrip = 64;
+const double _sessionSidebarChatStrip = 48;
+
+class _SessionListSwipe extends StatefulWidget {
+  const _SessionListSwipe({
+    required this.direction,
+    required this.onSwipe,
+    required this.child,
+  });
+
+  final AxisDirection direction;
+  final VoidCallback? onSwipe;
+  final Widget child;
+
+  @override
+  State<_SessionListSwipe> createState() => _SessionListSwipeState();
+}
+
+class _SessionListSwipeState extends State<_SessionListSwipe> {
+  Offset? origin;
+  Offset offset = Offset.zero;
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.onSwipe == null) return widget.child;
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      excludeFromSemantics: true,
+      supportedDevices: MediaQuery.viewInsetsOf(context).bottom == 0
+          ? const {ui.PointerDeviceKind.touch}
+          : const <ui.PointerDeviceKind>{},
+      dragStartBehavior: DragStartBehavior.down,
+      onHorizontalDragStart: (details) {
+        origin = details.globalPosition;
+        offset = Offset.zero;
+      },
+      onHorizontalDragUpdate: (details) {
+        if (origin != null) offset = details.globalPosition - origin!;
+      },
+      onHorizontalDragEnd: (details) {
+        if (origin == null ||
+            MediaQuery.viewInsetsOf(context).bottom > 0 ||
+            ModalRoute.of(context)?.isCurrent == false) {
+          return;
+        }
+        origin = null;
+        final sign = widget.direction == AxisDirection.left ? -1.0 : 1.0;
+        final distance = offset.dx * sign;
+        final velocity = (details.primaryVelocity ?? 0) * sign;
+        if (offset.dx.abs() > offset.dy.abs() * 1.5 &&
+            (distance >= 70 || (distance >= 24 && velocity >= 700))) {
+          widget.onSwipe?.call();
+        }
+      },
+      onHorizontalDragCancel: () => origin = null,
+      child: widget.child,
+    );
+  }
+}
 
 Future<void> showSessionNavigator(
   BuildContext context, {
@@ -56,24 +113,6 @@ Future<void> showSessionNavigator(
       return Stack(
         children: [
           const SheetScrim(),
-          Positioned(
-            left: panelWidth,
-            right: 0,
-            top: 0,
-            bottom: 0,
-            child: IgnorePointer(
-              child: FadeTransition(
-                opacity: animation,
-                child: CustomPaint(
-                  key: const ValueKey('session-sidebar-edge'),
-                  painter: _SessionSidebarEdgePainter(
-                    AppPalette.of(pageContext).sessionSidebar,
-                    MediaQuery.paddingOf(pageContext),
-                  ),
-                ),
-              ),
-            ),
-          ),
           Align(
             alignment: Alignment.centerLeft,
             child: SizedBox(
@@ -93,53 +132,69 @@ Future<void> showSessionNavigator(
                           curve: AppMotion.enter,
                         ),
                       ),
-                  child: ListenableBuilder(
-                    listenable: Listenable.merge([
-                      catalogListenable,
-                      busyListenable,
-                    ]),
-                    builder: (_, _) {
-                      final catalog = catalogListenable?.value;
-                      return SessionNavigatorPage(
-                        projects: catalog?.projects ?? projects,
-                        sessions: catalog?.sessions ?? sessions,
-                        activeProjectId:
-                            catalog?.activeProjectId ?? activeProjectId,
-                        activeSessionId:
-                            viewingSessionId ??
-                            catalog?.activeSessionId ??
-                            activeSessionId,
-                        running: busyListenable?.value ?? running,
-                        onSelect: (id) {
-                          Navigator.pop(pageContext);
-                          onSelect(id);
-                        },
-                        onSearchResult: (result) {
-                          Navigator.pop(pageContext);
-                          onSearchResult(result);
-                        },
-                        onCreate: onCreate,
-                        busyListenable: busyListenable,
-                        onOpenDirectory: onOpenDirectory == null
-                            ? null
-                            : (engine) {
+                  child: SnapshotWhileAnimating(
+                    animation: animation,
+                    child: ClipRRect(
+                      borderRadius: const BorderRadius.horizontal(
+                        right: Radius.circular(AppRadii.overlay),
+                      ),
+                      child: ListenableBuilder(
+                        listenable: Listenable.merge([
+                          catalogListenable,
+                          busyListenable,
+                        ]),
+                        builder: (_, _) {
+                          final catalog = catalogListenable?.value;
+                          return _SessionListSwipe(
+                            direction: AxisDirection.left,
+                            onSwipe: isExpandedWindow(pageContext)
+                                ? null
+                                : () => unawaited(
+                                    Navigator.of(pageContext).maybePop(),
+                                  ),
+                            child: SessionNavigatorPage(
+                              projects: catalog?.projects ?? projects,
+                              sessions: catalog?.sessions ?? sessions,
+                              activeProjectId:
+                                  catalog?.activeProjectId ?? activeProjectId,
+                              activeSessionId:
+                                  viewingSessionId ??
+                                  catalog?.activeSessionId ??
+                                  activeSessionId,
+                              running: busyListenable?.value ?? running,
+                              onSelect: (id) {
                                 Navigator.pop(pageContext);
-                                onOpenDirectory(engine);
+                                onSelect(id);
                               },
-                        onRename: onRename,
-                        onSyncDesktop: onSyncDesktop == null
-                            ? null
-                            : () {
+                              onSearchResult: (result) {
                                 Navigator.pop(pageContext);
-                                onSyncDesktop();
+                                onSearchResult(result);
                               },
-                        onArchive: onArchive,
-                        onRestore: onRestore,
-                        onPin: onPin,
-                        onDelete: onDelete,
-                        onSearch: onSearch,
-                      );
-                    },
+                              onCreate: onCreate,
+                              busyListenable: busyListenable,
+                              onOpenDirectory: onOpenDirectory == null
+                                  ? null
+                                  : (engine) {
+                                      Navigator.pop(pageContext);
+                                      onOpenDirectory(engine);
+                                    },
+                              onRename: onRename,
+                              onSyncDesktop: onSyncDesktop == null
+                                  ? null
+                                  : () {
+                                      Navigator.pop(pageContext);
+                                      onSyncDesktop();
+                                    },
+                              onArchive: onArchive,
+                              onRestore: onRestore,
+                              onPin: onPin,
+                              onDelete: onDelete,
+                              onSearch: onSearch,
+                            ),
+                          );
+                        },
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -158,32 +213,25 @@ enum _SessionAction { details, pin, rename, archive, restore, delete }
 
 enum _SessionNavigatorAction { engine, archive, close }
 
-class _SessionSidebarEdgePainter extends CustomPainter {
-  const _SessionSidebarEdgePainter(this.color, this.padding);
+enum _SessionSignal {
+  attention('待授权'),
+  running('运行中');
 
-  final Color color;
-  final EdgeInsets padding;
+  const _SessionSignal(this.label);
 
-  @override
-  void paint(Canvas canvas, Size size) {
-    final chat = RRect.fromRectAndCorners(
-      Rect.fromLTRB(0, padding.top, size.width, size.height - padding.bottom),
-      topLeft: const Radius.circular(28),
-      bottomLeft: const Radius.circular(28),
-    );
-    canvas.drawPath(
-      Path.combine(
-        PathOperation.difference,
-        Path()..addRect(Offset.zero & size),
-        Path()..addRRect(chat),
-      ),
-      Paint()..color = color,
-    );
-  }
+  final String label;
 
-  @override
-  bool shouldRepaint(_SessionSidebarEdgePainter oldDelegate) =>
-      color != oldDelegate.color || padding != oldDelegate.padding;
+  static _SessionSignal? of(RemoteSessionSummary session) =>
+      session.needsAttention ? attention : (session.running ? running : null);
+
+  Color ink(AppPalette palette) =>
+      this == attention ? palette.warning : palette.activityThinking;
+
+  Color fill(AppPalette palette) => this == attention
+      ? palette.statusWarnSoft
+      : palette.activityThinking.withValues(
+          alpha: palette.brightness == Brightness.dark ? 0.17 : 0.12,
+        );
 }
 
 /// Persistent left rail for expanded windows (tablets). It reuses the modal
@@ -244,7 +292,7 @@ class SessionRail extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     return Material(
-      color: palette.surface,
+      color: palette.settingsCanvas,
       child: DecoratedBox(
         decoration: BoxDecoration(
           border: Border(right: BorderSide(color: palette.line, width: 1)),
@@ -344,6 +392,7 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
   bool searchOpen = false;
   bool projectsOpen = false;
   SessionEngine? engineFilter;
+  _SessionSignal? signalFilter;
   bool showArchived = false;
   bool searching = false;
   String? searchError;
@@ -356,6 +405,7 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
   List<RemoteSessionSummary>? filteredSessions;
   List<RemoteSessionSummary> pinnedSessions = [];
   List<RemoteSessionSummary> unpinnedSessions = [];
+  final signalCounts = <_SessionSignal, int>{};
   Map<String, RemoteProjectSummary>? projectIndex;
   Map<String, int>? unarchivedSessionCounts;
 
@@ -383,14 +433,20 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
   @override
   void didUpdateWidget(covariant SessionNavigatorPage oldWidget) {
     super.didUpdateWidget(oldWidget);
-    filteredSessions = null;
-    projectIndex = null;
-    unarchivedSessionCounts = null;
-    if (projectFilter != null &&
-        !widget.projects.any((project) => project.id == projectFilter)) {
-      projectFilter = null;
-      if (searchQuery.isNotEmpty) {
-        searchChanged(searchController.text, immediate: true);
+    if (!identical(oldWidget.sessions, widget.sessions)) {
+      filteredSessions = null;
+      unarchivedSessionCounts = null;
+    }
+    if (!identical(oldWidget.projects, widget.projects)) {
+      projectIndex = null;
+      if (projectFilter != null &&
+          !widget.projects.any((project) => project.id == projectFilter)) {
+        projectFilter = null;
+        signalFilter = null;
+        filteredSessions = null;
+        if (searchQuery.isNotEmpty) {
+          searchChanged(searchController.text, immediate: true);
+        }
       }
     }
   }
@@ -469,44 +525,6 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
     }
   }
 
-  Future<String?> pickProject({
-    required String? selected,
-    required bool allowAll,
-  }) {
-    return showAppOptionPicker<String>(
-      context,
-      builder: (sheetContext) => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const AppOptionSheetHeader(title: '选择项目'),
-          const SizedBox(height: 12),
-          if (allowAll)
-            AppOptionRow(
-              key: const ValueKey('project-all'),
-              leading: const Icon(PhosphorIconsRegular.folders),
-              title: '所有项目',
-              description: '',
-              boxedLeading: false,
-              showDisclosure: false,
-              selected: selected == null,
-              onTap: () => Navigator.pop(sheetContext, ''),
-            ),
-          for (final project in widget.projects)
-            AppOptionRow(
-              key: ValueKey('project-${project.id}'),
-              boxedLeading: false,
-              showDisclosure: false,
-              leading: const Icon(PhosphorIconsRegular.folder),
-              title: project.name,
-              description: project.path,
-              selected: selected == project.id,
-              onTap: () => Navigator.pop(sheetContext, project.id),
-            ),
-        ],
-      ),
-    );
-  }
-
   Future<void> chooseProjectFilter() async {
     searchFocus.unfocus();
     setState(() => projectsOpen = true);
@@ -515,175 +533,33 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
   Future<void> createSession() async {
     if (busy || widget.projects.isEmpty) return;
     searchFocus.unfocus();
-    var projectId =
+    final projectId =
         projectFilter ?? widget.activeProjectId ?? widget.projects.first.id;
-    var engine = activeEngine;
-    var creating = false;
-    String? error;
-    final created = await showAppOptionPicker<bool>(
-      context,
+    final engine = activeEngine;
+    final created = await showGeneralDialog<bool>(
+      context: context,
+      barrierColor: Colors.transparent,
+      useRootNavigator: false,
       requestFocus: false,
-      scrollContent: false,
-      builder: (sheetContext) => ListenableBuilder(
+      transitionDuration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : AppMotion.standard,
+      transitionBuilder: (_, _, _, child) => child,
+      pageBuilder: (_, _, _) => ListenableBuilder(
         listenable: Listenable.merge([widget.busyListenable]),
-        builder: (_, _) => StatefulBuilder(
-          builder: (sheetContext, update) {
-            final project = widget.projects
-                .where((item) => item.id == projectId)
-                .firstOrNull;
-            return PopScope(
-              canPop: !creating,
-              child: SingleChildScrollView(
-                padding: EdgeInsets.fromLTRB(
-                  4,
-                  8,
-                  4,
-                  12 + MediaQuery.viewInsetsOf(sheetContext).bottom,
-                ),
-                child: SafeArea(
-                  top: false,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Row(
-                        children: [
-                          const Expanded(
-                            child: Text(
-                              '新建会话',
-                              style: TextStyle(
-                                fontSize: 22,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: '关闭',
-                            onPressed: creating
-                                ? null
-                                : () => Navigator.pop(sheetContext),
-                            icon: const Icon(PhosphorIconsRegular.x),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 16),
-                      const Text('项目'),
-                      AppOptionRow(
-                        key: const ValueKey('create-project-picker'),
-                        selected: false,
-                        enabled: !creating,
-                        title: project?.name ?? '选择项目',
-                        description: project?.path ?? '',
-                        boxedLeading: false,
-                        leading: const Icon(PhosphorIconsRegular.folder),
-                        onTap: creating
-                            ? null
-                            : () async {
-                                final next = await pickProject(
-                                  selected: projectId,
-                                  allowAll: false,
-                                );
-                                if (next != null && sheetContext.mounted) {
-                                  update(() => projectId = next);
-                                }
-                              },
-                      ),
-                      if (widget.onOpenDirectory != null)
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: TextButton.icon(
-                            key: const ValueKey('open-computer-directory'),
-                            onPressed: creating
-                                ? null
-                                : () {
-                                    Navigator.pop(sheetContext);
-                                    widget.onOpenDirectory!(engine);
-                                  },
-                            icon: const Icon(
-                              PhosphorIconsRegular.folderOpen,
-                              size: 18,
-                            ),
-                            label: const Text('打开电脑目录'),
-                          ),
-                        ),
-                      const SizedBox(height: 16),
-                      const Text('引擎'),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          for (final option in SessionEngine.values)
-                            ChoiceChip(
-                              key: ValueKey(
-                                'session-engine-${option.wireName}',
-                              ),
-                              label: Text(option.displayName),
-                              selected: engine == option,
-                              onSelected: creating
-                                  ? null
-                                  : (_) => update(() => engine = option),
-                              materialTapTargetSize:
-                                  MaterialTapTargetSize.padded,
-                            ),
-                        ],
-                      ),
-                      if (error != null)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 12),
-                          child: Semantics(
-                            liveRegion: true,
-                            child: Text(
-                              error!,
-                              style: TextStyle(
-                                color: AppPalette.of(context).danger,
-                              ),
-                            ),
-                          ),
-                        ),
-                      const SizedBox(height: 24),
-                      FilledButton(
-                        key: const ValueKey('create-session-confirm'),
-                        onPressed: creating || busy
-                            ? null
-                            : () async {
-                                if (creating || busy) return;
-                                update(() {
-                                  creating = true;
-                                  error = null;
-                                });
-                                try {
-                                  await widget.onCreate(projectId, engine);
-                                  if (sheetContext.mounted) {
-                                    Navigator.pop(sheetContext, true);
-                                  }
-                                } catch (_) {
-                                  if (sheetContext.mounted) {
-                                    update(() {
-                                      creating = false;
-                                      error = '新建失败，请重试。所选项目与引擎已保留。';
-                                    });
-                                  }
-                                }
-                              },
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 12),
-                          child: Text(creating ? '正在新建…' : '新建会话'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            );
-          },
+        builder: (_, _) => _NewSessionSheet(
+          projects: widget.projects,
+          initialProjectId: projectId,
+          initialEngine: engine,
+          isBusy: () => busy,
+          onCreate: (id, engine) => widget.onCreate(id, engine),
+          onOpenDirectory: widget.onOpenDirectory,
         ),
       ),
     );
-    if (created == true &&
-        mounted &&
-        widget.onClose == null &&
-        Navigator.of(context).canPop()) {
+    if (created != true || !mounted) return;
+    if (signalFilter != null) setState(() => signalFilter = null);
+    if (widget.onClose == null && Navigator.of(context).canPop()) {
       Navigator.of(context).pop();
     }
   }
@@ -773,134 +649,87 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
     }
   }
 
-  Widget sessionMenuLabel(
-    IconData icon,
-    String label, {
-    bool enabled = true,
-    bool danger = false,
-  }) {
-    final palette = AppPalette.of(context);
-    return Row(
-      children: [
-        Icon(
-          icon,
-          size: AppIconSizes.control,
-          color: !enabled
-              ? palette.muted.withValues(alpha: 0.42)
-              : danger
-              ? palette.danger
-              : palette.muted,
-        ),
-        const SizedBox(width: 12),
-        Flexible(
-          child: Text(
-            label,
-            style: danger && enabled ? TextStyle(color: palette.danger) : null,
-          ),
-        ),
-      ],
-    );
-  }
-
-  PopupMenuButton<_SessionAction> sessionMenu(RemoteSessionSummary item) {
-    final palette = AppPalette.of(context);
-    return PopupMenuButton<_SessionAction>(
-      key: ValueKey('session-menu-${item.id}'),
-      tooltip: '${item.title} 的更多操作',
-      icon: Icon(
-        PhosphorIconsRegular.dotsThree,
-        size: 24,
-        color: palette.muted,
-      ),
-      onSelected: (action) => unawaited(handleAction(item, action)),
-      itemBuilder: (_) => sessionMenuItems(item),
-    );
-  }
-
   Future<void> showSessionActions(
-    RemoteSessionSummary item, {
-    Offset? position,
-  }) async {
+    RemoteSessionSummary item,
+    BuildContext anchor,
+  ) async {
     if (mutatingId != null) return;
-    final overlay =
-        Navigator.of(context).overlay!.context.findRenderObject()! as RenderBox;
-    final point =
-        position ?? overlay.localToGlobal(overlay.size.center(Offset.zero));
-    final local = overlay.globalToLocal(point);
-    final action = await showMenu<_SessionAction>(
-      context: context,
-      position: RelativeRect.fromSize(
-        Rect.fromLTWH(local.dx, local.dy, 0, 0),
-        overlay.size,
-      ),
-      items: sessionMenuItems(item),
+    final action = await showSessionGlassMenu<_SessionAction>(
+      context,
+      anchor: anchor,
+      label: '会话操作',
+      builder: (menuContext) {
+        final canMutate = !busy && !item.running;
+        final canArchive = (activeSessionCounts[item.projectId] ?? 0) > 1;
+
+        Widget row(
+          _SessionAction action,
+          IconData icon,
+          String label, {
+          bool enabled = true,
+          Color? color,
+        }) => SessionGlassMenuActionRow(
+          icon: icon,
+          label: label,
+          color: color,
+          onTap: enabled ? () => Navigator.pop(menuContext, action) : null,
+        );
+
+        return SessionGlassMenuPanel(
+          surfaceKey: const ValueKey('session-row-actions-popover'),
+          children: [
+            row(_SessionAction.details, PhosphorIconsRegular.info, '会话详情'),
+            if (!canMutate)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 4, 10, 8),
+                child: Text(
+                  '任务或附件操作中，暂不能整理会话',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: AppPalette.of(menuContext).muted,
+                  ),
+                ),
+              ),
+            row(
+              _SessionAction.pin,
+              item.pinned
+                  ? PhosphorIconsRegular.pushPinSlash
+                  : PhosphorIconsRegular.pushPin,
+              item.pinned ? '取消置顶' : '置顶',
+              enabled: canMutate,
+            ),
+            row(
+              _SessionAction.rename,
+              PhosphorIconsRegular.pencilSimple,
+              '重命名',
+              enabled: canMutate,
+            ),
+            if (item.archived)
+              row(
+                _SessionAction.restore,
+                PhosphorIconsRegular.arrowUUpLeft,
+                '恢复会话',
+                enabled: canMutate,
+              )
+            else
+              row(
+                _SessionAction.archive,
+                PhosphorIconsRegular.archive,
+                canArchive ? '归档' : '至少保留一个未归档会话',
+                enabled: canMutate && canArchive,
+              ),
+            row(
+              _SessionAction.delete,
+              PhosphorIconsRegular.trash,
+              '删除',
+              enabled: canMutate,
+              color: AppPalette.of(menuContext).danger,
+            ),
+          ],
+        );
+      },
     );
     if (mounted && action != null) await handleAction(item, action);
-  }
-
-  List<PopupMenuEntry<_SessionAction>> sessionMenuItems(
-    RemoteSessionSummary item,
-  ) {
-    final canMutate = !busy && !item.running;
-    final canArchive = (activeSessionCounts[item.projectId] ?? 0) > 1;
-    return [
-      PopupMenuItem(
-        value: _SessionAction.details,
-        child: sessionMenuLabel(PhosphorIconsRegular.info, '会话详情'),
-      ),
-      if (!canMutate)
-        const PopupMenuItem(enabled: false, child: Text('任务或附件操作中，暂不能整理会话')),
-      PopupMenuItem(
-        value: _SessionAction.pin,
-        enabled: canMutate,
-        child: sessionMenuLabel(
-          item.pinned
-              ? PhosphorIconsRegular.pushPinSlash
-              : PhosphorIconsRegular.pushPin,
-          item.pinned ? '取消置顶' : '置顶',
-          enabled: canMutate,
-        ),
-      ),
-      PopupMenuItem(
-        value: _SessionAction.rename,
-        enabled: canMutate,
-        child: sessionMenuLabel(
-          PhosphorIconsRegular.pencilSimple,
-          '重命名',
-          enabled: canMutate,
-        ),
-      ),
-      if (item.archived)
-        PopupMenuItem(
-          value: _SessionAction.restore,
-          enabled: canMutate,
-          child: sessionMenuLabel(
-            PhosphorIconsRegular.arrowUUpLeft,
-            '恢复会话',
-            enabled: canMutate,
-          ),
-        )
-      else
-        PopupMenuItem(
-          value: _SessionAction.archive,
-          enabled: canMutate && canArchive,
-          child: sessionMenuLabel(
-            PhosphorIconsRegular.archive,
-            canArchive ? '归档' : '至少保留一个未归档会话',
-            enabled: canMutate && canArchive,
-          ),
-        ),
-      PopupMenuItem(
-        value: _SessionAction.delete,
-        enabled: canMutate,
-        child: sessionMenuLabel(
-          PhosphorIconsRegular.trash,
-          '删除',
-          enabled: canMutate,
-          danger: true,
-        ),
-      ),
-    ];
   }
 
   DateTime? updatedDate(int timestamp) {
@@ -912,243 +741,354 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
     }
   }
 
-  Widget sessionRow(RemoteSessionSummary item) {
+  String updatedLabel(int timestamp) {
+    final date = updatedDate(timestamp);
+    if (date == null) return '暂无记录';
+    final now = DateTime.now();
+    final age = now.difference(date);
+    if (age.inMinutes < 1) return '刚刚';
+    if (age.inHours < 1) return '${age.inMinutes} 分钟前';
+    if (DateUtils.isSameDay(date, now)) return '${age.inHours} 小时前';
+    if (DateUtils.isSameDay(date, DateTime(now.year, now.month, now.day - 1))) {
+      return '昨天';
+    }
+    return '${date.year == now.year ? '' : '${date.year}/'}${date.month}/${date.day}';
+  }
+
+  Widget sessionRow(
+    RemoteSessionSummary item, {
+    required bool first,
+    required bool last,
+  }) {
     final palette = AppPalette.of(context);
     final active = item.id == widget.activeSessionId;
-    final status = item.needsAttention
-        ? '等待授权'
-        : item.running
-        ? '运行中'
-        : null;
-    return Semantics(
+    final signal = _SessionSignal.of(item);
+    return _SessionGroupRow(
+      first: first,
+      last: last,
       selected: active,
-      label:
-          '${projectName(item.projectId)}，${item.engine.label}'
-          '${item.archived ? '，已归档，只读查看' : ''}',
-      customSemanticsActions: {
-        const CustomSemanticsAction(label: '会话操作'): () =>
-            showSessionActions(item),
-      },
-      child: Tooltip(
-        message: active ? '当前会话' : item.title,
-        child: Material(
-          color: active ? palette.sessionSelection : Colors.transparent,
-          elevation: active ? 0.5 : 0,
-          shadowColor: Colors.black.withValues(alpha: 0.12),
-          surfaceTintColor: Colors.transparent,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(AppRadii.control),
-            side: BorderSide(
-              color: active
-                  ? MediaQuery.highContrastOf(context)
-                        ? palette.ink
-                        : palette.bubbleOutline
-                  : Colors.transparent,
-              width: MediaQuery.highContrastOf(context) ? 1 : 0.5,
-            ),
-          ),
-          child: GestureDetector(
-            onSecondaryTapDown: (details) =>
-                showSessionActions(item, position: details.globalPosition),
-            child: InkWell(
-              key: ValueKey('session-${item.id}'),
-              borderRadius: BorderRadius.circular(AppRadii.control),
-              onTap: mutatingId == null ? () => widget.onSelect(item.id) : null,
-              onLongPress: mutatingId == null
-                  ? () => showSessionActions(item)
-                  : null,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 52),
-                child: Padding(
-                  padding: const EdgeInsets.only(left: 8, right: 8),
-                  child: Row(
+      child: Builder(
+        builder: (rowContext) {
+          void openActions() => unawaited(showSessionActions(item, rowContext));
+          return Semantics(
+            selected: active,
+            label:
+                '${projectName(item.projectId)}，${item.engine.label}'
+                '${item.archived ? '，已归档，只读查看' : ''}',
+            customSemanticsActions: {
+              const CustomSemanticsAction(label: '会话操作'): openActions,
+            },
+            child: Tooltip(
+              message: active ? '当前会话' : item.title,
+              triggerMode: TooltipTriggerMode.manual,
+              child: InkWell(
+                key: ValueKey('session-${item.id}'),
+                onTap: mutatingId == null
+                    ? () => widget.onSelect(item.id)
+                    : null,
+                onLongPress: mutatingId == null ? openActions : null,
+                onSecondaryTap: mutatingId == null ? openActions : null,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 58),
+                  child: Stack(
+                    alignment: Alignment.centerLeft,
                     children: [
-                      Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 8),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                item.title,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 17,
-                                  height: 1.4,
-                                  fontWeight: active
-                                      ? FontWeight.w500
-                                      : FontWeight.w400,
-                                ),
-                              ),
-                              if (projectFilter == null)
-                                Text(
-                                  projectName(item.projectId),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: palette.muted,
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      if (status != null)
-                        Padding(
-                          padding: const EdgeInsets.only(left: 8),
-                          child: Tooltip(
-                            message: status,
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  item.needsAttention
-                                      ? PhosphorIconsRegular.shield
-                                      : PhosphorIconsRegular.clock,
-                                  size: 16,
-                                  color: item.needsAttention
-                                      ? palette.warning
-                                      : palette.link,
-                                ),
-                                if (item.needsAttention) ...[
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    '待授权',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: palette.warning,
-                                    ),
-                                  ),
-                                ],
-                              ],
+                      if (active)
+                        Positioned(
+                          left: 0,
+                          top: 10,
+                          bottom: 10,
+                          width: 3,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: palette.cta,
+                              borderRadius: BorderRadius.circular(2),
                             ),
                           ),
                         ),
-                      if (active)
-                        SizedBox.square(
-                          dimension: AppSizes.touchTarget,
-                          child: sessionMenu(item),
+                      Padding(
+                        padding: EdgeInsets.only(
+                          left: 12,
+                          right: active ? 2 : 12,
                         ),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 8,
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    LayoutBuilder(
+                                      builder: (context, constraints) => Row(
+                                        children: [
+                                          Expanded(
+                                            child: Text(
+                                              item.title,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontSize: 15,
+                                                color: palette.ink,
+                                                fontWeight: active
+                                                    ? FontWeight.w600
+                                                    : FontWeight.w500,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          ConstrainedBox(
+                                            constraints: BoxConstraints(
+                                              maxWidth:
+                                                  constraints.maxWidth * 0.4,
+                                            ),
+                                            child: Text(
+                                              updatedLabel(item.updatedAt),
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              textAlign: TextAlign.end,
+                                              style: TextStyle(
+                                                fontSize: 11.5,
+                                                color: palette.inactive,
+                                                fontFeatures: const [
+                                                  ui.FontFeature.tabularFigures(),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(height: 3),
+                                    Wrap(
+                                      spacing: 5,
+                                      runSpacing: 3,
+                                      crossAxisAlignment:
+                                          WrapCrossAlignment.center,
+                                      children: [
+                                        metadataPill(
+                                          item.engine == SessionEngine.codex
+                                              ? 'Codex'
+                                              : 'Claude',
+                                          fill: palette.settingsControlFill,
+                                          style: TextStyle(
+                                            color: palette.muted,
+                                            fontFamily:
+                                                AppTypography.codeFontFamily,
+                                            fontFamilyFallback: AppTypography
+                                                .codeFontFamilyFallback,
+                                          ),
+                                        ),
+                                        if (projectFilter == null)
+                                          Text(
+                                            projectName(item.projectId),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 11.5,
+                                              color: palette.muted,
+                                            ),
+                                          ),
+                                        if (signal != null)
+                                          metadataPill(
+                                            signal.label,
+                                            fill: signal.fill(palette),
+                                            style: TextStyle(
+                                              color: signal.ink(palette),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            if (active)
+                              Builder(
+                                builder: (anchor) => SizedBox.square(
+                                  dimension: AppSizes.touchTarget,
+                                  child: IconButton(
+                                    key: ValueKey('session-menu-${item.id}'),
+                                    tooltip: '${item.title} 的更多操作',
+                                    onPressed: mutatingId == null
+                                        ? () => showSessionActions(item, anchor)
+                                        : null,
+                                    icon: const Icon(
+                                      PhosphorIconsRegular.dotsThree,
+                                      size: 21,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ),
                     ],
                   ),
                 ),
               ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }
 
+  Widget metadataPill(
+    String label, {
+    required Color fill,
+    required TextStyle style,
+  }) => DecoratedBox(
+    decoration: BoxDecoration(
+      color: fill,
+      borderRadius: BorderRadius.circular(5),
+    ),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+      child: Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: style.copyWith(fontSize: 10.5, height: 1.1),
+      ),
+    ),
+  );
+
   Widget sectionTitle(String label) => Padding(
-    padding: const EdgeInsets.fromLTRB(8, 20, 8, 10),
+    padding: const EdgeInsets.fromLTRB(4, 12, 0, 6),
     child: Semantics(
       header: true,
       child: Text(
         label,
         style: TextStyle(
-          fontSize: 13,
-          fontWeight: FontWeight.w500,
+          fontSize: 12,
+          fontWeight: FontWeight.w600,
           color: AppPalette.of(context).muted,
         ),
       ),
     ),
   );
 
-  Widget emptyState(String title, String description, {bool clear = false}) =>
-      ListView(
-        padding: const EdgeInsets.fromLTRB(8, 24, 8, 24),
-        children: [
-          Text(
-            title,
-            style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w500),
+  Widget emptyState(
+    String title,
+    String description, {
+    bool clear = false,
+    double bottomPadding = 24,
+  }) => ListView(
+    padding: EdgeInsets.fromLTRB(8, 24, 8, bottomPadding),
+    children: [
+      Text(
+        title,
+        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w500),
+      ),
+      const SizedBox(height: 8),
+      Text(
+        description,
+        style: TextStyle(fontSize: 13, color: AppPalette.of(context).muted),
+      ),
+      if (clear)
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton(
+            key: const ValueKey('session-filter-clear'),
+            onPressed: () => updateFilters(() {
+              projectFilter = null;
+              engineFilter = null;
+              signalFilter = null;
+            }),
+            child: const Text('清除筛选'),
           ),
-          const SizedBox(height: 8),
-          Text(
-            description,
-            style: TextStyle(fontSize: 13, color: AppPalette.of(context).muted),
-          ),
-          if (clear)
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton(
-                key: const ValueKey('session-filter-clear'),
-                onPressed: () => updateFilters(() {
-                  projectFilter = null;
-                  engineFilter = null;
-                }),
-                child: const Text('清除筛选'),
-              ),
-            ),
-        ],
-      );
+        ),
+    ],
+  );
 
-  Widget sessionList() {
-    if (filteredSessions == null) {
-      final sessions =
-          widget.sessions
-              .where(
-                (item) =>
-                    item.archived == showArchived &&
-                    (projectFilter == null ||
-                        item.projectId == projectFilter) &&
-                    (engineFilter == null || item.engine == engineFilter),
-              )
-              .toList()
-            ..sort((a, b) {
-              final order = b.updatedAt.compareTo(a.updatedAt);
-              return order != 0 ? order : a.id.compareTo(b.id);
-            });
-      filteredSessions = sessions;
-      pinnedSessions = sessions.where((item) => item.pinned).toList();
-      unpinnedSessions = sessions.where((item) => !item.pinned).toList();
+  void prepareScopedSessions() {
+    if (filteredSessions != null) return;
+    final sessions =
+        widget.sessions
+            .where(
+              (item) =>
+                  item.archived == showArchived &&
+                  (projectFilter == null || item.projectId == projectFilter) &&
+                  (engineFilter == null || item.engine == engineFilter),
+            )
+            .toList()
+          ..sort((a, b) {
+            final order = b.updatedAt.compareTo(a.updatedAt);
+            return order != 0 ? order : a.id.compareTo(b.id);
+          });
+    filteredSessions = sessions;
+    pinnedSessions = [];
+    unpinnedSessions = [];
+    signalCounts.clear();
+    for (final session in sessions) {
+      (session.pinned ? pinnedSessions : unpinnedSessions).add(session);
+      if (_SessionSignal.of(session) case final signal? when !showArchived) {
+        signalCounts[signal] = (signalCounts[signal] ?? 0) + 1;
+      }
     }
+    if (!signalCounts.containsKey(signalFilter)) signalFilter = null;
+  }
+
+  Widget sessionList({required double bottomPadding}) {
     final sessions = filteredSessions!;
     if (sessions.isEmpty) {
       return emptyState(
         showArchived ? '没有已归档的会话' : '没有符合条件的会话',
         showArchived ? '归档后会话会保留在这里，可随时查看或恢复。' : '试试其他筛选条件，或新建会话。',
         clear: projectFilter != null || engineFilter != null,
+        bottomPadding: bottomPadding,
       );
     }
-    final rows = <Widget Function()>[];
-    if (showArchived) {
-      rows.addAll(
-        sessions.map(
-          (item) =>
-              () => sessionRow(item),
+    final signal = showArchived || searchOpen ? null : signalFilter;
+    final groups = showArchived
+        ? [(null, sessions)]
+        : [('置顶', pinnedSessions), ('最近', unpinnedSessions)];
+    final rows = [
+      for (final (label, items) in groups)
+        (
+          label,
+          signal == null
+              ? items
+              : items
+                    .where((item) => _SessionSignal.of(item) == signal)
+                    .toList(),
         ),
-      );
-    } else {
-      if (pinnedSessions.isNotEmpty) {
-        rows.add(() => sectionTitle('置顶'));
-        rows.addAll(
-          pinnedSessions.map(
-            (item) =>
-                () => sessionRow(item),
-          ),
-        );
-      }
-      if (unpinnedSessions.isNotEmpty) {
-        rows.add(() => sectionTitle('最近'));
-        rows.addAll(
-          unpinnedSessions.map(
-            (item) =>
-                () => sessionRow(item),
-          ),
-        );
-      }
-    }
+    ].where((group) => group.$2.isNotEmpty).toList();
     return ListView.builder(
       key: PageStorageKey(
-        'session-list-$showArchived-$projectFilter-$engineFilter${searchOpen ? '-search' : ''}',
+        'session-list-$showArchived-$projectFilter-$engineFilter'
+        '${searchOpen ? '-search' : ''}${signal == null ? '' : '-${signal.name}'}',
       ),
-      padding: const EdgeInsets.only(bottom: 20),
+      padding: EdgeInsets.only(
+        top: showArchived ? 8 : 0,
+        bottom: bottomPadding,
+      ),
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      itemCount: rows.length,
-      itemBuilder: (_, index) => rows[index](),
+      itemCount: rows.fold<int>(
+        0,
+        (count, group) => count + group.$2.length + (group.$1 == null ? 0 : 1),
+      ),
+      itemBuilder: (_, index) {
+        for (final (label, items) in rows) {
+          if (label != null) {
+            if (index == 0) return sectionTitle(label);
+            index--;
+          }
+          if (index < items.length) {
+            return sessionRow(
+              items[index],
+              first: index == 0,
+              last: index == items.length - 1,
+            );
+          }
+          index -= items.length;
+        }
+        return null;
+      },
     );
   }
 
@@ -1284,260 +1224,430 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
     );
   }
 
-  Widget navigatorMenu() => PopupMenuButton<_SessionNavigatorAction>(
-    key: const ValueKey('session-options-menu'),
-    tooltip: '更多会话选项',
-    enabled: mutatingId == null,
-    icon: Icon(
-      PhosphorIconsRegular.dotsThree,
-      size: 28,
-      color: AppPalette.of(context).muted,
+  Widget navigatorMenu() => Builder(
+    builder: (anchor) => _SessionIconButton(
+      key: const ValueKey('session-options-menu'),
+      tooltip: '更多会话选项',
+      icon: PhosphorIconsRegular.dotsThree,
+      onPressed: mutatingId == null ? () => openNavigatorMenu(anchor) : null,
     ),
-    onSelected: (action) {
-      switch (action) {
-        case _SessionNavigatorAction.engine:
-          unawaited(chooseEngineFilter());
-        case _SessionNavigatorAction.archive:
-          closeSearch();
-          updateFilters(() => showArchived = !showArchived);
-        case _SessionNavigatorAction.close:
-          if (widget.onClose != null) {
-            widget.onClose!();
-          } else {
-            Navigator.pop(context);
-          }
-      }
-    },
-    itemBuilder: (_) => [
-      PopupMenuItem(
-        key: const ValueKey('session-engine-filter'),
-        value: _SessionNavigatorAction.engine,
-        child: sessionMenuLabel(PhosphorIconsRegular.funnelSimple, '筛选引擎'),
-      ),
-      PopupMenuItem(
-        key: const ValueKey('session-archive-toggle'),
-        value: _SessionNavigatorAction.archive,
-        child: sessionMenuLabel(
-          PhosphorIconsRegular.archive,
-          showArchived ? '最近会话' : '已归档会话',
-        ),
-      ),
-      PopupMenuItem(
-        key: const ValueKey('session-drawer-close'),
-        value: _SessionNavigatorAction.close,
-        child: sessionMenuLabel(PhosphorIconsRegular.x, '收起会话列表'),
-      ),
-    ],
   );
 
-  Widget navigationRow({
-    required Key key,
-    required IconData icon,
-    required String title,
-    VoidCallback? onTap,
-    bool disclosure = false,
-  }) => InkWell(
-    key: key,
-    onTap: onTap,
-    borderRadius: BorderRadius.circular(AppRadii.control),
-    child: ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 54),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-        child: Row(
+  Future<void> openNavigatorMenu(BuildContext anchor) async {
+    final action = await showSessionGlassMenu<_SessionNavigatorAction>(
+      context,
+      anchor: anchor,
+      label: '更多会话选项',
+      builder: (menuContext) {
+        final palette = AppPalette.of(menuContext);
+        final highContrast = MediaQuery.highContrastOf(menuContext);
+        return SessionGlassMenuPanel(
+          surfaceKey: const ValueKey('session-options-popover'),
           children: [
-            Icon(
-              icon,
-              size: 24,
-              color: onTap == null
-                  ? AppPalette.of(context).inactive
-                  : AppPalette.of(context).messageMuted,
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                title,
-                maxLines: 1,
+            SessionGlassMenuActionRow(
+              key: const ValueKey('session-engine-filter'),
+              icon: PhosphorIconsRegular.funnelSimple,
+              label: '筛选引擎',
+              trailing: Text(
+                engineFilter?.displayName ?? '全部',
+                maxLines: 2,
                 overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 17,
-                  height: 1.35,
-                  color: onTap == null ? AppPalette.of(context).inactive : null,
-                ),
+                textAlign: TextAlign.end,
+                style: TextStyle(color: palette.muted, fontSize: 12),
               ),
+              onTap: () =>
+                  Navigator.pop(menuContext, _SessionNavigatorAction.engine),
             ),
-            if (disclosure)
-              Icon(
-                PhosphorIconsRegular.caretRight,
-                size: 14,
-                color: AppPalette.of(context).muted,
-              ),
+            SessionGlassMenuActionRow(
+              key: const ValueKey('session-archive-toggle'),
+              icon: PhosphorIconsRegular.archive,
+              label: showArchived ? '最近会话' : '已归档会话',
+              onTap: () =>
+                  Navigator.pop(menuContext, _SessionNavigatorAction.archive),
+            ),
+            Divider(
+              height: 5,
+              thickness: highContrast ? 1 : 0.5,
+              indent: 8,
+              endIndent: 8,
+              color: highContrast ? palette.lineStrong : palette.line,
+            ),
+            SessionGlassMenuActionRow(
+              key: const ValueKey('session-drawer-close'),
+              icon: PhosphorIconsRegular.x,
+              label: '收起会话列表',
+              onTap: () =>
+                  Navigator.pop(menuContext, _SessionNavigatorAction.close),
+            ),
           ],
-        ),
+        );
+      },
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case _SessionNavigatorAction.engine:
+        await chooseEngineFilter();
+      case _SessionNavigatorAction.archive:
+        closeSearch();
+        updateFilters(() => showArchived = !showArchived);
+      case _SessionNavigatorAction.close:
+        if (widget.onClose != null) {
+          widget.onClose!();
+        } else {
+          Navigator.pop(context);
+        }
+    }
+  }
+
+  Widget projectSwitcher() {
+    final palette = AppPalette.of(context);
+    return TextButton(
+      key: const ValueKey('open-project-browser'),
+      onPressed: mutatingId == null ? chooseProjectFilter : null,
+      style: TextButton.styleFrom(
+        minimumSize: const Size(0, AppSizes.touchTarget),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        backgroundColor: palette.settingsControlFill,
+        disabledBackgroundColor: palette.settingsControlFill,
+        foregroundColor: palette.ink,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
-    ),
-  );
+      child: Row(
+        children: [
+          const Icon(PhosphorIconsRegular.folder, size: 17),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              projectName(projectFilter),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+          const SizedBox(width: 4),
+          const Icon(PhosphorIconsRegular.caretDown, size: 13),
+        ],
+      ),
+    );
+  }
 
   Widget projectBrowser() {
     final palette = AppPalette.of(context);
-    return ListView(
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(8, 8, 8, 20),
-          child: Text(
-            '查看哪个项目的会话',
-            style: TextStyle(fontSize: 13, color: palette.muted),
+    return ListView.builder(
+      key: const PageStorageKey('session-projects'),
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 20),
+      itemCount: widget.projects.length + 1,
+      itemBuilder: (_, index) {
+        final project = index == 0 ? null : widget.projects[index - 1];
+        final selected = projectFilter == project?.id;
+        return _SessionGroupRow(
+          first: index == 0,
+          last: index == widget.projects.length,
+          selected: selected,
+          child: ListTile(
+            key: ValueKey('project-${project?.id ?? 'all'}'),
+            selected: selected,
+            selectedColor: palette.ink,
+            minTileHeight: 58,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 4,
+            ),
+            leading: Icon(
+              project == null
+                  ? PhosphorIconsRegular.folders
+                  : PhosphorIconsRegular.folder,
+              size: 20,
+              color: palette.muted,
+            ),
+            title: Text(
+              project?.name ?? '全部项目',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+            subtitle: project == null
+                ? null
+                : Text(
+                    project.path,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12, color: palette.muted),
+                  ),
+            trailing: selected
+                ? Icon(
+                    PhosphorIconsRegular.check,
+                    size: 18,
+                    color: palette.link,
+                  )
+                : null,
+            onTap: () => updateFilters(() {
+              if (projectFilter != project?.id) signalFilter = null;
+              projectFilter = project?.id;
+              projectsOpen = false;
+            }),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget sessionSignalPill(_SessionSignal signal) {
+    final palette = AppPalette.of(context);
+    final count = signalCounts[signal] ?? 0;
+    final selected = signalFilter == signal;
+    final enabled = count > 0 && mutatingId == null;
+    final ink = signal.ink(palette);
+    final fill = signal.fill(palette);
+    final highContrast = MediaQuery.highContrastOf(context);
+    return Semantics(
+      selected: selected,
+      label: '$count 条${signal.label}会话',
+      child: FilledButton(
+        key: ValueKey('session-signal-${signal.name}'),
+        style: FilledButton.styleFrom(
+          foregroundColor: palette.ink,
+          backgroundColor: fill,
+          disabledBackgroundColor: palette.settingsControlFill,
+          disabledForegroundColor: palette.inactive,
+          minimumSize: const Size(0, 32),
+          tapTargetSize: MaterialTapTargetSize.padded,
+          visualDensity: VisualDensity.standard,
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          shape: const StadiumBorder(),
+          side: selected
+              ? BorderSide(color: ink, width: 1.25)
+              : highContrast
+              ? BorderSide(color: palette.lineStrong)
+              : BorderSide.none,
+          textStyle: Theme.of(context).textTheme.labelLarge?.copyWith(
+            fontSize: 12,
+            fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
           ),
         ),
-        for (final project in <RemoteProjectSummary?>[null, ...widget.projects])
-          Material(
-            color: projectFilter == project?.id
-                ? palette.sessionSelection
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(AppRadii.control),
-            child: ListTile(
-              key: ValueKey('project-${project?.id ?? 'all'}'),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(AppRadii.control),
-              ),
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 8,
-                vertical: 4,
-              ),
-              leading: Icon(
-                project == null
-                    ? PhosphorIconsRegular.folders
-                    : PhosphorIconsRegular.folder,
-                size: 24,
-                color: palette.messageMuted,
-              ),
-              title: Text(
-                project?.name ?? '全部项目',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-              subtitle: project == null
-                  ? null
-                  : Text(
-                      project.path,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12, color: palette.muted),
+        onPressed: enabled
+            ? () => setState(() => signalFilter = selected ? null : signal)
+            : null,
+        child: ExcludeSemantics(
+          child: Wrap(
+            spacing: 5,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (signal == _SessionSignal.running)
+                TickerMode(
+                  enabled: count > 0,
+                  child: ThinkingOrbIcon(
+                    size: 14,
+                    color: enabled ? ink : palette.inactive,
+                  ),
+                )
+              else
+                Container(
+                  width: 14,
+                  height: 14,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: ink.withValues(alpha: 0.14),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Container(
+                    width: 5.5,
+                    height: 5.5,
+                    decoration: BoxDecoration(
+                      color: enabled ? ink : palette.inactive,
+                      shape: BoxShape.circle,
                     ),
-              trailing: projectFilter == project?.id
-                  ? Icon(
-                      PhosphorIconsRegular.check,
-                      size: 18,
-                      color: palette.link,
-                    )
-                  : null,
-              onTap: () => updateFilters(() {
-                projectFilter = project?.id;
-                projectsOpen = false;
-              }),
-            ),
+                  ),
+                ),
+              Text(signal.label),
+              RollingNumber(
+                text: count > 99 ? '99+' : '$count',
+                value: count,
+                reserve: '88+',
+                style: TextStyle(
+                  fontFamily: AppTypography.codeFontFamily,
+                  fontFamilyFallback: AppTypography.codeFontFamilyFallback,
+                ),
+              ),
+            ],
           ),
-      ],
+        ),
+      ),
     );
   }
 
   Widget header() {
-    if (projectsOpen || searchOpen || showArchived) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(8, 12, 14, 12),
-        child: Row(
-          children: [
-            IconButton(
+    final palette = AppPalette.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+      child: Row(
+        children: [
+          if (projectsOpen || searchOpen || showArchived) ...[
+            _SessionIconButton(
               key: const ValueKey('session-view-back'),
               tooltip: '返回会话列表',
-              onPressed: mutatingId != null
-                  ? null
-                  : () {
-                      if (projectsOpen) {
-                        setState(() => projectsOpen = false);
-                      } else if (searchOpen) {
-                        closeSearch();
-                      } else {
-                        updateFilters(() => showArchived = false);
-                      }
-                    },
-              icon: const Icon(PhosphorIconsRegular.caretLeft),
+              icon: PhosphorIconsRegular.caretLeft,
+              onPressed: mutatingId == null ? backToSessionList : null,
             ),
             const SizedBox(width: 4),
             Expanded(
               child: searchOpen && !projectsOpen
-                  ? TextField(
-                      key: const ValueKey('session-search-field'),
-                      controller: searchController,
-                      focusNode: searchFocus,
-                      textInputAction: TextInputAction.search,
-                      style: const TextStyle(fontSize: 16),
-                      onChanged: searchChanged,
-                      onSubmitted: (value) =>
-                          searchChanged(value, immediate: true),
-                      decoration: InputDecoration(
-                        hintText: '搜索标题与消息',
-                        filled: false,
-                        border: const UnderlineInputBorder(),
-                        enabledBorder: UnderlineInputBorder(
-                          borderSide: BorderSide(
-                            color: AppPalette.of(context).lineStrong,
-                          ),
+                  ? searchField()
+                  : Semantics(
+                      header: true,
+                      child: Text(
+                        projectsOpen ? '选择项目' : '已归档',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 17,
+                          fontWeight: FontWeight.w600,
+                          color: palette.ink,
                         ),
-                        contentPadding: const EdgeInsets.symmetric(
-                          vertical: 12,
-                          horizontal: 4,
-                        ),
-                        suffixIcon: searchController.text.isEmpty
-                            ? null
-                            : IconButton(
-                                key: const ValueKey('session-search-clear'),
-                                tooltip: '清除搜索',
-                                onPressed: () {
-                                  searchController.clear();
-                                  searchChanged('');
-                                },
-                                icon: const Icon(
-                                  PhosphorIconsRegular.x,
-                                  size: 18,
-                                ),
-                              ),
-                      ),
-                    )
-                  : Text(
-                      projectsOpen ? '选择项目' : '已归档',
-                      style: const TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.w500,
                       ),
                     ),
             ),
-            if (!searchOpen && !projectsOpen) navigatorMenu(),
+            if (showArchived && !searchOpen && !projectsOpen) navigatorMenu(),
+          ] else ...[
+            Expanded(child: projectSwitcher()),
+            const SizedBox(width: 4),
+            if (widget.onSyncDesktop != null)
+              _SessionIconButton(
+                key: const ValueKey('open-native-session-picker'),
+                tooltip: '同步电脑会话',
+                icon: PhosphorIconsRegular.arrowsClockwise,
+                onPressed: busy ? null : widget.onSyncDesktop,
+              ),
+            navigatorMenu(),
           ],
-        ),
-      );
+        ],
+      ),
+    );
+  }
+
+  void backToSessionList() {
+    if (projectsOpen) {
+      setState(() => projectsOpen = false);
+    } else if (searchOpen) {
+      closeSearch();
+    } else if (showArchived) {
+      updateFilters(() => showArchived = false);
     }
+  }
+
+  Widget searchField() {
+    final palette = AppPalette.of(context);
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(12),
+      borderSide: MediaQuery.highContrastOf(context)
+          ? BorderSide(color: palette.lineStrong)
+          : BorderSide.none,
+    );
+    return TextField(
+      key: const ValueKey('session-search-field'),
+      controller: searchController,
+      focusNode: searchFocus,
+      textInputAction: TextInputAction.search,
+      style: const TextStyle(fontSize: 15),
+      onChanged: searchChanged,
+      onSubmitted: (value) => searchChanged(value, immediate: true),
+      decoration: InputDecoration(
+        hintText: '搜索标题与消息',
+        filled: true,
+        fillColor: palette.settingsControlFill,
+        border: border,
+        enabledBorder: border,
+        focusedBorder: border.copyWith(
+          borderSide: BorderSide(color: palette.link),
+        ),
+        contentPadding: const EdgeInsets.symmetric(
+          vertical: 12,
+          horizontal: 12,
+        ),
+        suffixIcon: searchController.text.isEmpty
+            ? null
+            : IconButton(
+                key: const ValueKey('session-search-clear'),
+                tooltip: '清除搜索',
+                onPressed: () {
+                  searchController.clear();
+                  searchChanged('');
+                },
+                icon: const Icon(PhosphorIconsRegular.x, size: 18),
+              ),
+      ),
+    );
+  }
+
+  Widget thumbDock(bool canCreate) {
+    final palette = AppPalette.of(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(24, 20, 14, 12),
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
       child: Row(
         children: [
           Expanded(
-            child: Semantics(
-              header: true,
-              child: const Text(
-                'CC Remote',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 24,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: -.5,
+            child: ChatGlass(
+              shape: const StadiumBorder(),
+              material: ChatGlassMaterial.clearRim,
+              blurWhileScrolling: true,
+              child: TextButton(
+                key: const ValueKey('session-search-open'),
+                onPressed: mutatingId == null ? openSearch : null,
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(0, AppSizes.touchTarget),
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  foregroundColor: palette.ink,
+                  shape: const StadiumBorder(),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(PhosphorIconsRegular.magnifyingGlass, size: 18),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        '搜索会话',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  ],
                 ),
               ),
             ),
           ),
-          navigatorMenu(),
+          const SizedBox(width: 12),
+          SignalPressEffect(
+            enabled: canCreate,
+            child: SizedBox.square(
+              dimension: AppSizes.touchTarget,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  boxShadow: canCreate
+                      ? AppElevation.surfaceCard(context: context)
+                      : null,
+                ),
+                child: IconButton.filled(
+                  key: const ValueKey('create-session'),
+                  tooltip: '新建会话',
+                  onPressed: canCreate ? createSession : null,
+                  style: IconButton.styleFrom(
+                    backgroundColor: palette.cta,
+                    foregroundColor: palette.onCta,
+                    disabledBackgroundColor: palette.composerControlRest,
+                    disabledForegroundColor: palette.inactive,
+                    shape: const CircleBorder(),
+                    side: MediaQuery.highContrastOf(context)
+                        ? BorderSide(color: palette.ink)
+                        : null,
+                  ),
+                  icon: const Icon(
+                    key: ValueKey('create-session-plus'),
+                    PhosphorIconsRegular.plus,
+                    size: 22,
+                  ),
+                ),
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -1546,28 +1656,22 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final keyboardOpen = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+    final showDock = keyboardInset == 0 && !searchOpen;
+    final canCreate = !busy && widget.projects.isNotEmpty;
+    if (!projectsOpen && searchQuery.isEmpty) prepareScopedSessions();
     return PopScope(
       canPop:
           mutatingId == null && !projectsOpen && !searchOpen && !showArchived,
       onPopInvokedWithResult: (didPop, _) {
-        if (didPop || mutatingId != null) return;
-        if (projectsOpen) {
-          setState(() => projectsOpen = false);
-        } else if (searchOpen) {
-          closeSearch();
-        } else if (showArchived) {
-          updateFilters(() => showArchived = false);
-        }
+        if (!didPop && mutatingId == null) backToSessionList();
       },
       child: Material(
         key: const ValueKey('session-navigator-page'),
-        color: palette.sessionSidebar,
+        color: palette.settingsCanvas,
         child: SafeArea(
           child: Padding(
-            padding: EdgeInsets.only(
-              bottom: MediaQuery.viewInsetsOf(context).bottom,
-            ),
+            padding: EdgeInsets.only(bottom: keyboardInset),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -1575,175 +1679,826 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
                 if (projectsOpen)
                   Expanded(child: projectBrowser())
                 else ...[
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          if (searchOpen)
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: TextButton(
-                                    key: const ValueKey('open-project-browser'),
-                                    onPressed: mutatingId == null
-                                        ? chooseProjectFilter
-                                        : null,
-                                    style: TextButton.styleFrom(
-                                      alignment: Alignment.centerLeft,
-                                      foregroundColor: palette.muted,
-                                    ),
-                                    child: Text(
-                                      projectName(projectFilter),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                  ),
-                                ),
-                                TextButton.icon(
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (searchOpen)
+                          Row(
+                            children: [
+                              Expanded(child: projectSwitcher()),
+                              const SizedBox(width: 4),
+                              Flexible(
+                                child: TextButton(
                                   key: const ValueKey('session-engine-filter'),
                                   onPressed: mutatingId == null
                                       ? chooseEngineFilter
                                       : null,
-                                  icon: const Icon(
-                                    PhosphorIconsRegular.funnelSimple,
-                                    size: 16,
-                                  ),
-                                  label: Text(
+                                  child: Text(
                                     engineFilter?.displayName ?? '全部引擎',
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    textAlign: TextAlign.center,
                                     style: const TextStyle(fontSize: 13),
                                   ),
                                 ),
+                              ),
+                            ],
+                          )
+                        else ...[
+                          if (showArchived) projectSwitcher(),
+                          if (!showArchived && signalCounts.isNotEmpty)
+                            Wrap(
+                              spacing: 6,
+                              children: [
+                                for (final signal in _SessionSignal.values)
+                                  sessionSignalPill(signal),
                               ],
-                            )
-                          else ...[
-                            const SizedBox(height: 4),
-                            navigationRow(
-                              key: const ValueKey('session-search-open'),
-                              icon: PhosphorIconsRegular.magnifyingGlass,
-                              title: '搜索会话',
-                              onTap: mutatingId == null ? openSearch : null,
                             ),
-                            navigationRow(
-                              key: const ValueKey('open-project-browser'),
-                              icon: PhosphorIconsRegular.folder,
-                              title: projectName(projectFilter),
-                              onTap: mutatingId == null
-                                  ? chooseProjectFilter
-                                  : null,
-                              disclosure: true,
+                          if (engineFilter != null)
+                            TextButton.icon(
+                              key: const ValueKey('session-engine-clear'),
+                              onPressed: () =>
+                                  updateFilters(() => engineFilter = null),
+                              icon: const Icon(
+                                PhosphorIconsRegular.x,
+                                size: 14,
+                              ),
+                              label: Text(
+                                engineFilter!.displayName,
+                                style: const TextStyle(fontSize: 13),
+                              ),
                             ),
-                            if (widget.onSyncDesktop != null)
-                              navigationRow(
-                                key: const ValueKey(
-                                  'open-native-session-picker',
-                                ),
-                                icon: PhosphorIconsRegular.arrowsClockwise,
-                                title: '同步电脑会话',
-                                onTap: busy ? null : widget.onSyncDesktop,
+                        ],
+                        if (widget.running)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+                            child: Text(
+                              '任务或附件操作中，暂不能新建或整理会话。',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: palette.muted,
                               ),
-                            const SizedBox(height: 12),
-                            if (engineFilter != null)
-                              Align(
-                                alignment: Alignment.centerLeft,
-                                child: TextButton.icon(
-                                  key: const ValueKey('session-engine-clear'),
-                                  onPressed: () =>
-                                      updateFilters(() => engineFilter = null),
-                                  icon: const Icon(
-                                    PhosphorIconsRegular.x,
-                                    size: 14,
-                                  ),
-                                  label: Text(
-                                    engineFilter!.displayName,
-                                    style: const TextStyle(fontSize: 13),
-                                  ),
-                                ),
-                              ),
-                          ],
-                          if (widget.running)
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+                            ),
+                          ),
+                        if (mutationError != null)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
+                            child: Semantics(
+                              liveRegion: true,
                               child: Text(
-                                '任务或附件操作中，暂不能新建或整理会话。',
+                                mutationError!,
                                 style: TextStyle(
                                   fontSize: 12,
-                                  color: palette.muted,
+                                  color: palette.danger,
                                 ),
                               ),
                             ),
-                          if (mutationError != null)
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(8, 4, 8, 8),
-                              child: Semantics(
-                                liveRegion: true,
-                                child: Text(
-                                  mutationError!,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: palette.danger,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          Expanded(
-                            child: searchQuery.isEmpty
-                                ? sessionList()
-                                : searchBody(),
                           ),
-                        ],
-                      ),
+                      ],
                     ),
                   ),
-                  if (!keyboardOpen && !searchOpen)
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: Padding(
-                        padding: const EdgeInsets.fromLTRB(20, 16, 20, 18),
-                        child: SignalPressEffect(
-                          enabled: !busy && widget.projects.isNotEmpty,
-                          child: FilledButton.icon(
-                            key: const ValueKey('create-session'),
-                            style: FilledButton.styleFrom(
-                              minimumSize: const Size(0, 50),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 20,
-                                vertical: 12,
-                              ),
-                              elevation: 2,
-                              shadowColor: Colors.black.withValues(alpha: 0.18),
-                              surfaceTintColor: Colors.transparent,
-                              shape: StadiumBorder(
-                                side: BorderSide(
-                                  color: palette.onCta.withValues(alpha: 0.14),
-                                  width: 0.5,
+                  Expanded(
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          child: searchQuery.isEmpty
+                              ? sessionList(bottomPadding: showDock ? 88 : 20)
+                              : searchBody(),
+                        ),
+                        if (showDock) ...[
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            height: 84,
+                            child: IgnorePointer(
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  gradient: LinearGradient(
+                                    begin: Alignment.topCenter,
+                                    end: Alignment.bottomCenter,
+                                    colors: [
+                                      palette.settingsCanvas.withValues(
+                                        alpha: 0,
+                                      ),
+                                      palette.settingsCanvas,
+                                    ],
+                                  ),
                                 ),
                               ),
-                              textStyle: Theme.of(context).textTheme.labelLarge
-                                  ?.copyWith(
-                                    fontSize: 16,
-                                    fontWeight: FontWeight.w500,
-                                    letterSpacing: 0,
-                                  ),
                             ),
-                            onPressed: busy || widget.projects.isEmpty
-                                ? null
-                                : createSession,
-                            icon: const Icon(
-                              PhosphorIconsRegular.plus,
-                              size: 20,
-                            ),
-                            label: const Text('新建会话'),
                           ),
-                        ),
-                      ),
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            child: thumbDock(canCreate),
+                          ),
+                        ],
+                      ],
                     ),
+                  ),
                 ],
               ],
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _SessionIconButton extends StatelessWidget {
+  const _SessionIconButton({
+    super.key,
+    required this.icon,
+    required this.tooltip,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return SizedBox.square(
+      dimension: AppSizes.touchTarget,
+      child: IconButton(
+        onPressed: onPressed,
+        tooltip: tooltip,
+        padding: EdgeInsets.zero,
+        icon: DecoratedBox(
+          decoration: BoxDecoration(
+            color: palette.settingsControlFill,
+            shape: BoxShape.circle,
+          ),
+          child: SizedBox.square(
+            dimension: 32,
+            child: Center(
+              child: Icon(
+                icon,
+                size: 17,
+                color: onPressed == null ? palette.inactive : palette.muted,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SessionGroupRow extends StatelessWidget {
+  const _SessionGroupRow({
+    required this.first,
+    required this.last,
+    required this.selected,
+    required this.child,
+  });
+
+  final bool first;
+  final bool last;
+  final bool selected;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final highContrast = MediaQuery.highContrastOf(context);
+    final borderColor = highContrast
+        ? palette.lineStrong
+        : palette.settingsCardBorder;
+    final thickness = highContrast ? 1.0 : 0.5;
+    const corner = Radius.circular(18);
+    final innerCorner = Radius.circular(18 - thickness);
+    final radius = BorderRadius.vertical(
+      top: first ? corner : Radius.zero,
+      bottom: last ? corner : Radius.zero,
+    );
+    final innerRadius = BorderRadius.vertical(
+      top: first ? innerCorner : Radius.zero,
+      bottom: last ? innerCorner : Radius.zero,
+    );
+    return DecoratedBox(
+      decoration: BoxDecoration(color: borderColor, borderRadius: radius),
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          thickness,
+          first ? thickness : 0,
+          thickness,
+          last ? thickness : 0,
+        ),
+        child: Material(
+          color: selected
+              ? Color.alphaBlend(
+                  palette.composerControlRest,
+                  palette.settingsCard,
+                )
+              : palette.settingsCard,
+          borderRadius: innerRadius,
+          clipBehavior: first || last ? Clip.antiAlias : Clip.none,
+          child: DecoratedBox(
+            position: DecorationPosition.foreground,
+            decoration: BoxDecoration(
+              borderRadius: innerRadius,
+              border: selected && highContrast
+                  ? Border.all(color: palette.ink)
+                  : null,
+            ),
+            child: Stack(
+              children: [
+                child,
+                if (!first)
+                  PositionedDirectional(
+                    top: 0,
+                    start: 12,
+                    end: 12,
+                    height: 0.5,
+                    child: IgnorePointer(child: ColoredBox(color: borderColor)),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _NewSessionSheet extends StatefulWidget {
+  const _NewSessionSheet({
+    required this.projects,
+    required this.initialProjectId,
+    required this.initialEngine,
+    required this.isBusy,
+    required this.onCreate,
+    required this.onOpenDirectory,
+  });
+
+  final List<RemoteProjectSummary> projects;
+  final String initialProjectId;
+  final SessionEngine initialEngine;
+  final bool Function() isBusy;
+  final FutureOr<void> Function(String, SessionEngine) onCreate;
+  final ValueChanged<SessionEngine>? onOpenDirectory;
+
+  @override
+  State<_NewSessionSheet> createState() => _NewSessionSheetState();
+}
+
+class _NewSessionSheetState extends State<_NewSessionSheet> {
+  late String projectId = widget.initialProjectId;
+  late SessionEngine engine = widget.initialEngine;
+  bool projectsOpen = false;
+  bool creating = false;
+  bool failed = false;
+
+  void dismiss() {
+    if (!creating) Navigator.pop(context);
+  }
+
+  Future<void> submit() async {
+    if (creating || widget.isBusy()) return;
+    setState(() {
+      creating = true;
+      failed = false;
+    });
+    try {
+      await widget.onCreate(projectId, engine);
+      if (mounted) Navigator.pop(context, true);
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        creating = false;
+        failed = true;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final media = MediaQuery.of(context);
+    final widthClass = windowWidthClassOf(context);
+    final compact = widthClass == WindowWidthClass.compact;
+    final expanded = widthClass == WindowWidthClass.expanded;
+    final radius = const Radius.circular(AppRadii.overlay);
+    final shape = RoundedSuperellipseBorder(
+      borderRadius: expanded
+          ? BorderRadius.all(radius)
+          : BorderRadius.vertical(top: radius),
+      side: BorderSide(
+        color: media.highContrast
+            ? palette.lineStrong
+            : palette.settingsCardBorder,
+        width: media.highContrast ? 1 : 0.5,
+      ),
+    );
+    final surface = SnapshotWhileAnimating(
+      child: DecoratedBox(
+        decoration: ShapeDecoration(
+          color: palette.settingsCanvas,
+          shape: shape,
+          shadows: AppElevation.overlay(context: context),
+        ),
+        child: ClipPath(
+          clipper: ShapeBorderClipper(shape: shape),
+          child: Material(
+            type: MaterialType.transparency,
+            child: SafeArea(
+              top: false,
+              left: false,
+              right: false,
+              bottom: !expanded,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  buildHeader(palette),
+                  Flexible(child: buildBody(palette, media.disableAnimations)),
+                  buildFooter(palette, media.highContrast),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final animation = ModalRoute.of(context)!.animation!;
+    return PopScope(
+      canPop: !creating,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          SheetScrim(onTap: creating ? null : dismiss),
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              media.padding.left + (compact ? 0 : 16),
+              media.padding.top + 8,
+              media.padding.right + (compact ? 0 : 16),
+              media.viewInsets.bottom +
+                  (expanded ? max(8.0, media.padding.bottom) : 0),
+            ),
+            child: Align(
+              alignment: expanded ? Alignment.center : Alignment.bottomCenter,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: adaptiveSheetMaxWidth(context, wideWidth: 520),
+                  maxHeight: media.size.height * 0.94,
+                ),
+                child: expanded
+                    ? FadeTransition(opacity: animation, child: surface)
+                    : SlideTransition(
+                        position: animation.drive(
+                          Tween(
+                            begin: const Offset(0, 1),
+                            end: Offset.zero,
+                          ).chain(CurveTween(curve: AppMotion.enter)),
+                        ),
+                        child: surface,
+                      ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget buildBody(AppPalette palette, bool reduceMotion) {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const _SettingsSectionLabel('工作目录'),
+          const SizedBox(height: 6),
+          buildProjectCard(palette, reduceMotion),
+          const SizedBox(height: 16),
+          const _SettingsSectionLabel('会话引擎'),
+          const SizedBox(height: 6),
+          _SettingsGroupCard(
+            children: [
+              _NewSessionEngineControl(
+                selected: engine,
+                onSelected: creating
+                    ? null
+                    : (option) => setState(() => engine = option),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget buildHeader(AppPalette palette) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 10, 10, 0),
+      child: Column(
+        children: [
+          Container(
+            width: 32,
+            height: 4,
+            margin: const EdgeInsets.only(right: 10, bottom: 8),
+            decoration: BoxDecoration(
+              color: palette.lineStrong.withValues(alpha: 0.6),
+              borderRadius: BorderRadius.circular(AppRadii.pill),
+            ),
+          ),
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Semantics(
+                      header: true,
+                      child: Text(
+                        '新建会话',
+                        style: TextStyle(
+                          color: palette.ink,
+                          fontSize: 20,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: -0.3,
+                          height: 1.2,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      '每个会话独立保存引擎，创建后不可更改',
+                      style: TextStyle(
+                        fontSize: 12,
+                        height: 1.35,
+                        color: palette.muted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              _SessionIconButton(
+                tooltip: '关闭',
+                onPressed: creating ? null : dismiss,
+                icon: PhosphorIconsRegular.x,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget buildProjectCard(AppPalette palette, bool reduceMotion) {
+    final project = widget.projects
+        .where((item) => item.id == projectId)
+        .firstOrNull;
+    final canSwitch = widget.projects.length > 1;
+    final expanded = canSwitch && projectsOpen;
+    final projectList = !expanded
+        ? const SizedBox.shrink()
+        : Column(
+            children: [
+              const _SettingsDivider(),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 240),
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  primary: false,
+                  padding: EdgeInsets.zero,
+                  itemCount: widget.projects.length,
+                  separatorBuilder: (_, _) => const _SettingsDivider(),
+                  itemBuilder: (_, index) {
+                    final item = widget.projects[index];
+                    final selected = item.id == projectId;
+                    return Semantics(
+                      selected: selected,
+                      child: _NewSessionProjectRow(
+                        key: ValueKey('project-${item.id}'),
+                        title: item.name,
+                        path: item.path,
+                        leading: const SizedBox(width: 32),
+                        selected: selected,
+                        trailing: selected
+                            ? Icon(
+                                PhosphorIconsRegular.check,
+                                size: 17,
+                                color: palette.link,
+                              )
+                            : null,
+                        onTap: creating
+                            ? null
+                            : () => setState(() {
+                                projectId = item.id;
+                                projectsOpen = false;
+                              }),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
+          );
+    return _SettingsGroupCard(
+      children: [
+        Semantics(
+          expanded: canSwitch ? expanded : null,
+          child: _NewSessionProjectRow(
+            key: const ValueKey('create-project-picker'),
+            title: project?.name ?? '选择项目',
+            path: project?.path ?? '',
+            leading: Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: palette.settingsControlFill,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Icon(
+                PhosphorIconsRegular.folder,
+                size: 17,
+                color: palette.ink,
+              ),
+            ),
+            trailing: canSwitch
+                ? DecoratedBox(
+                    decoration: ShapeDecoration(
+                      color: palette.settingsControlFill,
+                      shape: const StadiumBorder(),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            expanded ? '收起' : '切换',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: palette.muted,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(
+                            expanded
+                                ? PhosphorIconsRegular.caretUp
+                                : PhosphorIconsRegular.caretDown,
+                            size: 12,
+                            color: palette.muted,
+                          ),
+                        ],
+                      ),
+                    ),
+                  )
+                : null,
+            onTap: canSwitch && !creating
+                ? () => setState(() => projectsOpen = !projectsOpen)
+                : null,
+          ),
+        ),
+        if (reduceMotion)
+          projectList
+        else
+          AnimatedSize(
+            alignment: Alignment.topCenter,
+            duration: AppMotion.fast,
+            curve: AppMotion.enter,
+            child: projectList,
+          ),
+        if (widget.onOpenDirectory case final openDirectory?) ...[
+          const _SettingsDivider(),
+          _SettingsNavRow(
+            key: const ValueKey('open-computer-directory'),
+            icon: PhosphorIconsRegular.folderOpen,
+            title: '打开电脑目录',
+            onTap: creating
+                ? null
+                : () {
+                    if (creating) return;
+                    Navigator.pop(context);
+                    openDirectory(engine);
+                  },
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget buildFooter(AppPalette palette, bool highContrast) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (failed) ...[
+            Semantics(
+              liveRegion: true,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: palette.danger.withValues(
+                    alpha: palette.brightness == Brightness.dark ? 0.16 : 0.09,
+                  ),
+                  borderRadius: BorderRadius.circular(12),
+                  border: highContrast
+                      ? Border.all(color: palette.danger)
+                      : null,
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      PhosphorIconsRegular.warningCircle,
+                      size: 16,
+                      color: palette.danger,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '新建失败，请重试。所选项目与引擎已保留。',
+                        style: TextStyle(fontSize: 12.5, color: palette.danger),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+          ],
+          FilledButton(
+            key: const ValueKey('create-session-confirm'),
+            onPressed: creating || widget.isBusy() ? null : submit,
+            style: FilledButton.styleFrom(
+              minimumSize: const Size(double.infinity, 50),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+              backgroundColor: palette.cta,
+              foregroundColor: palette.onCta,
+              disabledBackgroundColor: creating ? palette.cta : null,
+              disabledForegroundColor: creating ? palette.onCta : null,
+            ),
+            child: creating
+                ? Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox.square(
+                        dimension: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: palette.onCta,
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      const Flexible(child: Text('正在新建…')),
+                    ],
+                  )
+                : const Text('新建会话'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _NewSessionProjectRow extends StatelessWidget {
+  const _NewSessionProjectRow({
+    super.key,
+    required this.title,
+    required this.path,
+    required this.leading,
+    required this.onTap,
+    this.trailing,
+    this.selected,
+  });
+
+  final String title;
+  final String path;
+  final Widget leading;
+  final Widget? trailing;
+  final bool? selected;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        onTap: onTap,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: selected == null ? 60 : 48),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            child: Row(
+              children: [
+                leading,
+                const SizedBox(width: 11),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: palette.ink,
+                          fontSize: selected == null ? 15 : 14,
+                          fontWeight: selected == false
+                              ? FontWeight.w500
+                              : FontWeight.w600,
+                          height: 1.25,
+                        ),
+                      ),
+                      if (path.isNotEmpty)
+                        Text(
+                          path,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: palette.muted,
+                            fontSize: 11.5,
+                            height: 1.25,
+                            fontFamily: AppTypography.codeFontFamily,
+                            fontFamilyFallback:
+                                AppTypography.codeFontFamilyFallback,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                if (trailing != null) ...[const SizedBox(width: 8), trailing!],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _NewSessionEngineControl extends StatelessWidget {
+  const _NewSessionEngineControl({
+    required this.selected,
+    required this.onSelected,
+  });
+
+  final SessionEngine selected;
+  final ValueChanged<SessionEngine>? onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return Padding(
+      padding: const EdgeInsets.all(6),
+      child: SegmentedPillControl(
+        value: selected,
+        onChanged: onSelected,
+        options: [
+          for (final option in SessionEngine.values)
+            SegmentedPillOption(
+              key: ValueKey('session-engine-${option.wireName}'),
+              value: option,
+              label: option.displayName,
+              description: option == SessionEngine.claude
+                  ? 'Anthropic'
+                  : 'OpenAI CLI',
+              leading: Container(
+                width: 28,
+                height: 28,
+                padding: const EdgeInsets.all(5),
+                decoration: BoxDecoration(
+                  color: palette.brightness == Brightness.dark
+                      ? const Color(0xFFF5F6F8)
+                      : palette.settingsCanvas,
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                    color: palette.settingsCardBorder,
+                    width: 0.5,
+                  ),
+                ),
+                child: Image.asset(
+                  option == SessionEngine.claude
+                      ? 'assets/brands/claude-mark.png'
+                      : 'assets/brands/openai-mark.png',
+                  excludeFromSemantics: true,
+                  filterQuality: FilterQuality.high,
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }

@@ -31,11 +31,11 @@ String safeFailureLog(String raw) => cleanFailureLog(raw)
     .replaceAll(_apiKeyValue, '[已隐藏]')
     .replaceAllMapped(_urlCredentials, (match) => '${match[1]}[已隐藏]@');
 
-String failureSummary(String raw) {
+String? failureSummary(String raw) {
   final text = safeFailureLog(raw);
   if (text.isEmpty) return '未收到具体错误信息，请检查电脑端状态。';
   if (text.contains('\n') || text.length > 180 || _logPrefix.hasMatch(text)) {
-    return '查看错误详情以定位问题。';
+    return null;
   }
   return text;
 }

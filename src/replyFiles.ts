@@ -1,5 +1,6 @@
 import { open, realpath } from 'node:fs/promises';
-import { basename, extname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AttachmentStore, attachmentDescriptor, MAX_ATTACHMENT_BYTES, type AttachmentDescriptor } from './attachmentStore.js';
 
@@ -22,7 +23,7 @@ const deliveryTypes: Record<string, string> = {
 };
 const bitmapExtension = /\.(png|jpe?g|gif|webp)$/i;
 
-export function replyFileSources(text: string): string[] {
+function replyFileReferences(text: string): Array<{ source: string; visualization: boolean }> {
   let fence = '';
   const prose = text.split(/\r?\n/).filter(line => {
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
@@ -38,16 +39,33 @@ export function replyFileSources(text: string): string[] {
   }).join('\n').replace(/(`+)[^\n]*?\1/g, '');
   // shortcut: inline Markdown links only; add reference-style links when replies use them.
   const links = /!?\[[^\]\r\n]*\]\(\s*(?:<([^>\r\n]+)>|((?:\\.|[^()\s\\]|\([^()\r\n]*\))+))(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\s*\)/g;
-  return [...new Set([...prose.matchAll(links)].map(match => match[1] ?? match[2])
-    .filter(source => {
-      if (/^(https?:|data:|\/\/|\\\\)/i.test(source)) return false;
-      try {
-        const path = decodeURIComponent(source.split(/[?#]/)[0]);
-        return bitmapExtension.test(path) || Object.hasOwn(deliveryTypes, extname(path).toLowerCase());
-      } catch {
-        return false;
+  const references: Array<{ source: string; visualization: boolean }> = [];
+  for (const match of prose.matchAll(/visualize([^]*)/g)) {
+    try {
+      const value: unknown = JSON.parse(match[1]);
+      if (value && typeof value === 'object' && 'path' in value
+        && typeof value.path === 'string' && /\.html?$/i.test(value.path)) {
+        references.push({ source: value.path, visualization: true });
       }
-    }))];
+    } catch {
+      // Ignore malformed references without hiding other files.
+    }
+  }
+  // Marker paths must win over Markdown aliases so the inline preview can find its attachment.
+  references.push(...[...prose.matchAll(links)].map(match => ({ source: match[1] ?? match[2], visualization: false })));
+  return references.filter(({ source, visualization }) => {
+    if (/^(https?:|data:|\/\/|\\\\)/i.test(source)) return false;
+    try {
+      const path = visualization ? source : decodeURIComponent(source.split(/[?#]/)[0]);
+      return bitmapExtension.test(path) || Object.hasOwn(deliveryTypes, extname(path).toLowerCase());
+    } catch {
+      return false;
+    }
+  });
+}
+
+export function replyFileSources(text: string): string[] {
+  return [...new Set(replyFileReferences(text).map(file => file.source))];
 }
 
 export async function collectReplyFiles(options: {
@@ -55,23 +73,34 @@ export async function collectReplyFiles(options: {
   projectId: string;
   sessionId: string;
   workspaceDir: string;
+  codexSessionId?: string;
   text: string;
   existing?: AttachmentDescriptor[];
 }): Promise<AttachmentDescriptor[]> {
   const files: AttachmentDescriptor[] = (options.existing ?? []).filter(file => !file.source);
+  const references = replyFileReferences(options.text);
+  if (!references.length) return files;
+  const codexHome = process.env.CODEX_HOME || join(homedir(), '.codex');
+  const validThread = options.codexSessionId && /^[a-z\d-]+$/i.test(options.codexSessionId);
+  const generatedImagesDir = validThread
+    ? await realpath(join(codexHome, 'generated_images')).catch(() => undefined)
+    : undefined;
+  const visualizationsDir = validThread
+    ? await realpath(join(codexHome, 'visualizations')).catch(() => undefined)
+    : undefined;
   const seenPaths = new Set<string>();
-  for (const source of replyFileSources(options.text)) {
+  for (const { source, visualization } of references) {
     const existing = options.existing?.find(file => file.source === source);
     let path: string;
     let roots: string[];
     try {
-      let local = source.replace(/\\([()\\ ])/g, '$1').split(/[?#]/)[0];
+      let local = visualization ? source : source.replace(/\\([()\\ ])/g, '$1').split(/[?#]/)[0];
       if (local.startsWith('file:')) {
         const url = new URL(local);
         if (url.hostname && url.hostname !== 'localhost') continue;
         local = fileURLToPath(url);
       } else {
-        local = decodeURIComponent(local);
+        if (!visualization) local = decodeURIComponent(local);
         if (process.platform === 'win32') local = local.replace(/^\/([a-z]:[\\/])/i, '$1');
         if (/^[a-z][a-z\d+.-]*:/i.test(local) && !/^[a-z]:[\\/]/i.test(local)) continue;
       }
@@ -87,8 +116,8 @@ export async function collectReplyFiles(options: {
     }
     const key = process.platform === 'win32' ? path.toLowerCase() : path;
     if (seenPaths.has(key)) continue;
-    seenPaths.add(key);
     if (existing) {
+      seenPaths.add(key);
       if (!files.some(file => file.id === existing.id)) files.push(existing);
       continue;
     }
@@ -97,13 +126,25 @@ export async function collectReplyFiles(options: {
       return child !== '' && child !== '..' && !child.startsWith('..' + sep) && !isAbsolute(child);
     };
     const uploadRoot = await realpath(options.store.rootDir).catch(() => resolve(options.store.rootDir));
-    if (!roots.some(inside) || (inside(uploadRoot) && !inside(roots[1]))) continue;
+    // Only this thread's generated outputs may be read outside the workspace.
+    const generatedImage = generatedImagesDir && bitmapExtension.test(path)
+      && inside(join(generatedImagesDir, options.codexSessionId!));
+    const visualizationPath = visualizationsDir ? relative(visualizationsDir, path).split(sep) : [];
+    const generatedVisualization = visualization && visualizationsDir && /\.html?$/i.test(path)
+      && /^\d{4}$/.test(visualizationPath[0]) && /^\d{2}$/.test(visualizationPath[1])
+      && /^\d{2}$/.test(visualizationPath[2]) && visualizationPath[3] === options.codexSessionId
+      && visualizationPath.length >= 5;
+    if ((!roots.some(inside) && !generatedImage && !generatedVisualization)
+      || (inside(uploadRoot) && !inside(roots[1]))
+      || (visualizationsDir && inside(visualizationsDir) && !generatedVisualization)
+      || (generatedImagesDir && inside(generatedImagesDir) && !generatedImage)) continue;
+    seenPaths.add(key);
 
     const file = await open(path, 'r').catch(() => undefined);
     if (!file) continue;
     try {
       const stat = await file.stat();
-      if (!stat.isFile() || stat.size === 0 || stat.size > MAX_ATTACHMENT_BYTES) continue;
+      if (!stat.isFile() || stat.size === 0 || stat.size > (visualization ? 1_000_000 : MAX_ATTACHMENT_BYTES)) continue;
       const header = Buffer.alloc(12);
       await file.read(header, 0, header.length, 0);
       const mimeType = bitmapExtension.test(path)

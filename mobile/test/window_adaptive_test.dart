@@ -118,6 +118,62 @@ void main() {
     expect(composer.width, lessThanOrEqualTo(760));
   });
 
+  testWidgets('return to latest follows the composer and preserves focus', (
+    tester,
+  ) async {
+    await _setWindowSize(tester, const Size(1280, 800));
+    await _pumpDemoChat(tester);
+    addTearDown(tester.view.resetViewInsets);
+
+    final field = find.byType(TextField);
+    await tester.enterText(field, 'A long message\n' * 70);
+    await tester.pump();
+    await tester.tap(find.byTooltip('发送'));
+    await tester.pumpAndSettle();
+
+    final transcript = find.byKey(const ValueKey('transcript-list'));
+    final position = tester.widget<ScrollView>(transcript).controller!.position;
+    final composer = find.byType(PromptBar);
+    final tooltip = find.byTooltip('回到最新');
+    final button = find.ancestor(
+      of: tooltip,
+      matching: find.byType(IconButton),
+    );
+    final restingComposer = tester.getRect(composer);
+    final restingTranscript = tester.getRect(transcript);
+    expect(tooltip, findsNothing);
+
+    position.jumpTo(position.minScrollExtent);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(composer), restingComposer);
+    expect(tester.getRect(transcript), restingTranscript);
+    expect(tester.getSize(button), const Size.square(48));
+    expect(tester.getSize(tooltip), const Size.square(36));
+    expect(
+      tester.getBottomRight(tooltip),
+      restingComposer.topRight - const Offset(8, 8),
+    );
+
+    await tester.enterText(field, '/');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 240);
+    await tester.pumpAndSettle();
+    expect(find.byType(CommandSuggestions), findsOneWidget);
+    expect(
+      tester.getBottomRight(tooltip),
+      tester.getTopRight(composer) - const Offset(8, 8),
+    );
+    final editingComposer = tester.getRect(composer);
+    final target = tester.getRect(button);
+    await tester.tapAt(target.centerRight - const Offset(2, 0));
+    await tester.pumpAndSettle();
+
+    expect(position.extentAfter, closeTo(0, 1));
+    expect(tooltip, findsNothing);
+    expect(tester.getRect(composer), editingComposer);
+    expect(tester.testTextInput.isVisible, isTrue);
+    expect(tester.widget<TextField>(field).controller!.text, '/');
+  });
+
   testWidgets('settings sheet caps its width on expanded windows', (
     tester,
   ) async {

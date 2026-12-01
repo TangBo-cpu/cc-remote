@@ -7,6 +7,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'data/directory_api.dart';
 import 'data/remote_models.dart';
 import 'noto_icon.dart';
+import 'segmented_pill_control.dart';
 import 'signal_console_theme.dart';
 
 class DirectoryPickerPage extends StatefulWidget {
@@ -347,21 +348,19 @@ class _DirectoryPickerPageState extends State<DirectoryPickerPage> {
                           style: TextStyle(color: palette.muted, fontSize: 12),
                         ),
                         const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 8,
-                          children: [
+                        SegmentedPillControl<SessionEngine>(
+                          value: engine,
+                          onChanged: creating
+                              ? null
+                              : (option) => setState(() => engine = option),
+                          options: [
                             for (final option in SessionEngine.values)
-                              ChoiceChip(
+                              SegmentedPillOption(
                                 key: ValueKey(
                                   'directory-engine-${option.wireName}',
                                 ),
-                                label: Text(option.displayName),
-                                selected: engine == option,
-                                onSelected: creating
-                                    ? null
-                                    : (_) => setState(() => engine = option),
-                                materialTapTargetSize:
-                                    MaterialTapTargetSize.padded,
+                                value: option,
+                                label: option.displayName,
                               ),
                           ],
                         ),

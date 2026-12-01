@@ -32,6 +32,7 @@ class NativeSessionPickerPage extends StatefulWidget {
 class _NativeSessionPickerPageState extends State<NativeSessionPickerPage> {
   late SessionEngine engine = widget.initialEngine;
   final sessions = <NativeDesktopSession>[];
+  String? workspaceDir;
   NativeDesktopSession? selected;
   String? nextCursor;
   String? error;
@@ -53,6 +54,7 @@ class _NativeSessionPickerPageState extends State<NativeSessionPickerPage> {
       error = null;
       if (!more) {
         sessions.clear();
+        workspaceDir = null;
         selected = null;
         nextCursor = null;
       }
@@ -74,6 +76,14 @@ class _NativeSessionPickerPageState extends State<NativeSessionPickerPage> {
         error = nativeSessionErrorMessage(failure);
       });
     }
+  }
+
+  void showWorkspaces() {
+    setState(() {
+      workspaceDir = null;
+      selected = null;
+      error = null;
+    });
   }
 
   Future<void> sync() async {
@@ -102,13 +112,27 @@ class _NativeSessionPickerPageState extends State<NativeSessionPickerPage> {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final workspaces = sessions.map((session) => session.workspaceDir).toSet();
+    final visibleSessions = sessions.where(
+      (session) => session.workspaceDir == workspaceDir,
+    );
     return PopScope(
-      canPop: !syncing,
+      canPop: !syncing && workspaceDir == null,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && !syncing && workspaceDir != null) showWorkspaces();
+      },
       child: Scaffold(
         key: const ValueKey('native-session-picker'),
         backgroundColor: palette.paper,
         appBar: AppBar(
           title: const Text('同步电脑会话'),
+          leading: workspaceDir == null
+              ? null
+              : IconButton(
+                  tooltip: '返回工作文件夹',
+                  onPressed: syncing ? null : showWorkspaces,
+                  icon: const SmartIcon(LucideIcons.arrowLeft),
+                ),
           backgroundColor: palette.paper,
           surfaceTintColor: Colors.transparent,
           actions: [
@@ -127,7 +151,11 @@ class _NativeSessionPickerPageState extends State<NativeSessionPickerPage> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Text('每次选择一个会话，重复同步会更新已有记录。'),
+                  Text(
+                    workspaceDir == null
+                        ? '先选择工作文件夹，再选择要同步的会话。'
+                        : '每次选择一个会话，重复同步会更新已有记录。',
+                  ),
                   const SizedBox(height: 8),
                   Text(
                     maxSessionBytes == null
@@ -167,17 +195,63 @@ class _NativeSessionPickerPageState extends State<NativeSessionPickerPage> {
               child: loading && sessions.isEmpty
                   ? const Center(child: CircularProgressIndicator())
                   : ListView(
+                      key: ValueKey('native-session-list-$workspaceDir'),
                       children: [
+                        if (workspaceDir != null)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            child: AppOptionRow(
+                              key: const ValueKey('change-native-workspace'),
+                              title: '更换工作文件夹',
+                              description: workspaceDir!,
+                              selected: false,
+                              enabled: !syncing,
+                              boxedLeading: false,
+                              leading: const SmartIcon(LucideIcons.folder),
+                              onTap: syncing ? null : showWorkspaces,
+                            ),
+                          ),
                         if (sessions.isEmpty)
                           Padding(
                             padding: const EdgeInsets.all(24),
                             child: Text(
-                              error == null ? '没有找到可同步的电脑会话' : '请刷新列表后重试',
+                              error != null
+                                  ? '请刷新列表后重试'
+                                  : nextCursor != null
+                                  ? '当前页没有可同步的会话，请加载更多。'
+                                  : '没有找到可同步的电脑会话',
                               textAlign: TextAlign.center,
                               style: TextStyle(color: palette.muted),
                             ),
                           ),
-                        for (final session in sessions)
+                        if (workspaceDir == null)
+                          for (final workspace in workspaces)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                              ),
+                              child: AppOptionRow(
+                                key: ValueKey('native-workspace-$workspace'),
+                                title:
+                                    workspace
+                                        .split(RegExp(r'[/\\]'))
+                                        .where((part) => part.isNotEmpty)
+                                        .lastOrNull ??
+                                    workspace,
+                                description: workspace,
+                                selected: false,
+                                enabled: !syncing,
+                                boxedLeading: false,
+                                leading: const SmartIcon(LucideIcons.folder),
+                                onTap: syncing
+                                    ? null
+                                    : () => setState(() {
+                                        workspaceDir = workspace;
+                                        selected = null;
+                                      }),
+                              ),
+                            ),
+                        for (final session in visibleSessions)
                           Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 8),
                             child: AppOptionRow(
@@ -193,8 +267,10 @@ class _NativeSessionPickerPageState extends State<NativeSessionPickerPage> {
                                 LucideIcons.messageSquare,
                               ),
                               title: session.title,
-                              description:
-                                  '${session.workspaceDir}\n${session.updatedAt.toLocal().toString().substring(0, 16)}',
+                              description: session.updatedAt
+                                  .toLocal()
+                                  .toString()
+                                  .substring(0, 16),
                               onTap: syncing
                                   ? null
                                   : () => setState(() => selected = session),

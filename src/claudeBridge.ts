@@ -14,6 +14,7 @@ import {
   type ClaudePermissionMode as SharedClaudePermissionMode,
   type EngineActivity,
   type EngineBridge,
+  type EngineCommandOption,
   type EngineEffortLevel,
   type EnginePermissionRequest,
   type EngineRunOptions,
@@ -532,16 +533,23 @@ export function extractClaudeActivities(event: unknown): ClaudeActivity[] {
 }
 
 export function extractClaudeCommands(event: unknown): string[] {
+  return extractClaudeCommandCatalog(event).map(command => command.name);
+}
+
+export function extractClaudeCommandCatalog(event: unknown): EngineCommandOption[] {
   if (!isRecord(event) || event.type !== 'system' || event.subtype !== 'init') return [];
-  const commands = [
-    ...(Array.isArray(event.slash_commands) ? event.slash_commands : []),
-    ...(Array.isArray(event.skills) ? event.skills : []),
-  ];
-  return [...new Set(commands
-    .filter((command): command is string => typeof command === 'string')
-    .map(command => command.trim().replace(/^\/+/, ''))
-    .filter(Boolean))]
-    .sort((a, b) => a.localeCompare(b));
+  const commands = new Map<string, EngineCommandOption>();
+  for (const [source, values] of [
+    ['builtin', event.slash_commands], ['skill', event.skills],
+  ] as const) {
+    if (!Array.isArray(values)) continue;
+    for (const value of values) {
+      if (typeof value !== 'string') continue;
+      const name = value.trim().replace(/^\/+/, '');
+      if (name) commands.set(name, { name, source, description: '' });
+    }
+  }
+  return [...commands.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export function extractClaudeSessionInfo(event: unknown): ClaudeSessionInfo | null {
@@ -784,7 +792,7 @@ function contextWindowForModel(model: string): number {
   return /(?:^|[-_[])(?:1m|1000k)(?:$|[-_\].])/i.test(model) ? 1_000_000 : 200_000;
 }
 
-export async function discoverClaudeCommands(options: ClaudeBridgeOptions): Promise<string[]> {
+export async function discoverClaudeCommands(options: ClaudeBridgeOptions): Promise<EngineCommandOption[]> {
   const child = spawn(options.claudeBin, [
     ...(options.claudeArgs ?? []),
     '-p',
@@ -799,11 +807,11 @@ export async function discoverClaudeCommands(options: ClaudeBridgeOptions): Prom
   });
   const decoder = new StringDecoder('utf8');
   let buffer = '';
-  let commands: string[] = [];
+  let commands: EngineCommandOption[] = [];
 
   const handleLine = (line: string) => {
     try {
-      const found = extractClaudeCommands(JSON.parse(line));
+      const found = extractClaudeCommandCatalog(JSON.parse(line));
       if (found.length) commands = found;
     } catch {}
   };

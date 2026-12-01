@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -8,31 +9,57 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'noto_icon.dart';
 
 class AppPalette {
-  const AppPalette._(this.brightness);
+  const AppPalette._(this.brightness, {bool wallpaper = false})
+    : _wallpaper = wallpaper;
 
   static const light = AppPalette._(Brightness.light);
   static const dark = AppPalette._(Brightness.dark);
+  static const _lightWallpaper = AppPalette._(
+    Brightness.light,
+    wallpaper: true,
+  );
+  static const _darkWallpaper = AppPalette._(Brightness.dark, wallpaper: true);
 
   final Brightness brightness;
+  final bool _wallpaper;
 
-  static AppPalette of(BuildContext context) =>
-      Theme.of(context).brightness == Brightness.dark ? dark : light;
+  bool get isWallpaper => _wallpaper;
+
+  static AppPalette forWallpaper(Brightness brightness) =>
+      brightness == Brightness.dark ? _darkWallpaper : _lightWallpaper;
+
+  static AppPalette of(BuildContext context) {
+    final brightness = Theme.of(context).brightness;
+    final scope = context
+        .dependOnInheritedWidgetOfExactType<WallpaperPaletteScope>();
+    if (scope?.active == true) return forWallpaper(brightness);
+    return brightness == Brightness.dark ? dark : light;
+  }
 
   bool get _isLight => brightness == Brightness.light;
 
+  Color _wallpaperText(int light, int dark) {
+    final color = Color(_isLight ? light : dark);
+    if (!_wallpaper) return color;
+    return Color.lerp(
+      color,
+      _isLight ? Colors.black : Colors.white,
+      _isLight ? 0.45 : 0.6,
+    )!;
+  }
+
   Color get paper =>
-      _isLight ? const Color(0xFFF2F5FC) : const Color(0xFF1C1F28);
-  Color get sessionSidebar => _isLight ? const Color(0xFFF5F6F8) : paper;
+      _isLight ? const Color(0xFFFAFAFA) : const Color(0xFF181818);
+  Color get sessionSidebar => _isLight ? const Color(0xFFF5F5F5) : paper;
   Color get sessionSelection =>
-      _isLight ? const Color(0xFFFFFFFF) : const Color(0xFF30343D);
+      _isLight ? const Color(0xFFFFFFFF) : const Color(0xFF303030);
   Color get surface =>
-      _isLight ? const Color(0xFFFBFCFF) : const Color(0xFF252A34);
+      _isLight ? const Color(0xFFFFFFFF) : const Color(0xFF242424);
   Color get surfaceElevated => surface;
   Color get control =>
-      _isLight ? const Color(0xFFE9EDF5) : const Color(0xFF303641);
+      _isLight ? const Color(0xFFF0F0F0) : const Color(0xFF303030);
   Color get ink => _isLight ? const Color(0xFF202020) : const Color(0xFFEEEEEE);
-  Color get muted =>
-      _isLight ? const Color(0xFF626262) : const Color(0xFFB0B0B0);
+  Color get muted => _wallpaperText(0xFF626262, 0xFFB0B0B0);
   Color get inactive =>
       _isLight ? const Color(0xFF858585) : const Color(0xFF858585);
   Color get inactiveLight =>
@@ -43,36 +70,47 @@ class AppPalette {
   Color get navigatorAccent =>
       _isLight ? const Color(0xFF3877A7) : const Color(0xFF87B7DB);
   Color get iconAccent => navigatorAccent;
-  Color get link =>
-      _isLight ? const Color(0xFF2E6A9B) : const Color(0xFF87B7DB);
-  Color get success =>
-      _isLight ? const Color(0xFF4C7D63) : const Color(0xFF91B19E);
-  Color get danger =>
-      _isLight ? const Color(0xFFB42318) : const Color(0xFFFF8A80);
+  Color get activityThinking => _wallpaperText(0xFF5D64C8, 0xFFA5ACFF);
+  Color get activitySearch => _wallpaperText(0xFF78509A, 0xFFD0A7EE);
+  Color get activitySkill => _wallpaperText(0xFF985775, 0xFFF0A9CB);
+  Color get activityShell => _wallpaperText(0xFFB05E24, 0xFFF2B17C);
+  Color get link => _wallpaperText(0xFF2E6A9B, 0xFF87B7DB);
+  Color get success => _wallpaperText(0xFF4C7D63, 0xFF91B19E);
+  Color get statusOk => _wallpaperText(0xFF266C4B, 0xFF7BD4A7);
+  Color get statusOkSoft =>
+      _isLight ? const Color(0x1C266C4B) : const Color(0x227BD4A7);
+  Color get statusWarnSoft =>
+      _isLight ? const Color(0x1C8A5A20) : const Color(0x24EAB86A);
+  Color get danger => _wallpaperText(0xFFB42318, 0xFFFF8A80);
+  Color get settingsCanvas =>
+      _isLight ? const Color(0xFFF3F4F6) : const Color(0xFF121215);
+  Color get settingsCard =>
+      _isLight ? const Color(0xFFFFFFFF) : const Color(0xFF1D1E22);
+  Color get settingsCardBorder =>
+      _isLight ? const Color(0x0E0F172A) : const Color(0x14FFFFFF);
+  Color get settingsControlFill =>
+      _isLight ? const Color(0xFFECEEF1) : const Color(0xFF2A2C32);
   Color get line =>
-      _isLight ? const Color(0xFFDDE3EE) : const Color(0xFF3B4352);
+      _isLight ? const Color(0xFFE5E5E5) : const Color(0xFF383838);
   Color get lineStrong =>
-      _isLight ? const Color(0xFFC8D1E0) : const Color(0xFF505B6E);
-  Color get warning =>
-      _isLight ? const Color(0xFF8A5A20) : const Color(0xFFEAB86A);
+      _isLight ? const Color(0xFFD0D0D0) : const Color(0xFF505050);
+  Color get warning => _wallpaperText(0xFF8A5A20, 0xFFEAB86A);
   Color get warningSoft =>
       _isLight ? const Color(0xFFFFF2D8) : const Color(0xFF4A3820);
   Color get assistantBubble => surface;
   Color get userBubble =>
-      _isLight ? const Color(0xFFE5EBF5) : const Color(0xFF2C3545);
+      _isLight ? const Color(0xFFF0F0F0) : const Color(0xFF2C2C2C);
   Color get messageInk =>
-      _isLight ? const Color(0xFF171717) : const Color(0xFFEDEDED);
-  Color get messageMuted =>
-      _isLight ? const Color(0xFF4D4D4D) : const Color(0xFFA0A0A0);
-  Color get messageLink =>
-      _isLight ? const Color(0xFF005FF2) : const Color(0xFF47A8FF);
+      _isLight ? const Color(0xFF1F2329) : const Color(0xFFE8EAF0);
+  Color get messageMuted => _wallpaperText(0xFF4D4D4D, 0xFFA0A0A0);
+  Color get messageLink => link;
   Color get messageBorder =>
       _isLight ? const Color(0x15000000) : const Color(0x17FFFFFF);
   Color get messageSecondary =>
       _isLight ? const Color(0x0D000000) : const Color(0x12FFFFFF);
-  Color get inlineCodeBackground => messageSecondary;
-  Color get inlineCodeForeground =>
-      _isLight ? const Color(0xFF0E6B2C) : const Color(0xFF00CA50);
+  Color get inlineCodeBackground =>
+      _isLight ? const Color(0x0E000000) : const Color(0x16FFFFFF);
+  Color get inlineCodeForeground => _wallpaperText(0xFF1F2328, 0xFFE6EDF3);
   Color get bubbleOutline =>
       _isLight ? const Color(0x14000000) : const Color(0x14FFFFFF);
   Color get composerControlFill => control;
@@ -80,14 +118,36 @@ class AppPalette {
       _isLight ? const Color(0x0A000000) : const Color(0x0AFFFFFF);
   Color get composerControlPressed =>
       _isLight ? const Color(0x14000000) : const Color(0x14FFFFFF);
+  Color get composerWellFill => _isLight
+      ? (_wallpaper ? const Color(0x14000000) : const Color(0x0E000000))
+      : (_wallpaper ? const Color(0x1EFFFFFF) : const Color(0x17FFFFFF));
+  Color get composerWellPressed =>
+      _isLight ? const Color(0x1B000000) : const Color(0x26FFFFFF);
+  Color get composerEffortActiveFill =>
+      _isLight ? const Color(0x1F5D64C8) : const Color(0x2EA5ACFF);
+  Color get composerEffortActiveInk => _wallpaperText(0xFF4C52B5, 0xFFB6BCFF);
+  Color get composerPlanFill =>
+      _isLight ? const Color(0x1F2E6A9B) : const Color(0x2E87B7DB);
+  Color get composerPlanInk => _wallpaperText(0xFF245E8E, 0xFF99C7E8);
+  Color get composerDangerFill =>
+      _isLight ? const Color(0x1EB42318) : const Color(0x2EFF8A80);
   Color get composerControlInk => ink;
   Color get composerDisabledFill => const Color(0x00000000);
+  static const pickerGlassOpacity = 0.86;
+  static const pickerWellOpacity = 0.94;
+  Color get pickerMuted => _wallpaperText(0xFF58585F, 0xFFB9B9C3);
+  Color get pickerDangerInk => _wallpaperText(0xFFB42318, 0xFFFFA59D);
+  Color get pickerWell =>
+      _isLight ? const Color(0xFFF2F2F4) : const Color(0xFF141416);
+  Color get pickerDangerWell =>
+      _isLight ? const Color(0xFFF9EAE9) : const Color(0xFF321E20);
+  Color get pickerRaised =>
+      _isLight ? const Color(0xFFFFFFFF) : const Color(0xFF2B2B30);
   Color get glass =>
       _isLight ? const Color(0xE8FFFFFF) : const Color(0xE82A2A2A);
   Color get glassStrong =>
       _isLight ? const Color(0xF2FFFFFF) : const Color(0xF22A2A2A);
-  Color get glassControl =>
-      _isLight ? const Color(0xFFEEF2FA) : const Color(0xFF323B4B);
+  Color get glassControl => control;
   Color get glassHighlight =>
       _isLight ? const Color(0xB3FFFFFF) : const Color(0x18FFFFFF);
   Color get liquidThinHighlight =>
@@ -102,7 +162,7 @@ class AppPalette {
       _isLight ? const Color(0xF9FDFDFD) : const Color(0xF92C2C2C);
   Color get liquidStrongEdge =>
       _isLight ? const Color(0xF5FAFAFA) : const Color(0xF5282828);
-  Color get liquidFocus => accent.withValues(alpha: 0.28);
+  Color get liquidFocus => accent.withValues(alpha: 0.65);
   Color get scrim =>
       _isLight ? const Color(0x52000000) : const Color(0x80000000);
   Color get cta => accent;
@@ -120,7 +180,7 @@ class AppPalette {
   Color get code => ink;
   Color get codeMuted => inactive;
   Color get codeBlockBackground =>
-      _isLight ? const Color(0xFFEBEFF7) : const Color(0xFF232833);
+      _isLight ? const Color(0xFFF2F2F2) : const Color(0xFF202020);
   Color get codeKeyword =>
       _isLight ? const Color(0xFFA626A4) : const Color(0xFFC792EA);
   Color get codeString =>
@@ -140,29 +200,35 @@ class AppPalette {
       _isLight ? const Color(0xFFCA1243) : const Color(0xFF89DDFF);
   Color? get codeOperator => _isLight ? null : const Color(0xFF89DDFF);
   Color get codeComment => messageMuted;
-  Color get bgTop =>
-      _isLight ? const Color(0xFFEBF1FE) : const Color(0xFF1D222C);
+  Color get bgTop => paper;
   Color get bgMid => paper;
-  Color get bgBottom =>
-      _isLight ? const Color(0xFFF6F7FC) : const Color(0xFF1B1C23);
-  Color get bgGlowPrimary =>
-      _isLight ? const Color(0x6BABC3FC) : const Color(0x4751679D);
-  Color get bgGlowSecondary =>
-      _isLight ? const Color(0x61D5CBEB) : const Color(0x3D514765);
-  Color get chatGlassFill => _isLight ? Colors.white : const Color(0xFF292E39);
+  Color get bgBottom => paper;
+  Color get chatGlassFill => surface;
   Color get chatGlassEdge =>
-      _isLight ? const Color(0x140B152D) : const Color(0x17FFFFFF);
-  Color get chatGlassRim =>
-      _isLight ? const Color(0xD9FFFFFF) : const Color(0x1FFFFFFF);
-  Color get chatShadow => _isLight ? const Color(0xFF0B152D) : Colors.black;
+      _isLight ? const Color(0x14000000) : const Color(0x17FFFFFF);
+  Color get chatShadow => Colors.black;
+}
+
+class WallpaperPaletteScope extends InheritedWidget {
+  const WallpaperPaletteScope({
+    super.key,
+    required this.active,
+    required super.child,
+  });
+
+  final bool active;
+
+  @override
+  bool updateShouldNotify(WallpaperPaletteScope oldWidget) =>
+      active != oldWidget.active;
 }
 
 /// Light static compatibility colors for callers that have not adopted AppPalette yet.
 class AppColors {
-  static const paper = Color(0xFFF2F5FC);
-  static const surface = Color(0xFFFBFCFF);
+  static const paper = Color(0xFFFAFAFA);
+  static const surface = Color(0xFFFFFFFF);
   static const surfaceElevated = surface;
-  static const control = Color(0xFFE9EDF5);
+  static const control = Color(0xFFF0F0F0);
   static const ink = Color(0xFF202020);
   static const muted = Color(0xFF626262);
   static const inactive = Color(0xFF858585);
@@ -172,21 +238,28 @@ class AppColors {
   static const link = Color(0xFF2E6A9B);
   static const success = Color(0xFF4C7D63);
   static const danger = Color(0xFFB42318);
-  static const line = Color(0xFFDDE3EE);
-  static const lineStrong = Color(0xFFC8D1E0);
+  static const line = Color(0xFFE5E5E5);
+  static const lineStrong = Color(0xFFD0D0D0);
   static const warning = Color(0xFF8A5A20);
   static const warningSoft = Color(0xFFFFF2D8);
   static const assistantBubble = surface;
-  static const userBubble = Color(0xFFE5EBF5);
+  static const userBubble = Color(0xFFF0F0F0);
   static const bubbleOutline = Color(0x14000000);
   static const composerControlFill = control;
   static const composerControlRest = Color(0x0A000000);
   static const composerControlPressed = Color(0x14000000);
+  static const composerWellFill = Color(0x0E000000);
+  static const composerWellPressed = Color(0x1B000000);
+  static const composerEffortActiveFill = Color(0x1F5D64C8);
+  static const composerEffortActiveInk = Color(0xFF4C52B5);
+  static const composerPlanFill = Color(0x1F2E6A9B);
+  static const composerPlanInk = Color(0xFF245E8E);
+  static const composerDangerFill = Color(0x1EB42318);
   static const composerControlInk = ink;
   static const composerDisabledFill = Color(0x00000000);
   static const glass = Color(0xE8FFFFFF);
   static const glassStrong = Color(0xF2FFFFFF);
-  static const glassControl = Color(0xFFEEF2FA);
+  static const glassControl = control;
   static const glassHighlight = Color(0xB3FFFFFF);
   static const liquidThinHighlight = Color(0xF8FFFFFF);
   static const liquidThinBody = Color(0xF5FAFAFA);
@@ -194,7 +267,7 @@ class AppColors {
   static const liquidStrongHighlight = Color(0xFCFFFFFF);
   static const liquidStrongBody = Color(0xF9FDFDFD);
   static const liquidStrongEdge = Color(0xF5FAFAFA);
-  static const liquidFocus = Color(0x47303030);
+  static const liquidFocus = Color(0xA6303030);
   static const scrim = Color(0x52000000);
   static const cta = accentStrong;
   static const onCta = Color(0xFFFFFFFF);
@@ -207,9 +280,9 @@ class AppColors {
   static const porcelainMuted = control;
   static const code = ink;
   static const codeMuted = inactive;
-  static const bgTop = Color(0xFFEBF1FE);
+  static const bgTop = paper;
   static const bgMid = paper;
-  static const bgBottom = Color(0xFFF6F7FC);
+  static const bgBottom = paper;
 }
 
 class AppTypography {
@@ -229,10 +302,10 @@ class AppTypography {
   ];
 
   /// Base assistant body before reading-font scale factor.
-  static const assistantBodySize = 17.0;
+  static const assistantBodySize = 16.0;
   static const assistantBodyHeight = 26 / assistantBodySize;
   static const userBodySize = 16.0;
-  static const userBodyHeight = 1.6;
+  static const userBodyHeight = 24 / userBodySize;
   static const activityBodySize = 14.0;
 }
 
@@ -307,6 +380,11 @@ abstract final class AppMark {
 }
 
 class AppRadii {
+  static const double pickerTray = 30;
+  static const double pickerTrayInset = 8;
+  static const double pickerWell = pickerTray - pickerTrayInset;
+  static const double pickerWellInset = 4;
+  static const double pickerRow = pickerWell - pickerWellInset;
   static const compact = 8.0;
   static const control = 12.0;
   static const surface = 16.0;
@@ -342,6 +420,7 @@ class AppOptionRow extends StatelessWidget {
     this.boxedLeading = true,
     this.showDisclosure = true,
     this.badge,
+    this.titleStyle,
   });
 
   final String title;
@@ -354,6 +433,7 @@ class AppOptionRow extends StatelessWidget {
   final bool boxedLeading;
   final bool showDisclosure;
   final Widget? badge;
+  final TextStyle? titleStyle;
 
   @override
   Widget build(BuildContext context) {
@@ -459,7 +539,7 @@ class AppOptionRow extends StatelessWidget {
                                     : danger
                                     ? palette.danger
                                     : palette.ink,
-                              ),
+                              ).merge(titleStyle),
                             ),
                             if (description.isNotEmpty) ...[
                               const SizedBox(height: 3),
@@ -1192,7 +1272,9 @@ class _SnapshotWhileAnimatingState extends State<SnapshotWhileAnimating> {
       // last animated frame is still the cheap texture and the live-content
       // re-raster lands on a frame where nothing is moving.
       SchedulerBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _controller.allowSnapshotting = false;
+        if (mounted && !(_animation?.isAnimating ?? false)) {
+          _controller.allowSnapshotting = false;
+        }
       });
       return;
     }
@@ -1802,6 +1884,86 @@ class SignalCopyIcon extends StatelessWidget {
       ),
     );
   }
+}
+
+class SignalActivityIcon extends StatefulWidget {
+  const SignalActivityIcon({super.key, required this.color});
+
+  final Color color;
+
+  @override
+  State<SignalActivityIcon> createState() => _SignalActivityIconState();
+}
+
+class _SignalActivityIconState extends State<SignalActivityIcon>
+    with SingleTickerProviderStateMixin {
+  late final controller = AnimationController(
+    vsync: this,
+    duration: AppMotion.signal,
+  );
+  bool animated = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    animated =
+        !MediaQuery.disableAnimationsOf(context) && TickerMode.of(context);
+    if (animated) {
+      if (!controller.isAnimating) controller.repeat();
+    } else {
+      controller.stop();
+    }
+  }
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ExcludeSemantics(
+    child: RepaintBoundary(
+      child: CustomPaint(
+        key: const ValueKey('header-activity-signal'),
+        size: const Size.square(18),
+        painter: _ActivitySignalPainter(controller, widget.color, animated),
+      ),
+    ),
+  );
+}
+
+class _ActivitySignalPainter extends CustomPainter {
+  _ActivitySignalPainter(this.progress, this.color, this.animated)
+    : super(repaint: progress);
+
+  final Animation<double> progress;
+  final Color color;
+  final bool animated;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.translate(size.width / 2, size.height / 2);
+    canvas.scale(size.width / 18, size.height / 18);
+    canvas.rotate(math.pi / 4);
+    final petal = RRect.fromRectAndRadius(
+      const Rect.fromLTWH(-2, -7.5, 4, 6),
+      const Radius.circular(2),
+    );
+    final paint = Paint();
+    for (var index = 0; index < 4; index++) {
+      final opacity = animated
+          ? 0.675 + 0.325 * math.cos(2 * math.pi * (progress.value - index / 4))
+          : 0.8;
+      paint.color = color.withValues(alpha: color.a * opacity);
+      canvas.drawRRect(petal, paint);
+      canvas.rotate(math.pi / 2);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_ActivitySignalPainter oldDelegate) =>
+      color != oldDelegate.color || animated != oldDelegate.animated;
 }
 
 class SignalCompletionIcon extends StatelessWidget {

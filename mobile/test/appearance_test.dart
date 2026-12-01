@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'package:cc_remote/appearance_preference.dart';
+import 'package:cc_remote/chat_surfaces.dart';
 import 'package:cc_remote/main.dart';
 import 'package:cc_remote/signal_console_theme.dart';
 import 'package:cc_remote/data/remote_models.dart';
@@ -116,7 +117,10 @@ void main() {
       }
       expect(_contrast(colors.onCta, colors.cta), greaterThanOrEqualTo(4.5));
       expect(_contrast(colors.onStop, colors.stop), greaterThanOrEqualTo(4.5));
-      expect(_contrast(colors.ink, colors.userBubble), greaterThanOrEqualTo(4.5));
+      expect(
+        _contrast(colors.ink, colors.userBubble),
+        greaterThanOrEqualTo(4.5),
+      );
     }
   });
 
@@ -160,7 +164,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('设置').last);
     await tester.pumpAndSettle();
-    expect(find.text('聊天背景'), findsNothing);
+    expect(find.text('聊天背景'), findsOneWidget);
     expect(
       find.byKey(const ValueKey('settings-preference-preview')),
       findsNothing,
@@ -181,16 +185,21 @@ void main() {
         brightness,
       );
       expect(await AppearancePreferenceStore().load(), mode);
-      final surface = tester.widget<Container>(
-        find.byKey(const ValueKey('settings-surface')),
-      );
-      final decoration = surface.decoration! as BoxDecoration;
+      final surface = find.byKey(const ValueKey('settings-surface'));
+      final glass = find
+          .descendant(of: surface, matching: find.byType(ChatGlass))
+          .first;
+      expect(tester.widget<ChatGlass>(glass).translucent, isFalse);
       final colors = mode == ThemeMode.dark
           ? AppPalette.dark
           : AppPalette.light;
-      expect(decoration.color, isNull);
-      expect(decoration.gradient, isNotNull);
-      expect(decoration.border!.top.color, colors.glassHighlight);
+      final fills = tester
+          .widgetList<DecoratedBox>(
+            find.descendant(of: glass, matching: find.byType(DecoratedBox)),
+          )
+          .map((box) => box.decoration)
+          .whereType<ShapeDecoration>();
+      expect(fills.first.color, colors.chatGlassFill);
     }
     await tester.tap(find.byTooltip('关闭'));
     await tester.pumpAndSettle();

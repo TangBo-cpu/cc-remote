@@ -58,7 +58,7 @@ void main() {
       'first line\nlast line',
       'x' * 181,
     ]) {
-      expect(failureSummary(log), '查看错误详情以定位问题。');
+      expect(failureSummary(log), isNull);
     }
     expect(failureSummary('\u001b[0m '), '未收到具体错误信息，请检查电脑端状态。');
   });

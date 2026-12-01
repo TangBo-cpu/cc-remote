@@ -1,4 +1,5 @@
 import 'package:cc_remote/data/remote_models.dart';
+import 'package:cc_remote/activity_disclosure.dart';
 import 'package:cc_remote/signal_console_theme.dart';
 import 'package:cc_remote/tool_activity_detail.dart';
 import 'package:cc_remote/workspace_paths.dart';
@@ -13,6 +14,7 @@ final longDetail = List.generate(
 Widget toolDetail(
   String detail, {
   String id = 'tool',
+  String tool = 'Task',
   bool reveal = false,
   ActivityState state = ActivityState.running,
 }) => ToolActivityDetail(
@@ -21,7 +23,7 @@ Widget toolDetail(
     id: id,
     kind: ActivityKind.tool,
     state: state,
-    tool: 'Bash',
+    tool: tool,
     detail: detail,
     durationMs: 3200,
   ),
@@ -72,6 +74,128 @@ void main() {
   WorkspacePathText detailText(WidgetTester tester) =>
       tester.widget(find.byKey(const ValueKey('activity-detail-tool')));
 
+  for (final tool in ['Bash', 'Shell']) {
+    testWidgets('$tool starts folded with its command beside the label', (
+      tester,
+    ) async {
+      const command = 'python task.py\n  --check';
+      for (final state in ActivityState.values) {
+        await tester.pumpWidget(
+          host(toolDetail(command, tool: tool, state: state)),
+        );
+        await tester.pumpAndSettle();
+        final toggle = find.byKey(const ValueKey('activity-step-toggle-tool'));
+        final preview = find.byKey(const ValueKey('activity-command-tool'));
+        expect(
+          find.byKey(const ValueKey('activity-detail-tool')),
+          findsNothing,
+        );
+        expect(
+          tester.widget<Text>(preview).textSpan!.toPlainText(),
+          '运行 · python task.py --check',
+        );
+        expect(
+          tester
+              .widget<ActivityDisclosure>(find.byType(ActivityDisclosure))
+              .semanticLabel,
+          contains('python task.py --check'),
+        );
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+        expect(detailText(tester).text, command);
+        expect(detailText(tester).selectable, isTrue);
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+        expect(
+          find.byKey(const ValueKey('activity-detail-tool')),
+          findsNothing,
+        );
+        expect(preview, findsOneWidget);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
+      }
+    });
+  }
+
+  for (final brightness in Brightness.values) {
+    for (final scale in [1.0, 2.0]) {
+      testWidgets('shell command stays single-line $brightness $scale', (
+        tester,
+      ) async {
+        await tester.pumpWidget(
+          host(
+            toolDetail(longDetail, tool: 'Shell'),
+            brightness: brightness,
+            scale: scale,
+          ),
+        );
+        await tester.pumpAndSettle();
+        final preview = tester.widget<Text>(
+          find.byKey(const ValueKey('activity-command-tool')),
+        );
+        expect(preview.maxLines, 1);
+        expect(preview.overflow, TextOverflow.ellipsis);
+        final spans = (preview.textSpan! as TextSpan).children!;
+        expect(spans.last.style!.fontFamily, AppTypography.codeFontFamily);
+        expect(preview.textSpan!.toPlainText(), isNot(contains('\n')));
+        expect(find.text('展开全部'), findsNothing);
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
+
+  testWidgets('shell expansion survives updates and remounting', (
+    tester,
+  ) async {
+    final bucket = PageStorageBucket();
+    await tester.pumpWidget(
+      host(toolDetail('flutter test', tool: 'Bash'), bucket: bucket),
+    );
+    await tester.tap(find.byKey(const ValueKey('activity-step-toggle-tool')));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(
+      host(
+        toolDetail(
+          'flutter test --no-pub',
+          tool: 'Bash',
+          state: ActivityState.done,
+        ),
+        bucket: bucket,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(detailText(tester).text, 'flutter test --no-pub');
+    await tester.pumpWidget(host(const SizedBox(), bucket: bucket));
+    await tester.pumpWidget(
+      host(toolDetail('flutter test', tool: 'Bash'), bucket: bucket),
+    );
+    await tester.pumpAndSettle();
+    expect(detailText(tester).text, 'flutter test');
+    await tester.pumpWidget(
+      host(
+        toolDetail('dart analyze', id: 'other', tool: 'Shell'),
+        bucket: bucket,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('activity-detail-other')), findsNothing);
+  });
+
+  testWidgets('search reveals a shell without changing its folded default', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      host(toolDetail(longDetail, tool: 'Bash', reveal: true)),
+    );
+    await tester.pumpAndSettle();
+    expect(detailText(tester).text, longDetail);
+    expect(detailText(tester).maxLines, isNull);
+    await tester.pumpWidget(host(toolDetail(longDetail, tool: 'Bash')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('activity-detail-tool')), findsNothing);
+    expect(find.byKey(const ValueKey('activity-command-tool')), findsOneWidget);
+  });
+
   testWidgets('short details stay selectable without an extra action', (
     tester,
   ) async {
@@ -81,6 +205,14 @@ void main() {
     expect(detailText(tester).maxLines, isNull);
     expect(find.text('展开全部'), findsNothing);
     expect(find.text('运行中 · 3 秒'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.byKey(const ValueKey('activity-detail-tool'))).dy,
+      tester
+          .getBottomLeft(
+            find.byKey(const ValueKey('activity-step-toggle-tool')),
+          )
+          .dy,
+    );
   });
 
   for (final brightness in Brightness.values) {

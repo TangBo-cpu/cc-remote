@@ -59,6 +59,40 @@ https://fenced.example.com/bare
     expect(extractMarkdownSourceLinks('没有来源链接的正文。'), isEmpty);
   });
 
+  test('source extraction handles encoded schemes and link-free Markdown', () {
+    final sources = extractMarkdownSourceLinks(r'''
+[编码链接](HTTPS&#x3A;//docs.example.com/report)
+[编码协议](&#104;&#116;&#116;&#112;&#58;//encoded.example.com/article)
+[转义冒号](HTTP\://escaped.example.com/article)
+[参考资料][manual]
+
+[manual]: https&#58;//ref.example.com/article
+''');
+    expect(sources.map((source) => source.uri.toString()), [
+      'https://docs.example.com/report',
+      'http://encoded.example.com/article',
+      'http://escaped.example.com/article',
+      'https://ref.example.com/article',
+    ]);
+    expect(
+      extractMarkdownSourceLinks(
+        '## 检查结果\n\n${'- **结果**: 已确认。\n' * 1000}\n'
+        '```dart\nfinal options = { "timeout": 200 };\n```',
+      ),
+      isEmpty,
+    );
+  });
+
+  test('source extraction keeps scheme-less web autolinks', () {
+    final sources = extractMarkdownSourceLinks(
+      '资料 www.example.com/report 和 wWw.docs.example.com/manual',
+    );
+    expect(sources.map((source) => source.uri.toString()), [
+      'http://www.example.com/report',
+      'http://www.docs.example.com/manual',
+    ]);
+  });
+
   for (final streaming in [false, true]) {
     for (final markdown in [false, true]) {
       testWidgets(
@@ -132,7 +166,7 @@ https://fenced.example.com/bare
         raw,
       );
       await pumpReply('[来源](https://example.com)$raw', streaming: false);
-      expect(find.text('链接来源 · 1'), findsOneWidget);
+      expect(find.text('1 个来源'), findsOneWidget);
       expect(copyText(), isNot(contains('turn1search2')));
       await pumpReply('下一条回复');
       expect(copyText(), '下一条回复');
@@ -153,7 +187,12 @@ https://fenced.example.com/bare
       ),
     );
     expect(find.text(text), findsOneWidget);
-    expect(find.byType(AssistantSelectionArea), findsNothing);
+    expect(
+      tester
+          .widget<AssistantSelectionArea>(find.byType(AssistantSelectionArea))
+          .text,
+      text,
+    );
   });
 
   const channel = MethodChannel('plugins.flutter.io/url_launcher');
@@ -203,11 +242,16 @@ https://fenced.example.com/bare
           find.byKey(const ValueKey('markdown-sources-bar')),
           findsOneWidget,
         );
-        expect(find.text('链接来源 · 2'), findsOneWidget);
+        expect(find.text('2 个来源'), findsOneWidget);
         expect(find.text('第一份资料'), findsOneWidget);
         expect(find.byKey(const ValueKey('markdown-source-2')), findsNothing);
         expect(find.bySubtype<MarkdownBody>(), findsOneWidget);
         expect(tester.takeException(), isNull);
+        await tester.ensureVisible(
+          find.byKey(const ValueKey('markdown-sources-bar')),
+        );
+        await tester.tap(find.byKey(const ValueKey('markdown-sources-bar')));
+        await tester.pumpAndSettle();
         await tester.ensureVisible(
           find.byKey(const ValueKey('markdown-source-0')),
         );
@@ -263,16 +307,24 @@ https://fenced.example.com/bare
             ),
           );
       await pumpReply('[旧链接](https://old.example.com)');
-      expect(find.text('1 · old.example.com'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('markdown-sources-bar')));
+      await tester.pumpAndSettle();
+      expect(find.text('old.example.com'), findsOneWidget);
+      await tester.tap(find.byTooltip('关闭来源'));
+      await tester.pumpAndSettle();
       await pumpReply('[新链接](https://new.example.com)');
-      expect(find.text('1 · new.example.com'), findsOneWidget);
-      expect(find.text('1 · old.example.com'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('markdown-sources-bar')));
+      await tester.pumpAndSettle();
+      expect(find.text('new.example.com'), findsOneWidget);
+      expect(find.text('old.example.com'), findsNothing);
+      await tester.tap(find.byTooltip('关闭来源'));
+      await tester.pumpAndSettle();
       await pumpReply('```md\n[代码](https://code.example.com)\n```');
       expect(find.byKey(const ValueKey('markdown-sources-bar')), findsNothing);
       await pumpReply('[链接](https://stream.example.com)', streaming: true);
       expect(find.byKey(const ValueKey('markdown-sources-bar')), findsNothing);
       await pumpReply('[链接](https://stream.example.com)');
-      expect(find.text('1 · stream.example.com'), findsOneWidget);
+      expect(find.text('1 个来源'), findsOneWidget);
       await pumpReply('[相对链接](/file)');
       expect(find.byKey(const ValueKey('markdown-sources-bar')), findsNothing);
       expect(tester.takeException(), isNull);
@@ -301,6 +353,8 @@ https://fenced.example.com/bare
           ),
         ),
       );
+      await tester.tap(find.byKey(const ValueKey('markdown-sources-bar')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('markdown-source-0')));
       await tester.pump();
       expect(find.text('无法打开来源链接'), findsOneWidget);

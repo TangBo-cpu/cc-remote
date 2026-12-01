@@ -9,6 +9,7 @@ import {
   normalizeEngineModel,
   type EngineActivity,
   type EngineBridge,
+  type EngineCommandOption,
   type EngineRunOptions,
   type EngineRunResult,
   type EngineSessionInfo,
@@ -267,8 +268,17 @@ export class CodexBridge implements EngineBridge {
   }
 
   async listCommands(): Promise<string[]> {
+    return (await this.listCommandCatalog()).map(command => command.name);
+  }
+
+  async listCommandCatalog(): Promise<EngineCommandOption[]> {
     const skills = await this.listSkills();
-    return [...new Set([...nativeCommands, ...skills.map(skill => skill.name)])];
+    return [
+      { name: 'compact', source: 'builtin', description: '压缩上下文，保留关键进展' },
+      { name: 'review', source: 'builtin', description: '审查代码，查找潜在问题' },
+      ...skills.filter(skill => !nativeCommands.some(name => name === skill.name))
+        .map(skill => ({ name: skill.name, source: 'skill' as const, description: skill.description })),
+    ];
   }
 
   async run(options: EngineRunOptions): Promise<EngineRunResult> {
@@ -355,6 +365,7 @@ export class CodexBridge implements EngineBridge {
         approvalPolicy: 'never',
         ...(model ? { model } : {}),
         ...(effort && effort !== 'auto' ? { effort } : {}),
+        ...(options.serviceTier ? { serviceTierForTurn: options.serviceTier } : {}),
       });
       const turn = isRecord(result) && isRecord(result.turn) ? result.turn : undefined;
       if (!turn || typeof turn.id !== 'string') throw new Error('codex_turn_start_failed');

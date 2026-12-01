@@ -11,6 +11,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'websocket_client_test.dart' show FakeWebSocketChannel;
 
@@ -86,11 +87,33 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('composer-model-button')));
       await tester.pumpAndSettle();
       expect(find.text('选择 Codex 模型'), findsOneWidget);
+      await tester.tap(find.byTooltip('Codex 速度 · 跟随电脑'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byWidgetPredicate(
+          (widget) =>
+              widget is CheckedPopupMenuItem<CodexSpeedPreference> &&
+              widget.value == CodexSpeedPreference.fast,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Codex 速度 · Fast'), findsOneWidget);
+      expect(
+        await CodexModelPreferenceStore().loadSpeed(),
+        CodexSpeedPreference.fast,
+      );
       await tester.tap(
         find.byKey(const ValueKey('codex-model-option-gpt-test-codex')),
       );
       await tester.pumpAndSettle();
       expect(await CodexModelPreferenceStore().load(), 'gpt-test-codex');
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('composer-model-button')),
+          matching: find.byIcon(PhosphorIconsFill.lightning),
+        ),
+        findsOneWidget,
+      );
       expect(state.commandsSessionId, isNull);
       expect(state.activeSessionId, 'codex-session');
 
@@ -109,13 +132,19 @@ void main() {
           'sessionId': 'codex-session',
           'engine': 'codex',
           'commands': ['inspect'],
+          'commandEntries': [
+            {'name': 'inspect', 'source': 'skill', 'description': 'Inspect code'},
+          ],
         }),
       );
       await tester.pumpAndSettle();
+      expect(state.commandEntries['inspect'].source, CommandSource.skill);
+      expect(find.text('Skills'), findsOneWidget);
       await tester.tap(find.text('inspect'));
       await tester.pump();
       await tester.tap(find.byTooltip('发送'));
       await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
       await tester.pump();
       final sent = channel.sent
           .map((item) => jsonDecode(item as String))
@@ -123,6 +152,7 @@ void main() {
           .last;
       expect(sent['text'], '/inspect');
       expect(sent['model'], 'gpt-test-codex');
+      expect(sent['serviceTier'], 'priority');
       expect(sent['sandboxMode'], 'danger-full-access');
 
       channel.incoming.add(
@@ -166,6 +196,7 @@ void main() {
       await tester.pump();
       await oldRefresh;
       expect(state.commands, ['new-skill']);
+      expect(state.commandEntries, isEmpty);
       expect(state.commandsLoading, isFalse);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());

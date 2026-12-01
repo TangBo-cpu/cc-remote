@@ -3,6 +3,8 @@ import 'dart:convert';
 
 import 'package:cc_remote/data/api_client.dart';
 import 'package:cc_remote/data/websocket_client.dart';
+import 'package:cc_remote/workspace_drawer.dart';
+import 'package:cc_remote/workspace_paths.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -14,6 +16,88 @@ import 'websocket_client_test.dart' show FakeWebSocketChannel;
 
 void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+
+  testWidgets(
+    'workspace file rows open the selected diff and clear on session switch',
+    (tester) async {
+      final openedPaths = <String?>[];
+      const paths = ['src/app.dart', 'mobile/lib/app.dart'];
+      await http.runWithClient(
+        () async {
+          final dynamic state = await boot(
+            tester,
+            RemoteApiClient(client: MockClient((_) async => response({}))),
+          );
+          state.handleWsMessage(jsonEncode({
+            'type': 'transcript_snapshot',
+            'sessionId': 'a',
+            'version': 1,
+            'revision': 1,
+            'running': false,
+            'messages': [
+              {'role': 'user', 'text': 'update both files'},
+              {'role': 'assistant', 'text': 'Updated both files.'},
+            ],
+            'pendingPermissions': [],
+          }));
+          state.setState(() {
+            state.workspaceChangeEcho = const WorkspaceChangeEcho(
+              changeCount: 2,
+              paths: paths,
+            );
+          });
+          await tester.pumpAndSettle();
+          expect(find.byType(WorkspaceChangeEchoChip), findsOneWidget);
+          expect(find.text('app.dart'), findsNWidgets(2));
+          await tester.tap(
+            find.byKey(ValueKey('workspace-change-file-${paths.last}')),
+          );
+          await tester.pumpAndSettle();
+          expect(openedPaths, [paths.last]);
+          expect(find.byKey(const ValueKey('workspace-diff')), findsOneWidget);
+
+          await tester.tap(find.byTooltip('返回文件列表'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.byTooltip('关闭'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('查看变更'));
+          await tester.pumpAndSettle();
+          expect(
+            find.byKey(const ValueKey('workspace-changes')),
+            findsOneWidget,
+          );
+          expect(openedPaths, [paths.last]);
+          await tester.tap(find.byTooltip('关闭'));
+          await tester.pumpAndSettle();
+
+          state.handleWsMessage(
+            jsonEncode({'type': 'catalog', ...catalog('b')}),
+          );
+          await tester.pumpAndSettle();
+          expect(find.byType(WorkspaceChangeEchoChip), findsNothing);
+          expect(find.byType(WorkspaceDrawer), findsNothing);
+          expect(tester.takeException(), isNull);
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pumpAndSettle();
+        },
+        () => MockClient((request) async {
+          if (request.url.path == '/api/workspace') {
+            return response({
+              'rootName': 'project',
+              'gitAvailable': true,
+              'files': paths,
+              'changes': [
+                for (final path in paths) {'path': path, 'unstaged': 'M'},
+              ],
+            });
+          }
+          expectSync(request.url.path, '/api/workspace/diff');
+          openedPaths.add(request.url.queryParameters['path']);
+          return response({'diff': '@@ -1 +1 @@\n-before\n+after\n'});
+        }),
+      );
+    },
+  );
 
   for (final changeSession in [false, true]) {
     testWidgets('workspace read bounds retries with session change $changeSession', (
@@ -182,8 +266,9 @@ void main() {
               turn == 1 ? findsNothing : findsOneWidget,
             );
             if (turn != 1) {
-              expect(find.text('改了 app.dart'), findsOneWidget);
-              expect(find.text('改了 2 个文件'), findsNothing);
+              expect(find.text('已修改 1 个文件'), findsOneWidget);
+              expect(find.text('app.dart'), findsOneWidget);
+              expect(find.text('已修改 2 个文件'), findsNothing);
             }
             channel.incoming.add(
               jsonEncode({

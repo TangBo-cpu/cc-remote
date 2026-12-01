@@ -201,3 +201,18 @@ test('Codex command catalog includes native commands and native review targets',
     await rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 });
+
+test('Codex command catalog exposes source and description, not local skill paths', async () => {
+  const bridge = new CodexBridge({ codexBin: 'unused', workspaceDir: '.' });
+  bridge.listSkills = async () => [
+    { name: 'inspect', description: 'Inspect code', path: '/private/inspect/SKILL.md' },
+    { name: 'review', description: 'A conflicting skill', path: '/private/review/SKILL.md' },
+  ];
+  const entries = await bridge.listCommandCatalog();
+  assert.deepEqual(entries, [
+    { name: 'compact', source: 'builtin', description: '压缩上下文，保留关键进展' },
+    { name: 'review', source: 'builtin', description: '审查代码，查找潜在问题' },
+    { name: 'inspect', source: 'skill', description: 'Inspect code' },
+  ]);
+  assert.deepEqual(await bridge.listCommands(), ['compact', 'review', 'inspect']);
+});

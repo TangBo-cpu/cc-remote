@@ -21,8 +21,35 @@ class MainActivity : FlutterActivity() {
     private val cameraDenialCountKey = "camera_denial_count"
     private var permissionResult: MethodChannel.Result? = null
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) return
+        val display = window.decorView.display ?: return
+        val currentMode = display.mode
+        val refreshRate = display.supportedModes
+            .filter {
+                it.physicalWidth == currentMode.physicalWidth &&
+                    it.physicalHeight == currentMode.physicalHeight
+            }
+            .maxOfOrNull { it.refreshRate } ?: return
+        window.attributes = window.attributes.apply {
+            preferredRefreshRate = refreshRate
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        flutterEngine.platformViewsController.registry.registerViewFactory(
+            "cc_remote/visualization", VisualizationViewFactory(),
+        )
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "cc_remote/display")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "refreshRate") {
+                    result.success(window.decorView.display?.refreshRate?.toDouble())
+                } else {
+                    result.notImplemented()
+                }
+            }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
             .setMethodCallHandler { call, result ->
                 when (call.method) {

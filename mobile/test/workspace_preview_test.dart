@@ -12,7 +12,127 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 void main() {
+  testWidgets(
+    'workspace change summary lists files and expands without navigating',
+    (tester) async {
+      final opened = <String?>[];
+      const paths = [
+        'README.md',
+        'src/main.dart',
+        'mobile/lib/main.dart',
+        'docs/README.md',
+        'assets/logo.png',
+      ];
+      Widget summary(WorkspaceChangeEcho echo) => MaterialApp(
+        theme: buildSignalConsoleTheme(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: WorkspaceChangeEchoChip(echo: echo, onTap: opened.add),
+          ),
+        ),
+      );
+      await tester.pumpWidget(
+        summary(const WorkspaceChangeEcho(changeCount: 5, paths: paths)),
+      );
+      expect(find.text('已修改 5 个文件'), findsOneWidget);
+      expect(find.text('工作区根目录'), findsOneWidget);
+      expect(find.text('main.dart'), findsNWidgets(2));
+      expect(find.text('src'), findsOneWidget);
+      expect(find.text('mobile/lib'), findsOneWidget);
+      expect(find.text('logo.png'), findsNothing);
+
+      await tester.tap(find.text('查看变更'));
+      await tester.tap(
+        find.byKey(
+          const ValueKey('workspace-change-file-mobile/lib/main.dart'),
+        ),
+      );
+      expect(opened, [null, paths[2]]);
+      await tester.tap(find.text('展开其余 2 个文件'));
+      await tester.pumpAndSettle();
+      expect(opened, [null, paths[2]]);
+      expect(find.text('README.md'), findsNWidgets(2));
+      expect(find.text('docs'), findsOneWidget);
+      expect(find.text('logo.png'), findsOneWidget);
+      await tester.tap(find.text('收起文件列表'));
+      await tester.pumpAndSettle();
+      expect(find.text('logo.png'), findsNothing);
+
+      await tester.tap(find.text('展开其余 2 个文件'));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(
+        summary(
+          const WorkspaceChangeEcho(
+            changeCount: 4,
+            paths: ['one.txt', 'two.txt', 'three.txt', 'four.txt'],
+          ),
+        ),
+      );
+      expect(find.text('展开其余 1 个文件'), findsOneWidget);
+      expect(find.text('four.txt'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   for (final brightness in Brightness.values) {
+    testWidgets('workspace file list fits narrow large text ($brightness)', (
+      tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(320, 568));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final semantics = tester.ensureSemantics();
+      const longPath =
+          'src/a-very-long-directory/another-long-directory/'
+          'an_extremely_long_filename_that_must_not_overflow_the_card.dart';
+      final paths = [
+        longPath,
+        'src/main.dart',
+        'mobile/lib/main.dart',
+        for (var index = 0; index < 17; index++) 'test/file_$index.dart',
+      ];
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildSignalConsoleTheme(brightness),
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+              textScaler: const TextScaler.linear(2),
+              disableAnimations: true,
+            ),
+            child: child!,
+          ),
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: WorkspaceChangeEchoChip(
+                echo: WorkspaceChangeEcho(
+                  changeCount: paths.length,
+                  paths: paths,
+                ),
+                onTap: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byTooltip(longPath), findsOneWidget);
+      expect(find.text('main.dart'), findsNWidgets(2));
+      for (final tile in tester.widgetList<ListTile>(find.byType(ListTile))) {
+        expect(tile.minTileHeight, AppSizes.touchTarget);
+      }
+      await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
+      final expand = find.text('展开其余 17 个文件');
+      await tester.ensureVisible(expand);
+      await tester.tap(expand);
+      await tester.pumpAndSettle();
+      expect(find.byType(ListTile), findsNWidgets(21));
+      expect(
+        find.byKey(const ValueKey('workspace-change-file-test/file_16.dart')),
+        findsOneWidget,
+      );
+      semantics.dispose();
+      expect(tester.takeException(), isNull);
+    });
+
     for (final count in [1, 2]) {
       testWidgets(
         'workspace change summary opens full screen and copies diff ($brightness, $count files)',
@@ -51,21 +171,21 @@ void main() {
                 body: Builder(
                   builder: (context) => WorkspaceChangeEchoChip(
                     echo: echo,
-                    onTap: () => showWorkspaceDrawer(
+                    onTap: (path) => showWorkspaceDrawer(
                       context,
                       origin: Uri.parse('https://example.test'),
                       token: 'test',
                       workspaceName: 'cc-remote',
                       demoMode: true,
                       initialTab: 1,
-                      initialPath: echo.focusPath,
+                      initialPath: path ?? echo.focusPath,
                     ),
                   ),
                 ),
               ),
             ),
           );
-          await tester.tap(find.byType(WorkspaceChangeEchoChip));
+          await tester.tap(find.text('查看变更'));
           await tester.pumpAndSettle();
           if (count > 1) {
             expect(

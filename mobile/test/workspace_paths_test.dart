@@ -10,7 +10,7 @@ void main() {
       '-0.5%',
       'v1.2.3',
       '1.2.3-beta',
-      '192.168.1.1',
+      '192.0.2.1',
     ]) {
       expect(extractWorkspacePaths(value), isEmpty, reason: value);
       expect(looksLikeWorkspacePath(value), isFalse, reason: value);
@@ -90,14 +90,14 @@ void main() {
     expect(isSingleWorkspacePath('ls -la'), isFalse);
   });
 
-  test('WorkspaceChangeEcho labels a single file or a count', () {
+  test('WorkspaceChangeEcho labels the file count and single-file focus', () {
     const one = WorkspaceChangeEcho(changeCount: 1, paths: ['src/daemon.ts']);
     const many = WorkspaceChangeEcho(
       changeCount: 2,
       paths: ['src/daemon.ts', 'mobile/lib/workspace_drawer.dart'],
     );
-    expect(one.label, '改了 daemon.ts');
-    expect(many.label, '改了 2 个文件');
+    expect(one.label, '已修改 1 个文件');
+    expect(many.label, '已修改 2 个文件');
     expect(one.caption, '看 diff · 仅桌面工作区');
     expect(one.focusPath, 'src/daemon.ts');
     expect(many.focusPath, isNull);

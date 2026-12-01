@@ -954,7 +954,7 @@ class _TreeNodeTile extends StatelessWidget {
           leading: SmartIcon(
             icon,
             size: AppIconSizes.control,
-            color: notoGlyphFor(icon) == null ? palette.muted : null,
+            color: palette.muted,
           ),
           title: Text(
             node.name,

@@ -5,6 +5,7 @@ import 'package:cc_remote/workspace_paths.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 Finder _paragraph(String text) => find.byWidgetPredicate(
@@ -61,13 +62,39 @@ void main() {
         final secondParagraph = tester.getRect(_paragraph('Paragraph two'));
         final firstItem = tester.getRect(_paragraph('Item one'));
         final secondItem = tester.getRect(_paragraph('Item two'));
-        expect(secondParagraph.top - firstParagraph.bottom, closeTo(12, 0.01));
+        expect(secondParagraph.top - firstParagraph.bottom, closeTo(14, 0.01));
         expect(secondItem.top - firstItem.bottom, closeTo(6, 0.01));
         expect(secondItem.left, closeTo(firstItem.left, 0.01));
         expect(tester.takeException(), isNull);
       }
     },
   );
+
+  testWidgets('plain and Markdown replies use the same paragraph gap', (
+    tester,
+  ) async {
+    for (final intro in ['First paragraph', '**First paragraph**']) {
+      await tester.pumpWidget(_reply('$intro\n\nSecond paragraph'));
+      final first = tester.getRect(_paragraph('First paragraph'));
+      final second = tester.getRect(_paragraph('Second paragraph'));
+      expect(second.top - first.bottom, closeTo(14, 0.01));
+    }
+  });
+
+  testWidgets('headings sit closer to the section they introduce', (
+    tester,
+  ) async {
+    for (final marker in ['#', '##', '###']) {
+      await tester.pumpWidget(
+        _reply('Previous paragraph\n\n$marker Section\n\nSection text'),
+      );
+      final prev = tester.getRect(_paragraph('Previous paragraph'));
+      final heading = tester.getRect(_paragraph('Section'));
+      final next = tester.getRect(_paragraph('Section text'));
+      expect(heading.top - prev.bottom, greaterThan(14));
+      expect(next.top - heading.bottom, lessThan(14));
+    }
+  });
 
   testWidgets('nested lists keep compact spacing inside lists and quotes', (
     tester,
@@ -168,4 +195,54 @@ void main() {
       }
     }
   });
+
+  testWidgets(
+    'assistant typography uses 16pt scale, neutral inline code, underlined links, and wallpaper-aware cache',
+    (tester) async {
+      late MarkdownStyleSheet plainLight;
+      late MarkdownStyleSheet wallpaperLight;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildSignalConsoleTheme(Brightness.light),
+          home: Scaffold(
+            body: Column(
+              children: [
+                Builder(
+                  builder: (context) {
+                    plainLight = assistantMarkdownStyleSheet(context);
+                    return const SizedBox.shrink();
+                  },
+                ),
+                WallpaperPaletteScope(
+                  active: true,
+                  child: Builder(
+                    builder: (context) {
+                      wallpaperLight = assistantMarkdownStyleSheet(context);
+                      return const SizedBox.shrink();
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      expect(AppTypography.assistantBodySize, 16.0);
+      expect(plainLight.h1!.fontSize!, greaterThan(plainLight.h2!.fontSize!));
+      expect(plainLight.h2!.fontSize!, greaterThan(plainLight.h3!.fontSize!));
+      expect(plainLight.h3!.fontSize!, greaterThan(plainLight.p!.fontSize!));
+      expect(plainLight.h2!.fontWeight, FontWeight.w600);
+      expect(plainLight.strong!.fontWeight, FontWeight.w600);
+      expect(plainLight.code!.fontWeight, FontWeight.w500);
+      expect(plainLight.code!.color, AppPalette.light.inlineCodeForeground);
+      expect(plainLight.a!.color, AppPalette.light.link);
+      expect(plainLight.a!.decoration, TextDecoration.underline);
+      expect(plainLight.listBullet!.color, AppPalette.light.messageMuted);
+      expect(
+        wallpaperLight.a!.color,
+        AppPalette.forWallpaper(Brightness.light).link,
+      );
+      expect(wallpaperLight.a!.color, isNot(plainLight.a!.color));
+    },
+  );
 }

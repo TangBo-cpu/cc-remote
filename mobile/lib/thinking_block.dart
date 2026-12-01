@@ -3,11 +3,11 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
-import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'activity_disclosure.dart';
 import 'data/remote_models.dart';
-import 'noto_icon.dart';
+import 'rolling_number.dart';
 import 'signal_console_theme.dart';
 
 String thinkingDurationLabel(int? durationMs) {
@@ -18,6 +18,12 @@ String thinkingDurationLabel(int? durationMs) {
   final remaining = seconds % 60;
   return remaining == 0 ? '$minutes 分钟' : '$minutes 分 $remaining 秒';
 }
+
+String _elapsedLabel(int seconds) => seconds <= 0
+    ? '本轮刚开始'
+    : seconds < 90
+    ? '本轮已运行 $seconds 秒'
+    : '本轮已运行 ${(seconds / 60).toStringAsFixed(1)} 分钟';
 
 class ThinkingHistoryBlock extends StatefulWidget {
   const ThinkingHistoryBlock({
@@ -35,6 +41,8 @@ class ThinkingHistoryBlock extends StatefulWidget {
 
 class _ThinkingHistoryBlockState extends State<ThinkingHistoryBlock> {
   late bool expanded;
+  late final ValueNotifier<int> _elapsed;
+  Timer? _elapsedTimer;
 
   bool get running => widget.message.activityState == ActivityState.running;
   Object get expansionStorageId =>
@@ -53,25 +61,51 @@ class _ThinkingHistoryBlockState extends State<ThinkingHistoryBlock> {
   void initState() {
     super.initState();
     restoreExpansion();
+    _elapsed = ValueNotifier(widget.initialElapsedSeconds);
+    _syncTimer();
+  }
+
+  void _syncTimer() {
+    _elapsedTimer?.cancel();
+    _elapsedTimer = running
+        ? Timer.periodic(const Duration(seconds: 1), (_) => _elapsed.value++)
+        : null;
   }
 
   @override
   void didUpdateWidget(covariant ThinkingHistoryBlock oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.message.activityId != widget.message.activityId) {
+    final changedActivity =
+        oldWidget.message.activityId != widget.message.activityId;
+    final changedRunning =
+        (oldWidget.message.activityState == ActivityState.running) != running;
+    if (changedActivity) {
       restoreExpansion();
-    } else if ((oldWidget.message.activityState == ActivityState.running) !=
-        running) {
+    } else if (changedRunning) {
       expanded = false;
       PageStorage.maybeOf(
         context,
       )?.writeState(context, false, identifier: expansionStorageId);
     }
+    if (changedActivity || changedRunning) {
+      _elapsed.value = widget.initialElapsedSeconds;
+      _syncTimer();
+    } else {
+      _elapsed.value = math.max(_elapsed.value, widget.initialElapsedSeconds);
+    }
+  }
+
+  @override
+  void dispose() {
+    _elapsedTimer?.cancel();
+    _elapsed.dispose();
+    super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final inRail = ActivityRailScope.isInRail(context);
     final message = widget.message;
     final running = message.activityState == ActivityState.running;
     final detail = message.activityDetail?.trim() ?? '';
@@ -83,52 +117,86 @@ class _ThinkingHistoryBlockState extends State<ThinkingHistoryBlock> {
       _ => '已深度思考',
     };
     final duration = thinkingDurationLabel(message.activityDurationMs);
-    final elapsed = running && widget.initialElapsedSeconds > 0
-        ? '，本轮已运行 ${widget.initialElapsedSeconds} 秒'
-        : duration.isEmpty
-        ? ''
-        : '，$duration';
     final textStyle = TextStyle(
       color: palette.muted,
       fontSize: AppTypography.activityBodySize,
       height: 1.4,
     );
-    return ActivityDisclosure(
-      expanded: expanded && detail.isNotEmpty,
-      preview: running && !expanded && detail.isNotEmpty,
-      toggleKey: const ValueKey('thinking-history-toggle'),
-      titleKey: const ValueKey('thinking-title'),
-      title: title,
-      running: running,
-      titleWidget: running
-          ? ThinkingIndicator(
-              initialElapsedSeconds: widget.initialElapsedSeconds,
-            )
-          : null,
-      leading: running
-          ? null
-          : const SmartIcon(LucideIcons.brain, size: AppIconSizes.inline),
-      compact: true,
-      tone: message.activityState == ActivityState.error
-          ? palette.danger
-          : null,
-      semanticLabel: '$title$elapsed',
-      onToggle: detail.isNotEmpty
-          ? () {
-              setState(() => expanded = !expanded);
-              PageStorage.maybeOf(
-                context,
-              )?.writeState(context, expanded, identifier: expansionStorageId);
-            }
-          : null,
+    final leadingColor = switch (message.activityState) {
+      ActivityState.error => palette.danger,
+      ActivityState.stopped => palette.warning,
+      _ => palette.activityThinking,
+    };
+    final leadingIcon = switch (message.activityState) {
+      ActivityState.error => PhosphorIconsDuotone.warningCircle,
+      ActivityState.stopped => PhosphorIconsDuotone.stopCircle,
+      _ => PhosphorIconsDuotone.sparkle,
+    };
+
+    return ValueListenableBuilder<int>(
+      valueListenable: _elapsed,
+      builder: (context, seconds, child) => ActivityDisclosure(
+        expanded: expanded && detail.isNotEmpty,
+        preview: running && !expanded && detail.isNotEmpty,
+        toggleKey: const ValueKey('thinking-history-toggle'),
+        titleKey: const ValueKey('thinking-title'),
+        title: title,
+        running: running,
+        pill: !inRail,
+        statusText: !running && duration.isNotEmpty ? duration : null,
+        titleWidget: running
+            ? _ThinkingIndicator(
+                key: ValueKey(message.activityId),
+                elapsedSeconds: seconds,
+              )
+            : null,
+        leading: running
+            ? null
+            : ActivityIconBadge(
+                color: leadingColor,
+                child: ActivityDuotoneGlyph(
+                  leadingIcon,
+                  size: 16,
+                  color: leadingColor,
+                ),
+              ),
+        compact: true,
+        tone: message.activityState == ActivityState.error
+            ? palette.danger
+            : null,
+        semanticLabel: running
+            ? '$title，${_elapsedLabel(seconds)}'
+            : duration.isEmpty
+            ? title
+            : '$title，$duration',
+        onToggle: detail.isNotEmpty
+            ? () {
+                setState(() => expanded = !expanded);
+                PageStorage.maybeOf(context)?.writeState(
+                  context,
+                  expanded,
+                  identifier: expansionStorageId,
+                );
+              }
+            : null,
+        child: child!,
+      ),
       child: Container(
         key: const ValueKey('thinking-history-content'),
         width: double.infinity,
-        padding: const EdgeInsetsDirectional.only(start: 19),
-        margin: const EdgeInsetsDirectional.only(start: 12, bottom: 4),
+        padding: EdgeInsetsDirectional.only(start: inRail ? 12 : 14),
+        margin: EdgeInsetsDirectional.only(
+          start: inRail ? 10 : 17,
+          top: inRail ? 2 : 6,
+          bottom: 4,
+        ),
         decoration: BoxDecoration(
           border: BorderDirectional(
-            start: BorderSide(color: palette.lineStrong),
+            start: BorderSide(
+              color: running
+                  ? palette.activityThinking.withValues(alpha: 0.34)
+                  : palette.lineStrong.withValues(alpha: 0.72),
+            ),
           ),
         ),
         child: running && !expanded
@@ -171,17 +239,49 @@ class _ThinkingHistoryBlockState extends State<ThinkingHistoryBlock> {
   }
 }
 
-class _ThinkingPreview extends StatelessWidget {
+class _ThinkingPreview extends StatefulWidget {
   const _ThinkingPreview({required this.text, required this.style});
 
   final String text;
   final TextStyle style;
 
   @override
+  State<_ThinkingPreview> createState() => _ThinkingPreviewState();
+}
+
+class _ThinkingPreviewState extends State<_ThinkingPreview> {
+  static final _whitespace = RegExp(r'\s+');
+  int _start = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    _boundTail();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ThinkingPreview oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.text.length < oldWidget.text.length ||
+        !widget.text.startsWith(oldWidget.text.substring(_start), _start)) {
+      _start = 0;
+    }
+    _boundTail();
+  }
+
+  void _boundTail() {
+    // shortcut: cap the three-line preview at 4096 code units; revisit if its size grows.
+    if (widget.text.length - _start <= 4096) return;
+    _start = widget.text.length - 2048;
+    final first = widget.text.codeUnitAt(_start);
+    if (first >= 0xdc00 && first <= 0xdfff) _start++;
+  }
+
+  @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      final shown = text.replaceAll(RegExp(r'\s+'), ' ');
-      final textStyle = DefaultTextStyle.of(context).style.merge(style);
+      final shown = widget.text.substring(_start).replaceAll(_whitespace, ' ');
+      final textStyle = DefaultTextStyle.of(context).style.merge(widget.style);
       final painter = TextPainter(
         text: TextSpan(text: shown, style: textStyle),
         textDirection: Directionality.of(context),
@@ -196,6 +296,7 @@ class _ThinkingPreview extends StatelessWidget {
         height: height,
         child: ClipRect(
           child: TweenAnimationBuilder<double>(
+            key: ValueKey(_start),
             tween: Tween(begin: shift, end: shift),
             duration: MediaQuery.disableAnimationsOf(context)
                 ? Duration.zero
@@ -216,169 +317,45 @@ class _ThinkingPreview extends StatelessWidget {
   );
 }
 
-class ThinkingIndicator extends StatefulWidget {
-  const ThinkingIndicator({super.key, this.initialElapsedSeconds = 0});
+class _ThinkingIndicator extends StatelessWidget {
+  const _ThinkingIndicator({super.key, required this.elapsedSeconds});
 
-  final int initialElapsedSeconds;
-
-  @override
-  State<ThinkingIndicator> createState() => _ThinkingIndicatorState();
-}
-
-class _ThinkingIndicatorState extends State<ThinkingIndicator>
-    with SingleTickerProviderStateMixin {
-  late final animation = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 3000),
-  );
-  Timer? elapsedTimer;
-  late int elapsedSeconds;
-
-  @override
-  void initState() {
-    super.initState();
-    elapsedSeconds = widget.initialElapsedSeconds;
-    elapsedTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() => elapsedSeconds++);
-    });
-  }
-
-  @override
-  void didUpdateWidget(covariant ThinkingIndicator oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    elapsedSeconds = math.max(elapsedSeconds, widget.initialElapsedSeconds);
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (MediaQuery.disableAnimationsOf(context) || !TickerMode.of(context)) {
-      animation.stop();
-      animation.value = 0.5;
-    } else if (!animation.isAnimating) {
-      animation.repeat();
-    }
-  }
-
-  @override
-  void dispose() {
-    elapsedTimer?.cancel();
-    animation.dispose();
-    super.dispose();
-  }
+  final int elapsedSeconds;
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final elapsed = elapsedSeconds <= 0
-        ? '本轮刚开始'
-        : elapsedSeconds < 90
-        ? '本轮已运行 $elapsedSeconds 秒'
-        : '本轮已运行 ${(elapsedSeconds / 60).toStringAsFixed(1)} 分钟';
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         ExcludeSemantics(
-          child: SizedBox.square(
-            dimension: 24,
-            child: Center(
-              child: RepaintBoundary(
-                child: AnimatedBuilder(
-                  animation: animation,
-                  builder: (context, _) => CustomPaint(
-                    key: const ValueKey('thinking-icon'),
-                    size: const Size.square(18),
-                    painter: _ThinkingBloomPainter(
-                      (animation.value * 12).floor() % 12,
-                      palette.muted,
-                    ),
-                  ),
-                ),
-              ),
+          child: ActivityIconBadge(
+            color: palette.activityThinking,
+            child: ThinkingOrbIcon(
+              paintKey: const ValueKey('thinking-icon'),
+              size: 17,
+              color: palette.activityThinking,
             ),
           ),
         ),
-        const SizedBox(width: 8),
-        ActivityShimmerText('思考中', color: palette.muted),
-        const SizedBox(width: 8),
+        const SizedBox(width: 6),
+        ActivityShimmerText(
+          '思考中',
+          color: palette.muted,
+          fontWeight: FontWeight.w500,
+        ),
+        const SizedBox(width: 7),
         Flexible(
-          child: Text(
-            elapsed,
+          child: RollingNumber(
+            text: _elapsedLabel(elapsedSeconds),
+            value: elapsedSeconds,
+            alignment: AlignmentDirectional.centerStart,
+            reserve: elapsedSeconds < 90 ? '本轮已运行 88 秒' : '本轮已运行 88.8 分钟',
             key: const ValueKey('thinking-elapsed'),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: palette.muted,
-              fontSize: 12,
-              height: 1.4,
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
+            style: TextStyle(color: palette.muted, fontSize: 12, height: 1.35),
           ),
         ),
       ],
     );
   }
-}
-
-class _ThinkingBloomPainter extends CustomPainter {
-  const _ThinkingBloomPainter(this.frame, this.color);
-
-  final int frame;
-  final Color color;
-
-  @override
-  bool operator ==(Object other) =>
-      other is _ThinkingBloomPainter &&
-      other.frame == frame &&
-      other.color == color;
-
-  @override
-  int get hashCode => Object.hash(frame, color);
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final stage = frame <= 5 ? frame : 11 - frame;
-    final center = size.center(Offset.zero);
-    if (stage == 0) {
-      canvas.drawCircle(center, 1.45, Paint()..color = color);
-      return;
-    }
-    final spokes = switch (stage) {
-      1 => 4,
-      2 || 4 => 8,
-      _ => 6,
-    };
-    final radius = switch (stage) {
-      1 => 4.1,
-      2 => 4.8,
-      3 => 5.2,
-      4 => 5.5,
-      _ => 5.8,
-    };
-    final rotation = switch (stage) {
-      1 => math.pi / 4,
-      2 => math.pi / 8,
-      3 => math.pi / 6,
-      _ => 0.0,
-    };
-    final paint = Paint()
-      ..color = color
-      ..strokeCap = StrokeCap.round
-      ..strokeWidth = stage == 5 ? 1.9 : 1.55;
-    for (var index = 0; index < spokes; index++) {
-      final angle = rotation + index * 2 * math.pi / spokes;
-      final direction = Offset(math.cos(angle), math.sin(angle));
-      final lengthFactor = spokes == 8 && index.isOdd ? 0.74 : 1.0;
-      canvas.drawLine(
-        center + direction * 1.35,
-        center + direction * radius * lengthFactor,
-        paint,
-      );
-    }
-    canvas.drawCircle(center, 1.05, Paint()..color = color);
-  }
-
-  @override
-  bool shouldRepaint(covariant _ThinkingBloomPainter oldDelegate) =>
-      oldDelegate.frame != frame || oldDelegate.color != color;
 }

@@ -4,8 +4,13 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:cc_remote/activity_disclosure.dart';
+import 'package:cc_remote/chat_surfaces.dart';
 import 'package:cc_remote/data/remote_models.dart';
 import 'package:cc_remote/main.dart';
+import 'package:cc_remote/segmented_pill_control.dart';
+import 'package:cc_remote/session_overflow_menu.dart';
+import 'package:flutter/gestures.dart';
 import 'package:cc_remote/signal_console_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -70,16 +75,19 @@ RemoteSessionSearchResult result(String id, {bool archived = false}) =>
 
 Widget page({
   List<RemoteSessionSummary>? sessions,
+  List<RemoteProjectSummary>? catalogProjects,
   bool running = false,
   ValueChanged<String>? select,
   ValueChanged<RemoteSessionSearchResult>? selectSearch,
   FutureOr<void> Function(String, SessionEngine)? create,
+  ValueChanged<SessionEngine>? openDirectory,
   Future<void> Function(String, bool)? pin,
   Future<void> Function(String)? restore,
   SessionSearch? search,
   Brightness brightness = Brightness.light,
   double scale = 1,
   bool highContrast = false,
+  bool reduceMotion = true,
 }) {
   var theme = buildSignalConsoleTheme(brightness);
   if (const bool.fromEnvironment('CAPTURE_SESSION_CENTER')) {
@@ -105,13 +113,13 @@ Widget page({
       builder: (context, child) => MediaQuery(
         data: MediaQuery.of(context).copyWith(
           textScaler: TextScaler.linear(scale),
-          disableAnimations: true,
+          disableAnimations: reduceMotion,
           highContrast: highContrast,
         ),
         child: child!,
       ),
       home: SessionNavigatorPage(
-        projects: projects,
+        projects: catalogProjects ?? projects,
         sessions: sessions ?? [item('current'), item('other', project: 'p2')],
         activeProjectId: 'p1',
         activeSessionId: 'current',
@@ -120,6 +128,7 @@ Widget page({
         onSelect: select ?? (_) {},
         onSearchResult: selectSearch ?? (_) {},
         onCreate: create ?? (_, _) {},
+        onOpenDirectory: openDirectory,
         onRename: (_, _) async {},
         onArchive: (_) async {},
         onDelete: (_) async {},
@@ -234,6 +243,22 @@ void main() {
     expect(find.text('archive-399'), findsOneWidget);
   });
 
+  testWidgets('project catalog changes clear removed filters and cached rows', (
+    tester,
+  ) async {
+    final sessions = [item('current'), item('other', project: 'p2')];
+    await tester.pumpWidget(page(sessions: sessions));
+    expect(find.text('current'), findsOneWidget);
+    expect(find.text('other'), findsNothing);
+    await tester.pumpWidget(
+      page(sessions: sessions, catalogProjects: [projects.last]),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('全部项目'), findsOneWidget);
+    expect(find.text('other'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   setUpAll(() async {
     if (const bool.fromEnvironment('CAPTURE_SESSION_CENTER')) {
       final bytes = ByteData.sublistView(
@@ -291,13 +316,14 @@ void main() {
         sessions: [
           item('current', pinned: true),
           item('waiting', project: 'p2', attention: true, running: true),
+          item('recent', updatedAt: 2),
           item('old', updatedAt: 1),
           item('archive', archived: true),
         ],
         select: (id) => selected = id,
       ),
     );
-    expect(find.text('CC Remote'), findsOneWidget);
+    expect(find.widgetWithText(TextButton, 'cc-remote'), findsOneWidget);
     expect(find.byKey(const ValueKey('session-search-field')), findsNothing);
     expect(find.text('置顶'), findsOneWidget);
     expect(find.text('最近'), findsOneWidget);
@@ -305,10 +331,33 @@ void main() {
       tester.getTopLeft(find.text('置顶')).dy,
       lessThan(tester.getTopLeft(find.text('最近')).dy),
     );
+    BorderRadiusGeometry? rowCorners(String id) => tester
+        .widget<Material>(
+          find
+              .ancestor(
+                of: find.byKey(ValueKey('session-$id')),
+                matching: find.byType(Material),
+              )
+              .first,
+        )
+        .borderRadius;
+    const radius = Radius.circular(17.5);
+    expect(rowCorners('current'), const BorderRadius.all(radius));
+    expect(rowCorners('recent'), const BorderRadius.vertical(top: radius));
+    expect(rowCorners('old'), const BorderRadius.vertical(bottom: radius));
+    expect(
+      tester.getBottomLeft(find.byKey(const ValueKey('session-recent'))).dy,
+      tester.getTopLeft(find.byKey(const ValueKey('session-old'))).dy,
+    );
     expect(find.byKey(const ValueKey('session-waiting')), findsNothing);
     await chooseProject(tester, 'all');
-    expect(find.byTooltip('等待授权'), findsOneWidget);
-    expect(find.text('待授权'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('session-waiting')),
+        matching: find.text('待授权'),
+      ),
+      findsOneWidget,
+    );
     expect(find.byKey(const ValueKey('session-current')), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('session-current')));
     expect(selected, 'current');
@@ -318,6 +367,83 @@ void main() {
     expect(find.byKey(const ValueKey('session-archive')), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('session-archive')));
     expect(selected, 'archive');
+  });
+
+  testWidgets('signal filters follow scope and clear when the status ends', (
+    tester,
+  ) async {
+    final semantics = tester.ensureSemantics();
+    final current = item('current');
+    final waiting = item(
+      'waiting',
+      engine: SessionEngine.codex,
+      attention: true,
+      running: true,
+    );
+    final other = item('other', project: 'p2', attention: true);
+    final archive = item('archive', archived: true, running: true);
+    final attention = find.byKey(const ValueKey('session-signal-attention'));
+    final running = find.byKey(const ValueKey('session-signal-running'));
+    await tester.pumpWidget(
+      page(
+        sessions: [
+          current,
+          waiting,
+          item('working', running: true),
+          other,
+          archive,
+        ],
+      ),
+    );
+    expect(find.bySemanticsLabel('1 条待授权会话'), findsOneWidget);
+    expect(find.bySemanticsLabel('1 条运行中会话'), findsOneWidget);
+    expect(
+      tester.widget<ThinkingOrbIcon>(find.byType(ThinkingOrbIcon)).size,
+      14,
+    );
+    expect(tester.getSize(attention).height, greaterThanOrEqualTo(48));
+    await tester.tap(attention);
+    await tester.pumpAndSettle();
+    expect(find.text('waiting'), findsOneWidget);
+    expect(find.text('working'), findsNothing);
+    expect(find.text('current'), findsNothing);
+
+    await openSearch(tester);
+    expect(attention, findsNothing);
+    expect(find.text('current'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('session-view-back')));
+    await tester.pumpAndSettle();
+    expect(find.text('current'), findsNothing);
+    await tester.tap(running);
+    await tester.pumpAndSettle();
+    expect(find.text('working'), findsOneWidget);
+    expect(find.text('waiting'), findsNothing);
+    await tester.tap(running);
+    await tester.pumpAndSettle();
+    expect(find.text('current'), findsOneWidget);
+
+    await tester.tap(attention);
+    await tester.pumpAndSettle();
+    await chooseEngine(tester, 'claude');
+    expect(tester.widget<FilledButton>(attention).onPressed, isNull);
+    expect(find.text('current'), findsOneWidget);
+    await tester.tap(running);
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(
+      page(sessions: [current, waiting, item('working'), other, archive]),
+    );
+    await tester.pumpAndSettle();
+    expect(running, findsNothing);
+    expect(find.text('current'), findsOneWidget);
+
+    await chooseProject(tester, 'p2');
+    expect(find.bySemanticsLabel('1 条待授权会话'), findsOneWidget);
+    expect(find.text('other'), findsOneWidget);
+    await openOptions(tester);
+    await tester.tap(find.byKey(const ValueKey('session-archive-toggle')));
+    await tester.pumpAndSettle();
+    expect(attention, findsNothing);
+    semantics.dispose();
   });
 
   testWidgets(
@@ -339,7 +465,7 @@ void main() {
       );
       expect(
         tester.getSize(find.byKey(const ValueKey('session-current'))).height,
-        52,
+        greaterThanOrEqualTo(58),
       );
       expect(find.text('已完成消息同步检查，保留当前会话的草稿与阅读位置。'), findsNothing);
       await tester.scrollUntilVisible(
@@ -350,7 +476,17 @@ void main() {
           matching: find.byType(Scrollable),
         ),
       );
-      expect(find.byKey(const ValueKey('session-extra-19')), findsOneWidget);
+      final last = find.byKey(const ValueKey('session-extra-19'));
+      expect(last, findsOneWidget);
+      await tester.drag(find.byType(ListView), const Offset(0, -250));
+      await tester.pumpAndSettle();
+      expect(
+        tester.getBottomLeft(last).dy,
+        lessThan(
+          tester.getTopLeft(find.byKey(const ValueKey('create-session'))).dy,
+        ),
+      );
+      expect(last.hitTestable(), findsOneWidget);
       await chooseProject(tester, 'p2');
       expect(find.byKey(const ValueKey('session-other')), findsOneWidget);
       expect(selected, isNull);
@@ -360,6 +496,142 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('session-other')));
       expect(selected, 'other');
       expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('session metadata handles relative, missing and invalid dates', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(390, 1100));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final now = DateTime.now();
+    final twoHoursAgo = now.subtract(const Duration(hours: 2));
+    final cases = [
+      (item('current', pinned: true, engine: SessionEngine.codex), '刚刚'),
+      (
+        item(
+          'minutes',
+          updatedAt: now
+              .subtract(const Duration(minutes: 28))
+              .millisecondsSinceEpoch,
+        ),
+        '28 分钟前',
+      ),
+      (
+        item('hours', updatedAt: twoHoursAgo.millisecondsSinceEpoch),
+        DateUtils.isSameDay(twoHoursAgo, now) ? '2 小时前' : '昨天',
+      ),
+      (
+        item(
+          'yesterday',
+          updatedAt: DateTime(
+            now.year,
+            now.month,
+            now.day - 1,
+            12,
+          ).millisecondsSinceEpoch,
+        ),
+        '昨天',
+      ),
+      (
+        item(
+          'older',
+          updatedAt: DateTime(now.year - 1, 6, 2).millisecondsSinceEpoch,
+        ),
+        '${now.year - 1}/6/2',
+      ),
+      (item('missing', updatedAt: 0), '暂无记录'),
+      (item('invalid', updatedAt: 9223372036854775807), '暂无记录'),
+      (
+        item(
+          'future',
+          updatedAt: now.add(const Duration(minutes: 1)).millisecondsSinceEpoch,
+        ),
+        '刚刚',
+      ),
+    ];
+    await tester.pumpWidget(
+      page(sessions: cases.map((entry) => entry.$1).toList()),
+    );
+    for (final (session, label) in cases) {
+      expect(
+        find.descendant(
+          of: find.byKey(ValueKey('session-${session.id}')),
+          matching: find.text(label),
+        ),
+        findsOneWidget,
+      );
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'the bottom dock pairs a glass search with a 48-point create button',
+    (tester) async {
+      await tester.pumpWidget(page());
+      final button = find.byKey(const ValueKey('create-session'));
+      final plus = find.byKey(const ValueKey('create-session-plus'));
+      final search = find.byKey(const ValueKey('session-search-open'));
+      expect(tester.getSize(button), const Size.square(48));
+      expect(tester.getSize(search).height, 48);
+      expect(tester.getCenter(plus), tester.getCenter(button));
+      expect(tester.getCenter(search).dy, tester.getCenter(button).dy);
+      final glass = tester.widget<ChatGlass>(
+        find.ancestor(of: search, matching: find.byType(ChatGlass)).first,
+      );
+      expect(glass.material, ChatGlassMaterial.clearRim);
+      expect(glass.shape, isA<StadiumBorder>());
+
+      await tester.tap(plus);
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('create-session-confirm')),
+        findsOneWidget,
+      );
+    },
+  );
+
+  testWidgets(
+    'sidebar popovers anchor to their triggers and dismiss via Escape or the barrier',
+    (tester) async {
+      await tester.pumpWidget(page(sessions: [item('current'), item('other')]));
+      final options = find.byKey(const ValueKey('session-options-menu'));
+      final navigatorMenu = find.byKey(
+        const ValueKey('session-options-popover'),
+      );
+      final rowMenu = find.byKey(const ValueKey('session-row-actions-popover'));
+      final otherMenu = find.byKey(const ValueKey('session-menu-other'));
+
+      await tester.tap(options);
+      await tester.pump();
+      final glass = tester.widget<ChatGlass>(navigatorMenu);
+      expect(glass.material, ChatGlassMaterial.clearRim);
+      expect(glass.shape, isA<RoundedSuperellipseBorder>());
+      expect(
+        tester.getTopLeft(navigatorMenu).dy,
+        tester.getBottomLeft(options).dy + 8,
+      );
+      expect(find.text('全部'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(navigatorMenu, findsNothing);
+
+      expect(otherMenu, findsNothing);
+      final other = find.byKey(const ValueKey('session-other'));
+      await tester.tap(
+        other,
+        kind: PointerDeviceKind.mouse,
+        buttons: kSecondaryMouseButton,
+      );
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<ChatGlass>(rowMenu).material,
+        ChatGlassMaterial.clearRim,
+      );
+      expect(tester.getTopLeft(rowMenu).dy, tester.getBottomLeft(other).dy + 8);
+      await tester.tapAt(const Offset(4, 4));
+      await tester.pumpAndSettle();
+      expect(rowMenu, findsNothing);
     },
   );
 
@@ -393,11 +665,136 @@ void main() {
     },
   );
 
+  testWidgets('create sheet switches projects inline and forwards the engine', (
+    tester,
+  ) async {
+    SessionEngine? directoryEngine;
+    await tester.pumpWidget(
+      page(openDirectory: (engine) => directoryEngine = engine),
+    );
+    await tester.tap(find.byKey(const ValueKey('create-session')));
+    await tester.pumpAndSettle();
+    final picker = find.byKey(const ValueKey('create-project-picker'));
+    final option = find.byKey(const ValueKey('project-p2'));
+    final confirm = find.byKey(const ValueKey('create-session-confirm'));
+    final route = ModalRoute.of(tester.element(picker));
+    expect(option, findsNothing);
+    final footer = tester.getRect(confirm);
+    await tester.tap(picker);
+    await tester.pump();
+    expect(ModalRoute.of(tester.element(option)), same(route));
+    expect(route!.isCurrent, isTrue);
+    expect(tester.getRect(confirm), footer);
+    expect(
+      find.ancestor(of: option, matching: find.byType(AnimatedSize)),
+      findsNothing,
+    );
+    expect(
+      find.ancestor(
+        of: find.byKey(const ValueKey('project-p1')),
+        matching: find.byWidgetPredicate(
+          (widget) => widget is Semantics && widget.properties.selected == true,
+        ),
+      ),
+      findsOneWidget,
+    );
+    await tester.tap(option);
+    await tester.pumpAndSettle();
+    expect(option, findsNothing);
+    expect(
+      find.descendant(of: picker, matching: find.text('移动端应用')),
+      findsOneWidget,
+    );
+    final path = tester.widget<Text>(
+      find.descendant(of: picker, matching: find.text('/work/mobile')),
+    );
+    expect(path.style!.fontFamily, AppTypography.codeFontFamily);
+    expect(
+      path.style!.fontFamilyFallback,
+      AppTypography.codeFontFamilyFallback,
+    );
+    await tester.tap(find.byKey(const ValueKey('session-engine-codex')));
+    await tester.tap(find.byKey(const ValueKey('open-computer-directory')));
+    await tester.pumpAndSettle();
+    expect(directoryEngine, SessionEngine.codex);
+    expect(confirm, findsNothing);
+  });
+
+  testWidgets('create sheet scrolls long project lists above a fixed footer', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 568);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      page(
+        highContrast: true,
+        reduceMotion: false,
+        scale: 2,
+        catalogProjects: [
+          ...projects,
+          for (var index = 3; index <= 12; index++)
+            RemoteProjectSummary(
+              id: 'p$index',
+              name: '工作项目 $index',
+              path: '/work/project-$index',
+              sessionCount: 1,
+              running: false,
+            ),
+        ],
+      ),
+    );
+    await tester.tap(find.byKey(const ValueKey('create-session')));
+    await tester.pumpAndSettle();
+    final confirm = find.byKey(const ValueKey('create-session-confirm'));
+    final close = find.byTooltip('关闭');
+    final picker = find.byKey(const ValueKey('create-project-picker'));
+    final lastProject = find.byKey(const ValueKey('project-p12'));
+    final footer = tester.getRect(confirm);
+    await tester.tap(picker);
+    await tester.pumpAndSettle();
+    final list = find.byType(AnimatedSize).last;
+    expect(tester.widget<AnimatedSize>(list).duration, AppMotion.fast);
+    final header = tester.getRect(close);
+    final projectList = find.descendant(
+      of: list,
+      matching: find.byType(ListView),
+    );
+    expect(tester.getSize(projectList).height, 240);
+    await tester.ensureVisible(projectList);
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      lastProject,
+      120,
+      scrollable: find.descendant(
+        of: projectList,
+        matching: find.byType(Scrollable),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(lastProject.hitTestable(), findsOneWidget);
+    final codex = find.byKey(const ValueKey('session-engine-codex'));
+    await tester.ensureVisible(codex);
+    await tester.pumpAndSettle();
+    expect(codex.hitTestable(), findsOneWidget);
+    await tester.tap(codex);
+    await tester.pumpAndSettle();
+    final selected = tester.widget<Semantics>(
+      find.ancestor(of: codex, matching: find.byType(Semantics)).first,
+    );
+    expect(selected.properties.selected, isTrue);
+    expect(tester.getRect(close), header);
+    expect(tester.getRect(confirm), footer);
+    expect(confirm.hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'create sheet keeps project and engine after failure and blocks duplicate submission',
     (tester) async {
-      await tester.binding.setSurfaceSize(const Size(390, 844));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 844);
+      addTearDown(tester.view.reset);
       var calls = 0;
       final pending = Completer<void>();
       await tester.pumpWidget(
@@ -418,28 +815,52 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('project-p2')));
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('session-engine-codex')));
-      await tester.tap(find.byKey(const ValueKey('create-session-confirm')));
+      final confirm = find.byKey(const ValueKey('create-session-confirm'));
+      await tester.tap(confirm);
       await tester.pumpAndSettle();
-      expect(find.textContaining('新建失败'), findsOneWidget);
+      final error = find.text('新建失败，请重试。所选项目与引擎已保留。');
+      expect(error, findsOneWidget);
+      expect(
+        find.ancestor(
+          of: error,
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is Semantics && widget.properties.liveRegion == true,
+          ),
+        ),
+        findsOneWidget,
+      );
       expect(find.text('/work/mobile'), findsOneWidget);
+      final segment = find.byKey(const ValueKey('session-engine-codex'));
       expect(
-        tester
-            .widget<ChoiceChip>(
-              find.byKey(const ValueKey('session-engine-codex')),
-            )
-            .selected,
-        isTrue,
+        find.ancestor(
+          of: segment,
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is Semantics && widget.properties.selected == true,
+          ),
+        ),
+        findsOneWidget,
       );
-      await tester.tap(find.byKey(const ValueKey('create-session-confirm')));
+      final retry = tester.widget<FilledButton>(confirm).onPressed!;
+      await tester.tap(confirm);
+      retry();
       await tester.pump();
+      expect(tester.widget<FilledButton>(confirm).onPressed, isNull);
+      expect(error, findsNothing);
+      expect(find.text('正在新建…'), findsOneWidget);
       expect(
-        tester
-            .widget<FilledButton>(
-              find.byKey(const ValueKey('create-session-confirm')),
-            )
-            .onPressed,
-        isNull,
+        find.descendant(
+          of: confirm,
+          matching: find.byType(CircularProgressIndicator),
+        ),
+        findsOneWidget,
       );
+      await tester.tap(find.byTooltip('关闭'));
+      await tester.tapAt(const Offset(4, 4));
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      expect(confirm, findsOneWidget);
       expect(calls, 2);
       pending.complete();
       await tester.pumpAndSettle();
@@ -558,7 +979,7 @@ void main() {
       );
       expect(
         tester
-            .widget<FilledButton>(find.byKey(const ValueKey('create-session')))
+            .widget<IconButton>(find.byKey(const ValueKey('create-session')))
             .onPressed,
         isNull,
       );
@@ -568,17 +989,14 @@ void main() {
       await tester.longPress(find.byKey(const ValueKey('session-other')));
       await tester.pumpAndSettle();
       expect(find.text('任务或附件操作中，暂不能整理会话'), findsOneWidget);
-      final entry = tester.widget<PopupMenuItem<dynamic>>(
-        find
-            .ancestor(
-              of: find.text('删除'),
-              matching: find.byWidgetPredicate(
-                (widget) => widget is PopupMenuItem,
-              ),
+      expect(
+        tester
+            .widget<SessionGlassMenuActionRow>(
+              find.widgetWithText(SessionGlassMenuActionRow, '删除'),
             )
-            .first,
+            .onTap,
+        isNull,
       );
-      expect(entry.enabled, isFalse);
       await tester.tap(find.text('会话详情'));
       await tester.pumpAndSettle();
       expect(find.textContaining('消息：3 条'), findsOneWidget);
@@ -592,6 +1010,14 @@ void main() {
       await tester.pumpWidget(page(sessions: [item('current')]));
       await tester.tap(find.byKey(const ValueKey('session-menu-current')));
       await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<SessionGlassMenuActionRow>(
+              find.widgetWithText(SessionGlassMenuActionRow, '至少保留一个未归档会话'),
+            )
+            .onTap,
+        isNull,
+      );
       await tester.tap(find.text('删除'));
       await tester.pumpAndSettle();
       expect(find.textContaining('自动创建一个同引擎的空白会话'), findsOneWidget);
@@ -800,22 +1226,31 @@ void main() {
     },
   );
 
-  testWidgets('the sidebar keeps a chat strip exposed that closes on tap', (
+  testWidgets('120Hz sidebar reuses catalog and cached content', (
     tester,
   ) async {
+    tester.view.display.refreshRate = 120;
+    addTearDown(tester.view.display.resetRefreshRate);
+    final busy = ValueNotifier(false);
+    addTearDown(busy.dispose);
+    final sessions = CountingSessions([
+      item('current'),
+      for (var i = 0; i < 400; i++) item('session-$i', updatedAt: 400 - i),
+    ]);
     await tester.pumpWidget(
       MaterialApp(
         theme: buildSignalConsoleTheme(),
         home: Builder(
-          builder: (context) => Scaffold(
-            body: TextButton(
+          builder: (context) => AppBackground(
+            child: TextButton(
               onPressed: () => showSessionNavigator(
                 context,
                 projects: projects,
-                sessions: [item('current')],
+                sessions: sessions,
                 activeProjectId: 'p1',
                 activeSessionId: 'current',
                 running: false,
+                busyListenable: busy,
                 onSelect: (_) {},
                 onSearchResult: (_) {},
                 onCreate: (_, _) {},
@@ -832,23 +1267,71 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.text('open'));
+    // Isolate route painting from the launch button's ink animation.
+    tester
+        .widget<TextButton>(find.widgetWithText(TextButton, 'open'))
+        .onPressed!();
+    await tester.pump();
+    await tester.pump(const Duration(microseconds: 8333));
+    final snapshot = tester.widget<SnapshotWidget>(
+      find.descendant(
+        of: find.byType(SlideTransition),
+        matching: find.byType(SnapshotWidget),
+      ),
+    );
+    expect(snapshot.controller.allowSnapshotting, isTrue);
+    sessions.reads = 0;
+    final title = tester.renderObject(find.text('current'));
+    final background = tester.renderObject(find.text('open'));
+    var titlePaints = 0;
+    var backgroundPaints = 0;
+    final previousOnPaint = debugOnProfilePaint;
+    debugOnProfilePaint = (object) {
+      previousOnPaint?.call(object);
+      if (object == title) titlePaints++;
+      if (object == background) backgroundPaints++;
+    };
+    try {
+      var previousX = tester.getTopLeft(find.byType(SessionNavigatorPage)).dx;
+      for (var frame = 0; frame < 12; frame++) {
+        if (frame == 3) busy.value = true;
+        await tester.pump(const Duration(microseconds: 8333));
+        final x = tester.getTopLeft(find.byType(SessionNavigatorPage)).dx;
+        expect(x, greaterThan(previousX));
+        previousX = x;
+      }
+      expect(
+        sessions.reads,
+        0,
+        reason: 'busy updates must not re-sort the catalog',
+      );
+      expect(
+        [titlePaints, backgroundPaints],
+        [0, 0],
+        reason: 'only the snapshot and scrim should paint',
+      );
+    } finally {
+      debugOnProfilePaint = previousOnPaint;
+    }
     await tester.pumpAndSettle();
-    // The 800-point test window leaves a 64-point chat strip beside the
-    // 400-point sidebar.
+    // The left sidebar leaves the chat on the right available for dismissal.
     final panel = find.byType(SessionNavigatorPage);
     expect(tester.getSize(panel).width, 400);
     expect(tester.getTopLeft(panel).dx, 0);
+    expect(snapshot.controller.allowSnapshotting, isFalse);
     await tester.tapAt(const Offset(780, 300));
+    await tester.pump();
+    expect(snapshot.controller.allowSnapshotting, isTrue);
     await tester.pumpAndSettle();
     expect(panel, findsNothing);
   });
 
-  testWidgets('rounded chat corners continue the sidebar background', (
+  testWidgets('rounded left sidebar keeps the right chat strip exposed', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(390, 844));
     addTearDown(() => tester.binding.setSurfaceSize(null));
+    final now = DateTime.now();
     await tester.pumpWidget(
       RepaintBoundary(
         key: const ValueKey('preview-boundary'),
@@ -877,11 +1360,50 @@ void main() {
                   context,
                   projects: projects,
                   sessions: [
-                    item('current', title: '会话列表重新设计', pinned: true),
-                    item('running', title: '修复 Android 键盘遮挡', running: true),
-                    item('waiting', title: '检查文件上传权限', attention: true),
-                    item('messages', title: '调整消息渲染'),
-                    item('docs', title: '整理项目文档'),
+                    item(
+                      'current',
+                      title: '会话列表重新设计',
+                      pinned: true,
+                      engine: SessionEngine.codex,
+                    ),
+                    item(
+                      'running',
+                      title: '修复 Android 键盘遮挡',
+                      running: true,
+                      updatedAt: now
+                          .subtract(const Duration(minutes: 10))
+                          .millisecondsSinceEpoch,
+                    ),
+                    item(
+                      'waiting',
+                      title: '检查文件上传权限',
+                      attention: true,
+                      engine: SessionEngine.codex,
+                      updatedAt: now
+                          .subtract(const Duration(minutes: 28))
+                          .millisecondsSinceEpoch,
+                    ),
+                    item(
+                      'messages',
+                      title: '调整消息渲染',
+                      updatedAt: DateTime(
+                        now.year,
+                        now.month,
+                        now.day - 1,
+                        12,
+                      ).millisecondsSinceEpoch,
+                    ),
+                    item(
+                      'docs',
+                      title: '整理项目文档',
+                      engine: SessionEngine.codex,
+                      updatedAt: DateTime(
+                        now.year,
+                        now.month,
+                        now.day - 1,
+                        10,
+                      ).millisecondsSinceEpoch,
+                    ),
                   ],
                   activeProjectId: 'p1',
                   activeSessionId: 'current',
@@ -904,8 +1426,10 @@ void main() {
       ),
     );
     await tester.tap(find.text('open'));
-    await tester.pumpAndSettle();
-    expect(tester.getSize(find.byType(SessionNavigatorPage)).width, 326);
+    await tester.pump();
+    await tester.pump(AppMotion.standard);
+    expect(tester.getSize(find.byType(SessionNavigatorPage)).width, 342);
+    expect(tester.getTopLeft(find.byType(SessionNavigatorPage)).dx, 0);
     await capture(tester, 'sidebar-light');
     final boundary = tester.renderObject<RenderRepaintBoundary>(
       find.byKey(const ValueKey('preview-boundary')),
@@ -915,12 +1439,12 @@ void main() {
       final bytes = await image.toByteData(format: ui.ImageByteFormat.rawRgba);
       List<int> pixel(int x, int y) =>
           bytes!.buffer.asUint8List((y * image.width + x) * 4, 4);
-      expect(pixel(327, 25), [245, 246, 248, 255]);
-      expect(pixel(327, 818), [245, 246, 248, 255]);
-      expect(pixel(360, 100), isNot([245, 246, 248, 255]));
+      expect(pixel(341, 1), pixel(365, 100));
+      expect(pixel(341, 842), pixel(365, 100));
+      expect(pixel(8, 100), [243, 244, 246, 255]);
       image.dispose();
     });
-    await tester.tapAt(const Offset(360, 100));
+    await tester.tapAt(const Offset(365, 100));
     await tester.pumpAndSettle();
     expect(find.byType(SessionNavigatorPage), findsNothing);
   });
@@ -943,7 +1467,11 @@ void main() {
       lessThan(360),
     );
     expect(tester.takeException(), isNull);
+    await capture(tester, 'search-keyboard');
     await tester.tap(find.byKey(const ValueKey('session-view-back')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('session-search-open')), findsNothing);
+    tester.view.resetViewInsets();
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('session-search-open')), findsOneWidget);
   });
@@ -962,7 +1490,22 @@ void main() {
             )
             .first,
       );
-      final side = (material.shape! as RoundedRectangleBorder).side;
+      final outline = tester.widget<DecoratedBox>(
+        find
+            .ancestor(
+              of: find.byKey(const ValueKey('session-current')),
+              matching: find.byWidgetPredicate(
+                (widget) =>
+                    widget is DecoratedBox &&
+                    widget.position == DecorationPosition.foreground &&
+                    widget.decoration is BoxDecoration &&
+                    (widget.decoration as BoxDecoration).border != null,
+              ),
+            )
+            .first,
+      );
+      final side =
+          ((outline.decoration as BoxDecoration).border! as Border).top;
       final foreground = side.color.computeLuminance();
       final background = material.color!.computeLuminance();
       final ratio = foreground > background
@@ -979,14 +1522,16 @@ void main() {
       testWidgets(
         'session center layout ${brightness.name}${large ? ' large' : ''}',
         (tester) async {
-          await tester.binding.setSurfaceSize(
-            large ? const Size(320, 568) : const Size(390, 844),
-          );
-          addTearDown(() => tester.binding.setSurfaceSize(null));
+          tester.view.devicePixelRatio = 1;
+          tester.view.physicalSize = large
+              ? const Size(320, 568)
+              : const Size(390, 844);
+          addTearDown(tester.view.reset);
           await tester.pumpWidget(
             page(
               brightness: brightness,
               scale: large ? 2 : 1,
+              openDirectory: large ? null : (_) {},
               sessions: [
                 item('current', title: '修复会话切换后消息同步与草稿恢复', pinned: true),
                 item(
@@ -999,6 +1544,7 @@ void main() {
                   'today',
                   title: '会话管理页面的信息结构优化',
                   engine: SessionEngine.codex,
+                  running: true,
                 ),
                 item(
                   'old',
@@ -1019,10 +1565,12 @@ void main() {
             try {
               // Paint the menu with real shadows before its route is cached.
               debugDisableShadows = false;
-              await tester.tap(
-                find.byKey(const ValueKey('session-menu-current')),
-              );
+              final menu = find.byKey(const ValueKey('session-menu-current'));
+              await tester.ensureVisible(menu);
               await tester.pumpAndSettle();
+              await tester.tap(menu);
+              await tester.pumpAndSettle();
+              expect(find.text('会话详情'), findsOneWidget);
               expect(tester.takeException(), isNull);
               await capture(
                 tester,
@@ -1036,16 +1584,127 @@ void main() {
           }
           await tester.tap(find.byKey(const ValueKey('create-session')));
           await tester.pumpAndSettle();
-          await tester.ensureVisible(
-            find.byKey(const ValueKey('create-session-confirm')),
+          for (final (engine, asset) in [
+            ('claude', 'assets/brands/claude-mark.png'),
+            ('codex', 'assets/brands/openai-mark.png'),
+          ]) {
+            final option = find.byKey(ValueKey('session-engine-$engine'));
+            final mark = find.descendant(
+              of: option,
+              matching: find.byType(Image),
+            );
+            final image = tester.widget<Image>(mark);
+            expect((image.image as AssetImage).assetName, asset);
+            expect(image.color, isNull);
+            expect(image.colorBlendMode, isNull);
+            expect(image.excludeFromSemantics, isTrue);
+            expect(image.filterQuality, FilterQuality.high);
+            if (const bool.fromEnvironment('CAPTURE_SESSION_CENTER')) {
+              await tester.runAsync(
+                () => precacheImage(image.image, tester.element(mark)),
+              );
+            }
+          }
+          final claude = find.byKey(const ValueKey('session-engine-claude'));
+          final selected = tester.widget<Semantics>(
+            find.ancestor(of: claude, matching: find.byType(Semantics)).first,
           );
+          expect(selected.properties.selected, isTrue);
+          final palette = AppPalette.of(tester.element(claude));
+          final control = find.byType(SegmentedPillControl<SessionEngine>);
+          final clip = tester.widget<ClipRRect>(
+            find.descendant(of: control, matching: find.byType(ClipRRect)),
+          );
+          expect((clip.child! as ColoredBox).color, palette.cta);
+          expect(
+            find.byWidgetPredicate(
+              (widget) =>
+                  widget is Semantics &&
+                  widget.properties.header == true &&
+                  widget.child is Text &&
+                  (widget.child! as Text).data == '新建会话',
+            ),
+            findsOneWidget,
+          );
+          expect(find.byType(ChoiceChip), findsNothing);
+          final labelStyle = DefaultTextStyle.of(
+            tester.element(find.text('会话引擎')),
+          ).style;
+          expect(labelStyle.decoration, isNot(TextDecoration.underline));
+          expect(
+            find.byKey(const ValueKey('create-session-confirm')).hitTestable(),
+            findsOneWidget,
+          );
+          await tester.pumpAndSettle();
           expect(tester.takeException(), isNull);
-          await tester.ensureVisible(find.byTooltip('关闭'));
+          await capture(
+            tester,
+            '${brightness.name}-create${large ? '-large' : ''}',
+          );
+          if (large) {
+            await tester.ensureVisible(claude);
+            await tester.pumpAndSettle();
+            expect(claude.hitTestable(), findsOneWidget);
+            await capture(tester, '${brightness.name}-create-engines-large');
+          } else if (const bool.fromEnvironment('CAPTURE_SESSION_CENTER')) {
+            await tester.tap(
+              find.byKey(const ValueKey('create-project-picker')),
+            );
+            await tester.pumpAndSettle();
+            await capture(tester, '${brightness.name}-create-projects');
+          }
+          expect(find.byTooltip('关闭').hitTestable(), findsOneWidget);
           await tester.tap(find.byTooltip('关闭'));
           await tester.pumpAndSettle();
         },
       );
     }
+  }
+
+  for (final width in [360.0, 700.0, 900.0]) {
+    testWidgets('create sheet respects safe areas and insets at width $width', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = Size(width, 380);
+      tester.view.padding = const FakeViewPadding(top: 24, bottom: 20);
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(page());
+      await tester.tap(find.byKey(const ValueKey('create-session')));
+      await tester.pumpAndSettle();
+      final confirm = find.byKey(const ValueKey('create-session-confirm'));
+      expect(tester.getBottomLeft(confirm).dy, lessThanOrEqualTo(360));
+      tester.view.viewInsets = const FakeViewPadding(bottom: 100);
+      await tester.pumpAndSettle();
+      final surface = find
+          .ancestor(
+            of: confirm,
+            matching: find.byWidgetPredicate(
+              (widget) =>
+                  widget is DecoratedBox &&
+                  widget.decoration is ShapeDecoration &&
+                  (widget.decoration as ShapeDecoration).shape
+                      is RoundedSuperellipseBorder,
+            ),
+          )
+          .first;
+      final bounds = tester.getRect(surface);
+      expect(bounds.width, width < 600 ? width : 520);
+      expect(bounds.top, greaterThanOrEqualTo(32));
+      expect(bounds.bottom, lessThanOrEqualTo(280));
+      final decoration =
+          tester.widget<DecoratedBox>(surface).decoration as ShapeDecoration;
+      final shape = decoration.shape as RoundedSuperellipseBorder;
+      expect(
+        shape.borderRadius.resolve(TextDirection.ltr).bottomLeft.x,
+        width >= 840 ? 28 : 0,
+      );
+      expect(confirm.hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.tapAt(const Offset(4, 26));
+      await tester.pumpAndSettle();
+      expect(confirm, findsNothing);
+    });
   }
 }
 

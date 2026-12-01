@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import 'package:cc_remote/data/remote_models.dart';
 import 'package:cc_remote/main.dart';
@@ -11,6 +13,80 @@ import 'package:cc_remote/signal_console_theme.dart';
 
 void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+
+  test('retry targets a failure without output and excludes old turns', () {
+    final prompt = TranscriptMessage.user('运行任务');
+    final error = TranscriptMessage.system('错误：连接超时');
+    final reply = TranscriptMessage.assistant('部分输出');
+    expect(latestRetryTarget([prompt, error]), same(error));
+    expect(latestRetryTarget([prompt, reply, error]), same(error));
+    expect(
+      latestRetryTarget([prompt, error, TranscriptMessage.user('新任务')]),
+      isNull,
+    );
+    expect(latestRetryTarget([error]), isNull);
+  });
+
+  testWidgets(
+    'failure retry shows pending feedback and recovers after a send error',
+    (tester) async {
+      var attempts = 0;
+      var pending = Completer<void>();
+      Future<void> pump({bool connected = true, bool running = false}) =>
+          tester.pumpWidget(
+            MaterialApp(
+              theme: buildSignalConsoleTheme(),
+              home: Scaffold(
+                body: TranscriptView(
+                  messages: [
+                    TranscriptMessage.user('检查项目'),
+                    TranscriptMessage.assistant('部分输出'),
+                    TranscriptMessage.system('错误：连接超时'),
+                  ],
+                  pendingPermissions: const [],
+                  respondingPermissionIds: const {},
+                  connected: connected,
+                  running: running,
+                  onFillPrompt: (_) {},
+                  onReconnect: () {},
+                  onPermissionAllow: (_) {},
+                  onPermissionDeny: (_) {},
+                  onRetryReply: (_) {
+                    attempts++;
+                    return pending.future;
+                  },
+                ),
+              ),
+            ),
+          );
+      await pump();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('assistant-retry')), findsNothing);
+      final retry = find.byKey(const ValueKey('failure-retry'));
+      await tester.tap(retry);
+      await tester.pump();
+      expect(find.text('正在重试'), findsOneWidget);
+      expect(tester.widget<TextButton>(retry).onPressed, isNull);
+      await tester.tap(retry);
+      expect(attempts, 1);
+      pending.completeError(StateError('send failed'));
+      await tester.pumpAndSettle();
+      expect(find.text('重试未发送，请再试一次'), findsOneWidget);
+      expect(tester.widget<TextButton>(retry).onPressed, isNotNull);
+      pending = Completer<void>();
+      await tester.tap(retry);
+      await tester.pump();
+      pending.complete();
+      await tester.pumpAndSettle();
+      expect(attempts, 2);
+      await pump(connected: false);
+      expect(tester.widget<TextButton>(retry).onPressed, isNull);
+      await pump(running: true);
+      expect(tester.widget<TextButton>(retry).onPressed, isNull);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('long errors stay compact and keep the complete log in details', (
     tester,
@@ -42,7 +118,7 @@ void main() {
     expect(tester.getSize(find.byType(MessageBlock)).height, lessThan(250));
     expect(find.text('后续回复').hitTestable(), findsOneWidget);
     expect(find.textContaining('diagnostic'), findsNothing);
-    await tester.tap(find.text('查看详情'));
+    await tester.tap(find.text('查看日志'));
     await tester.pumpAndSettle();
     final details = tester.widget<SelectableText>(
       find.byKey(const ValueKey('failure-log-text')),
@@ -85,6 +161,8 @@ void main() {
                     children: [
                       MessageBlock(
                         message: TranscriptMessage.system('错误：$detail'),
+                        showRetry: true,
+                        onRetry: () async {},
                       ),
                       const Text('后续回复'),
                     ],
@@ -96,9 +174,15 @@ void main() {
             expect(tester.getSize(card).width, 288);
             expect(tester.getSize(card).height, lessThan(300));
             expect(find.text('后续回复').hitTestable(), findsOneWidget);
-            final open = find.widgetWithText(TextButton, '查看详情');
+            final open = find.widgetWithText(TextButton, '查看日志');
             expect(tester.getSize(open).height, greaterThanOrEqualTo(48));
-            expect(tester.getSemantics(open).label, '查看详情');
+            expect(tester.getSemantics(open).label, '查看日志');
+            expect(
+              tester
+                  .getSize(find.byKey(const ValueKey('failure-retry')))
+                  .height,
+              greaterThanOrEqualTo(48),
+            );
             await tester.tap(open);
             await tester.pumpAndSettle();
             final copy = find.byKey(const ValueKey('failure-log-copy'));
@@ -147,7 +231,7 @@ void main() {
         ),
       ),
     );
-    await tester.tap(find.text('查看详情'));
+    await tester.tap(find.text('查看日志'));
     await tester.pumpAndSettle();
     final log = tester.widget<SelectableText>(
       find.byKey(const ValueKey('failure-log-text')),
@@ -168,18 +252,98 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('ordinary system notices keep their existing presentation', (
+  testWidgets('ordinary system notices use a quiet left-aligned row', (
     tester,
   ) async {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: MessageBlock(message: TranscriptMessage.system('已停止')),
+          body: MessageBlock(message: TranscriptMessage.system('已连接')),
         ),
       ),
     );
-    expect(find.widgetWithText(SelectableText, '已停止'), findsOneWidget);
+    expect(find.widgetWithText(SelectableText, '已连接'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(MessageBlock),
+        matching: find.byType(ColoredBox),
+      ),
+      findsNothing,
+    );
+    expect(find.byIcon(LucideIcons.info), findsOneWidget);
+    expect(
+      tester.widget<SelectableText>(find.byType(SelectableText)).textAlign,
+      TextAlign.start,
+    );
     expect(find.byKey(const ValueKey('transcript-error-card')), findsNothing);
+  });
+
+  testWidgets('stopped notices stay compact without timeline dividers', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final semantics = tester.ensureSemantics();
+    try {
+      for (final brightness in Brightness.values) {
+        for (final scale in [1.0, 2.0]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              key: ValueKey((brightness, scale)),
+              theme: buildSignalConsoleTheme(brightness),
+              builder: (context, child) => MediaQuery(
+                data: MediaQuery.of(
+                  context,
+                ).copyWith(textScaler: TextScaler.linear(scale)),
+                child: child!,
+              ),
+              home: Scaffold(
+                body: ListView(
+                  padding: const EdgeInsets.all(16),
+                  children: [
+                    MessageBlock(message: TranscriptMessage.system('已停止')),
+                    const SizedBox(height: 16),
+                    MessageBlock(message: TranscriptMessage.user('/compact')),
+                  ],
+                ),
+              ),
+            ),
+          );
+
+          final notice = find.byKey(
+            const ValueKey('transcript-stopped-notice'),
+          );
+          final label = find.widgetWithText(SelectableText, '已停止');
+          final icon = find.byIcon(LucideIcons.circlePause);
+          final palette = brightness == Brightness.light
+              ? AppPalette.light
+              : AppPalette.dark;
+          expect(tester.getSize(notice).height, lessThan(48));
+          expect(tester.getTopLeft(icon).dx, 16);
+          expect(tester.getTopLeft(label).dx, 40);
+          expect(tester.getSemantics(label).value, '已停止');
+          expect(
+            tester.widget<SelectableText>(label).style?.color,
+            palette.muted,
+          );
+          expect(tester.widget<Icon>(icon).color, palette.muted);
+          expect(
+            find.descendant(of: notice, matching: find.byType(ColoredBox)),
+            findsNothing,
+          );
+          expect(
+            find.byKey(const ValueKey('transcript-error-card')),
+            findsNothing,
+          );
+          expect(find.text('/compact').hitTestable(), findsOneWidget);
+          expect(tester.takeException(), isNull);
+        }
+      }
+    } finally {
+      semantics.dispose();
+    }
   });
 
   testWidgets(

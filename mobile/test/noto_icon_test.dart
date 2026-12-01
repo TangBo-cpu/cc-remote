@@ -25,7 +25,7 @@ void main() {
         ? AppPalette.light
         : AppPalette.dark;
 
-    testWidgets('color arguments keep the Noto family in $brightness', (
+    testWidgets('functional icons preserve semantic colors in $brightness', (
       tester,
     ) async {
       for (final color in [
@@ -48,13 +48,11 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        final icon = tester.widget<NotoIcon>(find.byType(NotoIcon));
-        expect(icon.glyph, NotoGlyph.trash2);
+        final icon = tester.widget<Icon>(find.byIcon(LucideIcons.trash2));
+        expect(find.byType(NotoIcon), findsNothing);
         expect(icon.size, 20);
-        expect(icon.opacity, color == palette.inactive ? 0.4 : 1);
+        expect(icon.color, color);
         expect(find.bySemanticsLabel('删除'), findsOneWidget);
-        expect(tester.widget<Image>(find.byType(Image)).color, isNull);
-        expect(find.byType(Icon), findsNothing);
       }
     });
 
@@ -79,19 +77,11 @@ void main() {
           ),
         );
         final icon = tester.widget<Icon>(find.byType(Icon));
-        final expected =
-            color == palette.danger ||
-                color == palette.success ||
-                color == palette.onCta
-            ? color
-            : palette.iconAccent.withValues(
-                alpha: color == palette.inactive ? 0.4 : 1,
-              );
-        expect(icon.color, expected);
+        expect(icon.color, color);
         expect(icon.icon, LucideIcons.chevronRight);
       }
       for (final background in [palette.paper, palette.control]) {
-        final foregroundLuminance = palette.iconAccent.computeLuminance();
+        final foregroundLuminance = palette.muted.computeLuminance();
         final backgroundLuminance = background.computeLuminance();
         final contrast = foregroundLuminance > backgroundLuminance
             ? (foregroundLuminance + 0.05) / (backgroundLuminance + 0.05)
@@ -101,7 +91,7 @@ void main() {
     });
   }
 
-  testWidgets('Noto glyphs inherit size and opacity from IconTheme', (
+  testWidgets('line icons inherit size and opacity from IconTheme', (
     tester,
   ) async {
     await tester.pumpWidget(
@@ -109,17 +99,21 @@ void main() {
         theme: buildSignalConsoleTheme(),
         home: const Scaffold(
           body: IconTheme(
-            data: IconThemeData(size: 16, opacity: 0.5),
+            data: IconThemeData(size: 16, opacity: 0.5, color: Colors.black),
             child: SmartIcon(LucideIcons.folder),
           ),
         ),
       ),
     );
     await tester.pumpAndSettle();
-    final icon = tester.widget<NotoIcon>(find.byType(NotoIcon));
-    expect(icon.size, 16);
-    expect(icon.opacity, 0.5);
-    expect(tester.widget<Image>(find.byType(Image)).opacity?.value, 0.5);
+    final glyph = tester.widget<RichText>(
+      find.descendant(
+        of: find.byIcon(LucideIcons.folder),
+        matching: find.byType(RichText),
+      ),
+    );
+    expect(glyph.text.style!.fontSize, 16);
+    expect(glyph.text.style!.color!.a, closeTo(0.5, 0.01));
   });
 
   testWidgets('disabled buttons dim the same glyph and cannot be activated', (
@@ -140,9 +134,13 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final icon = tester.widget<NotoIcon>(find.byType(NotoIcon));
-      expect(icon.glyph, NotoGlyph.settings);
-      expect(icon.opacity, enabled ? 1 : lessThan(1));
+      final glyph = tester.widget<RichText>(
+        find.descendant(
+          of: find.byIcon(LucideIcons.settings),
+          matching: find.byType(RichText),
+        ),
+      );
+      expect(glyph.text.style!.color!.a, enabled ? 1 : lessThan(1));
       await tester.tap(find.byType(IconButton));
       await tester.pumpAndSettle();
       expect(presses, 1);

@@ -193,6 +193,15 @@ void main() {
         expect(find.text('超过 20 MB 或无法读取的会话已过滤。'), findsOneWidget);
         final button = find.byKey(const ValueKey('sync-native-session'));
         expect(tester.widget<FilledButton>(button).onPressed, isNull);
+        expect(
+          find.byKey(const ValueKey('native-session-desktop-thread')),
+          findsNothing,
+        );
+        await tester.tap(
+          find.byKey(const ValueKey('native-workspace-/project')),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.widget<FilledButton>(button).onPressed, isNull);
         await tester.tap(
           find.byKey(const ValueKey('native-session-other-thread')),
         );

@@ -26,7 +26,7 @@ import {
   ClaudeBridge,
   discoverClaudeCommands,
   extractClaudeActivities,
-  extractClaudeCommands,
+  extractClaudeCommandCatalog,
   extractClaudeSessionInfo,
   isMissingConversationError,
   mergeClaudeSessionInfo,
@@ -49,7 +49,9 @@ import {
   normalizeEngineModel,
   type AgentEngine,
   type CodexSandboxMode,
+  type CodexServiceTier,
   type EngineBridge,
+  type EngineCommandOption,
   type EngineTextMetadata,
 } from './engineBridge.js';
 import { createRunFlight } from './runFlight.js';
@@ -196,8 +198,8 @@ const wsHeartbeatTimer = setInterval(() => {
   }
 }, WS_HEARTBEAT_INTERVAL_MS);
 wsHeartbeatTimer.unref?.();
-const commandCaches = new Map<string, string[]>();
-const commandDiscoveries = new Map<string, Promise<string[]>>();
+const commandCaches = new Map<string, EngineCommandOption[]>();
+const commandDiscoveries = new Map<string, Promise<EngineCommandOption[]>>();
 const promptReceipts = new Map<string, PromptReceipt>();
 const MAX_PROMPT_RECEIPTS = 256;
 let nextRunId = 0;
@@ -347,7 +349,7 @@ wss.on('connection', ws => {
         sendStatus(ws, true);
         send(ws, { type: 'catalog', ...projectSessions.catalog() });
         const commands = commandCaches.get(commandCacheKey(activeContext)) || [];
-        send(ws, sessionMessage({ type: 'commands', commands, loaded: commandCaches.has(commandCacheKey(activeContext)) }));
+        send(ws, sessionMessage({ type: 'commands', ...commandPayload(commands), loaded: commandCaches.has(commandCacheKey(activeContext)) }));
         if (activeContext.session.engine === 'claude') void refreshCommands().catch(() => {});
         if (Object.keys(sessionInfo).length) {
           send(ws, sessionMessage({ type: 'session_info', ...sessionInfo }));
@@ -711,7 +713,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
         sendJson(res, 200, sessionMessage({ models }, context));
       } else {
         const commands = await refreshCommands();
-        sendJson(res, 200, sessionMessage({ commands }, context));
+        sendJson(res, 200, sessionMessage(commandPayload(commands), context));
       }
     } catch (error) {
       // ponytail: the client only sees a generic 502, so log the real cause once
@@ -1089,6 +1091,7 @@ async function handleWsMessage(ws: WebSocket, raw: string, session: WsSession): 
     probeId?: unknown;
     model?: unknown;
     effort?: unknown;
+    serviceTier?: unknown;
     engine?: unknown;
     attachmentIds?: unknown;
     transcriptResume?: unknown;
@@ -1176,12 +1179,17 @@ async function handleWsMessage(ws: WebSocket, raw: string, session: WsSession): 
   const sandboxMode = engine === 'codex'
     ? normalizeCodexSandboxMode(msg.sandboxMode)
     : undefined;
+  const serviceTier = engine === 'codex' ? msg.serviceTier : undefined;
+  if (serviceTier !== undefined && serviceTier !== 'default' && serviceTier !== 'priority') {
+    throw new Error('invalid_codex_service_tier');
+  }
   const signature = promptSignature(
     msg,
     prompt,
     attachmentIds,
     engine,
     sandboxMode,
+    serviceTier,
   );
   if (promptId) {
     const receipt = promptReceipts.get(promptId);
@@ -1235,6 +1243,7 @@ async function handleWsMessage(ws: WebSocket, raw: string, session: WsSession): 
       runId,
       engine,
       sandboxMode,
+      serviceTier,
     );
   } catch (error) {
     if (activeRunStartedAt !== undefined) {
@@ -1278,6 +1287,7 @@ async function runPromptFlight(
   runId: string,
   engine: AgentEngine,
   sandboxMode: CodexSandboxMode | undefined,
+  serviceTier: CodexServiceTier | undefined,
 ): Promise<void> {
   const permissionMode = parsePermissionMode(msg.permissionMode);
   const model = engine === 'codex' && msg.engine === undefined
@@ -1381,13 +1391,14 @@ async function runPromptFlight(
     sandboxMode,
     model,
     effort,
+    serviceTier,
     onEvent: event => {
-      const commands = engine === 'claude' ? extractClaudeCommands(event) : [];
+      const commands = engine === 'claude' ? extractClaudeCommandCatalog(event) : [];
       const cacheKey = commandCacheKey(runContext);
       const cachedCommands = commandCaches.get(cacheKey) || [];
-      if (commands.length && commands.join('\n') !== cachedCommands.join('\n')) {
+      if (commands.length && JSON.stringify(commands) !== JSON.stringify(cachedCommands)) {
         commandCaches.set(cacheKey, commands);
-        broadcast(sessionMessage({ type: 'commands', commands }, runContext, runId));
+        broadcast(sessionMessage({ type: 'commands', ...commandPayload(commands) }, runContext, runId));
       }
       const nextSessionInfo = engine === 'claude'
         ? extractClaudeSessionInfo(event)
@@ -1586,7 +1597,11 @@ function sendStatus(ws: WebSocket, authenticated: boolean): void {
   }, activeContext, activeRunId));
 }
 
-function refreshCommands(): Promise<string[]> {
+function commandPayload(commandEntries: EngineCommandOption[]) {
+  return { commands: commandEntries.map(command => command.name), commandEntries };
+}
+
+function refreshCommands(): Promise<EngineCommandOption[]> {
   const project = activeContext.project;
   const context = activeContext;
   const cacheKey = commandCacheKey(context);
@@ -1594,18 +1609,18 @@ function refreshCommands(): Promise<string[]> {
   if (existing) return existing;
   const currentBridge = bridge;
   const discovery = (currentBridge instanceof CodexBridge
-    ? currentBridge.listCommands()
+    ? currentBridge.listCommandCatalog()
     : discoverClaudeCommands({ claudeBin: CLAUDE_BIN, workspaceDir: project.path }))
   .then(commands => {
     if (bridge === currentBridge) {
       commandCaches.set(cacheKey, commands);
-      broadcast(sessionMessage({ type: 'commands', commands, loading: false }));
+      broadcast(sessionMessage({ type: 'commands', ...commandPayload(commands), loading: false }));
     }
     return commands;
   }).catch(error => {
     if (bridge === currentBridge) {
       broadcast(sessionMessage({
-        type: 'commands', commands: commandCaches.get(cacheKey) || [],
+        type: 'commands', ...commandPayload(commandCaches.get(cacheKey) || []),
         loading: false, error: 'engine_catalog_unavailable',
       }));
     }
@@ -1726,6 +1741,7 @@ async function syncReplyFiles(context: SessionContext): Promise<boolean> {
         projectId: context.project.id,
         sessionId: context.session.id,
         workspaceDir: context.project.path,
+        codexSessionId: context.session.engine === 'codex' ? snapshot.engineSessionId : undefined,
         text: message.text,
         existing: message.attachments,
       });
@@ -1809,7 +1825,7 @@ function broadcastActiveSession(): void {
   }, activeContext, activeRunId));
   broadcast(sessionMessage(permissionCapabilities(activeContext)));
   const commands = commandCaches.get(commandCacheKey(activeContext)) || [];
-  broadcast(sessionMessage({ type: 'commands', commands, loaded: commandCaches.has(commandCacheKey(activeContext)) }));
+  broadcast(sessionMessage({ type: 'commands', ...commandPayload(commands), loaded: commandCaches.has(commandCacheKey(activeContext)) }));
 }
 
 function sessionMessage(
@@ -1855,6 +1871,7 @@ function promptSignature(
   attachmentIds: string[],
   engine: AgentEngine,
   sandboxMode: CodexSandboxMode | undefined,
+  serviceTier: CodexServiceTier | undefined,
 ): string {
   return JSON.stringify({
     sessionId: msg.sessionId ?? activeContext.session.id,
@@ -1865,6 +1882,7 @@ function promptSignature(
     effort: msg.effort ?? null,
     engine,
     sandboxMode: sandboxMode ?? null,
+    serviceTier: serviceTier ?? null,
   });
 }
 

@@ -5,6 +5,7 @@ import 'dart:math';
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -13,12 +14,14 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:phosphor_icons/phosphor_icons.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:markdown/markdown.dart' as md;
 import 'package:mobile_scanner/mobile_scanner.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'activity_disclosure.dart';
 import 'assistant_citations.dart';
+import 'assistant_visualizations.dart';
 import 'attachments.dart';
 import 'camera_permission.dart';
 import 'chat_surfaces.dart';
@@ -41,25 +44,34 @@ import 'effort_gauge.dart';
 import 'effort_preference.dart';
 import 'failure_log.dart';
 import 'model_preference.dart';
+import 'morph_icon.dart';
 import 'noto_icon.dart';
 import 'notification_service.dart';
 import 'reading_font_size.dart';
+import 'rolling_number.dart';
 import 'message_markdown.dart';
 import 'message_code.dart';
+import 'segmented_pill_control.dart';
 import 'signal_console_theme.dart';
 import 'workspace_drawer.dart';
 import 'workspace_paths.dart';
 import 'session_interaction.dart';
 import 'session_memory.dart';
+import 'session_overflow_menu.dart';
 import 'thinking_block.dart';
+import 'tick_rail.dart';
 import 'tool_activity_detail.dart';
 import 'transcript_motion.dart';
 import 'window_adaptive.dart';
+import 'wallpaper_background.dart';
+import 'wallpaper_preference.dart';
+import 'wake_slider.dart';
 
 export 'thinking_block.dart';
 
 part 'device_manager.dart';
 part 'session_navigator.dart';
+part 'wallpaper_settings.dart';
 
 typedef ChatSessionInfo = ({
   String? modelName,
@@ -102,6 +114,7 @@ class CcRemoteApp extends StatefulWidget {
     this.modelPreferenceStore,
     this.effortPreferenceStore,
     this.appearancePreferenceStore,
+    this.wallpaperStore,
     this.readingFontSizePreferenceStore,
     this.cameraPermissionService,
   });
@@ -115,6 +128,7 @@ class CcRemoteApp extends StatefulWidget {
   final ClaudeModelPreferenceStore? modelPreferenceStore;
   final ClaudeEffortPreferenceStore? effortPreferenceStore;
   final AppearancePreferenceStore? appearancePreferenceStore;
+  final WallpaperStore? wallpaperStore;
   final ReadingFontSizePreferenceStore? readingFontSizePreferenceStore;
   final CameraPermissionService? cameraPermissionService;
 
@@ -129,6 +143,7 @@ class _CcRemoteAppState extends State<CcRemoteApp> {
   );
   int readingFontSizeRevision = 0;
   late final AppearanceController appearance;
+  late final WallpaperController wallpaper;
 
   @override
   void initState() {
@@ -141,12 +156,15 @@ class _CcRemoteAppState extends State<CcRemoteApp> {
       widget.appearancePreferenceStore ?? AppearancePreferenceStore(),
     );
     unawaited(appearance.initialize());
+    wallpaper = WallpaperController(widget.wallpaperStore ?? WallpaperStore());
+    unawaited(wallpaper.initialize());
   }
 
   @override
   void dispose() {
     readingFontScale.dispose();
     appearance.dispose();
+    wallpaper.dispose();
     super.dispose();
   }
 
@@ -167,29 +185,32 @@ class _CcRemoteAppState extends State<CcRemoteApp> {
 
   @override
   Widget build(BuildContext context) {
-    return AppearanceScope(
-      controller: appearance,
-      child: ListenableBuilder(
-        listenable: appearance,
-        builder: (context, _) => MaterialApp(
-          title: 'CC Remote',
-          debugShowCheckedModeBanner: false,
-          theme: buildSignalConsoleTheme(),
-          darkTheme: buildSignalConsoleTheme(Brightness.dark),
-          themeMode: appearance.value,
-          themeAnimationDuration: Duration.zero,
-          home: DemoShell(
-            enableCamera: widget.enableCamera,
-            demoMode: widget.demoMode,
-            wsClient: widget.wsClient,
-            apiClient: widget.apiClient,
-            notificationService: widget.notificationService,
-            notificationPreferenceStore: widget.notificationPreferenceStore,
-            modelPreferenceStore: widget.modelPreferenceStore,
-            effortPreferenceStore: widget.effortPreferenceStore,
-            cameraPermissionService: widget.cameraPermissionService,
-            readingFontScaleListenable: readingFontScale,
-            onReadingFontScaleChanged: setReadingFontScale,
+    return WallpaperScope(
+      controller: wallpaper,
+      child: AppearanceScope(
+        controller: appearance,
+        child: ListenableBuilder(
+          listenable: appearance,
+          builder: (context, _) => MaterialApp(
+            title: 'CC Remote',
+            debugShowCheckedModeBanner: false,
+            theme: buildSignalConsoleTheme(),
+            darkTheme: buildSignalConsoleTheme(Brightness.dark),
+            themeMode: appearance.value,
+            themeAnimationDuration: Duration.zero,
+            home: DemoShell(
+              enableCamera: widget.enableCamera,
+              demoMode: widget.demoMode,
+              wsClient: widget.wsClient,
+              apiClient: widget.apiClient,
+              notificationService: widget.notificationService,
+              notificationPreferenceStore: widget.notificationPreferenceStore,
+              modelPreferenceStore: widget.modelPreferenceStore,
+              effortPreferenceStore: widget.effortPreferenceStore,
+              cameraPermissionService: widget.cameraPermissionService,
+              readingFontScaleListenable: readingFontScale,
+              onReadingFontScaleChanged: setReadingFontScale,
+            ),
           ),
         ),
       ),
@@ -355,6 +376,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
   bool uploadingAttachments = false;
   ClaudeModelPreference selectedModel = ClaudeModelPreference.followComputer;
   String? selectedCodexModel;
+  CodexSpeedPreference selectedCodexSpeed = CodexSpeedPreference.followComputer;
   final codexModelPreferenceStore = CodexModelPreferenceStore();
   bool preparingPrompt = false;
   ClaudeEffortPreference selectedEffort = ClaudeEffortPreference.automatic;
@@ -384,6 +406,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
   );
   final List<AttachmentDraft> pendingAttachments = [];
   final List<String> commands = [];
+  final Map<String, CommandCatalogEntry> commandEntries = {};
   bool commandsLoading = false;
   bool commandsFailed = false;
   String? commandsSessionId;
@@ -619,10 +642,12 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
     final revision = modelPreferenceRevision;
     final preference = await modelPreferenceStore.load();
     final codexPreference = await codexModelPreferenceStore.load();
+    final codexSpeed = await codexModelPreferenceStore.loadSpeed();
     if (!mounted || revision != modelPreferenceRevision) return;
     setState(() {
       selectedModel = preference;
       selectedCodexModel = codexPreference;
+      selectedCodexSpeed = codexSpeed;
     });
   }
 
@@ -641,6 +666,11 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         context,
         selected: selectedCodexModel,
         loadModels: loadCodexModels,
+        speed: selectedCodexSpeed,
+        onSpeedSelected: (speed) async {
+          await codexModelPreferenceStore.saveSpeed(speed);
+          if (mounted) setState(() => selectedCodexSpeed = speed);
+        },
       );
       if (next == null || !context.mounted || activeSessionId != sessionId) {
         return;
@@ -658,7 +688,11 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       }
       return;
     }
-    final next = await showClaudeModelPicker(context, selected: selectedModel);
+    final next = await showClaudeModelPicker(
+      context,
+      selected: selectedModel,
+      currentModel: modelName,
+    );
     if (next == null || next == selectedModel || !context.mounted) return;
     try {
       await setModelPreference(next);
@@ -790,6 +824,9 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         commands
           ..clear()
           ..addAll((data['commands'] as List).whereType<String>());
+        commandEntries
+          ..clear()
+          ..addAll(CommandCatalogEntry.fromWire(data['commandEntries']));
         commandsLoading = false;
       });
     } catch (_) {
@@ -1565,6 +1602,9 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
           commands
             ..clear()
             ..addAll(items.whereType<String>());
+          commandEntries
+            ..clear()
+            ..addAll(CommandCatalogEntry.fromWire(decoded['commandEntries']));
           commandsSessionId = decoded['loaded'] == false
               ? null
               : activeSessionId;
@@ -1767,6 +1807,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
 
         messages.clear();
         commands.clear();
+        commandEntries.clear();
         resetCommandCatalog();
         projects.clear();
         remoteSessions.clear();
@@ -1970,14 +2011,37 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
     if (mounted) transcriptRevision.value++;
   }
 
-  Future<void> sendPrompt() async {
-    if (preparingPrompt || uploadingAttachments) return;
+  Future<void> sendPrompt({TranscriptMessage? retryReply}) async {
+    if (preparingPrompt ||
+        uploadingAttachments ||
+        viewingSessionId != null ||
+        selectingSessionId != null) {
+      return;
+    }
+    TranscriptMessage? retryPrompt;
+    if (retryReply != null) {
+      if (running ||
+          stopping ||
+          queuedPrompt != null ||
+          (!widget.demoMode && (!wsReady || remoteOffline)) ||
+          latestRetryTarget(messages) != retryReply) {
+        return;
+      }
+      retryPrompt = messages
+          .where((m) => m.role == MessageRole.user)
+          .lastOrNull;
+      if (retryPrompt == null ||
+          messages.indexOf(retryPrompt) > messages.indexOf(retryReply)) {
+        return;
+      }
+    }
     final draftText = promptController.text;
     final draftAttachments = List<AttachmentDraft>.of(pendingAttachments);
     final draftSessionId = activeSessionId;
     final draftConnection = session;
-    final text = promptController.text.trim();
-    if (text.isEmpty && pendingAttachments.isEmpty) {
+    final text = (retryPrompt?.text ?? draftText).trim();
+    if (text.isEmpty &&
+        (retryPrompt?.attachments.isEmpty ?? pendingAttachments.isEmpty)) {
       return;
     }
     preparingPrompt = true;
@@ -1996,12 +2060,23 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
     if (activeSessionId != draftSessionId ||
         session?.origin != draftConnection?.origin ||
         session?.token != draftConnection?.token ||
-        promptController.text != draftText ||
-        !listEquals(pendingAttachments, draftAttachments)) {
+        (retryPrompt == null &&
+            (promptController.text != draftText ||
+                !listEquals(pendingAttachments, draftAttachments)))) {
       return;
     }
     if (!mounted || uploadingAttachments) return;
     if (viewingSessionId != null || selectingSessionId != null) return;
+    if (retryReply != null &&
+        (running ||
+            stopping ||
+            queuedPrompt != null ||
+            (!widget.demoMode && (!wsReady || remoteOffline)) ||
+            latestRetryTarget(messages) != retryReply ||
+            messages.where((m) => m.role == MessageRole.user).lastOrNull !=
+                retryPrompt)) {
+      return;
+    }
     if (running) {
       if (queuedPrompt != null) return;
       final sessionId = activeSessionId;
@@ -2025,14 +2100,21 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
 
     if (widget.demoMode) {
       setState(() {
-        promptController.clear();
-        pendingAttachments.clear();
+        if (retryPrompt == null) {
+          promptController.clear();
+          pendingAttachments.clear();
+        }
         running = false;
         stopping = false;
         clearWorkspaceChangeEcho();
         workspaceChangeBaseline = workspaceBaseline;
         messages
-          ..add(TranscriptMessage.user(text))
+          ..add(
+            TranscriptMessage.user(
+              text,
+              attachments: retryPrompt?.attachments ?? const [],
+            ),
+          )
           ..add(TranscriptMessage.assistant('演示模式：真实对话需要连接 daemon WebSocket。'));
         if (canAnimateLiveFeedback) {
           transcriptMotion.recordMessage(messages[messages.length - 2]);
@@ -2065,13 +2147,15 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       return;
     }
 
-    final drafts = List<AttachmentDraft>.from(pendingAttachments);
+    final drafts = retryPrompt == null
+        ? List<AttachmentDraft>.from(pendingAttachments)
+        : const <AttachmentDraft>[];
     if (engine == SessionEngine.codex &&
         drafts.any((attachment) => !attachment.isImage)) {
       showAttachmentError(const AttachmentException('codex_images_only'));
       return;
     }
-    var uploaded = const <RemoteAttachment>[];
+    var uploaded = retryPrompt?.attachments ?? const <RemoteAttachment>[];
     if (drafts.isNotEmpty) {
       setState(() => uploadingAttachments = true);
       try {
@@ -2114,6 +2198,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         sessionId: currentSessionId,
         model: selectedModel,
         codexModel: selectedCodexModel,
+        codexSpeed: selectedCodexSpeed,
         effort: selectedEffort,
         engine: engine,
         codexSandboxMode: codexSandboxMode,
@@ -2129,8 +2214,10 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       return;
     }
     setState(() {
-      promptController.clear();
-      pendingAttachments.clear();
+      if (retryPrompt == null) {
+        promptController.clear();
+        pendingAttachments.clear();
+      }
       uploadingAttachments = false;
       running = true;
       stopping = false;
@@ -2473,6 +2560,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
 
       messages.clear();
       commands.clear();
+      commandEntries.clear();
       resetCommandCatalog();
       projects.clear();
       remoteSessions.clear();
@@ -2551,13 +2639,8 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
     openWorkspaceAt(path: path);
   }
 
-  void openWorkspaceChanges() {
-    final path = workspaceChangeEcho?.focusPath;
-    if (path != null) {
-      openWorkspaceAt(tab: 1, path: path);
-      return;
-    }
-    openWorkspaceAt(tab: 1);
+  void openWorkspaceChanges(String? path) {
+    openWorkspaceAt(tab: 1, path: path ?? workspaceChangeEcho?.focusPath);
   }
 
   void clearWorkspaceChangeEcho() {
@@ -2652,6 +2735,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       clearStreamTextBatch(apply: false);
       messages.clear();
       commands.clear();
+      commandEntries.clear();
       resetCommandCatalog();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) handlePromptChanged();
@@ -2862,7 +2946,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
   }
 
   void openSessions() {
-    if (projects.isEmpty) return;
+    if (projects.isEmpty || ModalRoute.of(context)?.isCurrent == false) return;
     if (isExpandedWindow(context) && route == ShellRoute.chat) {
       setState(() => sessionRailVisible = !sessionRailVisible);
       return;
@@ -3792,6 +3876,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         remainingContext = null;
         messages.clear();
         commands.clear();
+        commandEntries.clear();
         resetCommandCatalog();
         remoteTranscriptRevision = 0;
         allowBypassPermissions = false;
@@ -3856,6 +3941,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         modelName: modelName,
         selectedModel: selectedModel,
         selectedCodexModel: selectedCodexModel,
+        selectedCodexSpeed: selectedCodexSpeed,
         engine: activeSessionEngine,
         selectedEffort: selectedEffort,
         contextWindow: contextWindow,
@@ -3868,6 +3954,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         transcriptJumpRequest: transcriptJumpRequest,
         readingFontScaleListenable: widget.readingFontScaleListenable,
         commands: commands,
+        commandEntries: commandEntries,
         commandsLoading: commandsLoading,
         commandsFailed: commandsFailed,
         onRefreshCommands: () => unawaited(refreshCommandCatalog()),
@@ -3887,7 +3974,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
           context,
           session,
           notificationsEnabled,
-          modelName,
+          activeSessionEngine == SessionEngine.claude ? modelName : null,
           selectedModel,
           widget.readingFontScaleListenable.value,
           refreshConnection,
@@ -3916,6 +4003,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         onAddAttachment: chooseAttachments,
         onRemoveAttachment: removePendingAttachment,
         onSend: sendPrompt,
+        onRetryReply: (reply) => sendPrompt(retryReply: reply),
         onStop: stopRun,
         peek: currentSessionPeek(),
         onExitPeek: () {
@@ -3966,6 +4054,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         systemNavigationBarDividerColor: Colors.transparent,
       ),
       child: AppBackground(
+        customWallpaper: route == ShellRoute.chat,
         child: AnimatedSwitcher(
           key: const ValueKey('shell-route-switcher'),
           duration: reduceMotion ? Duration.zero : AppMotion.standard,
@@ -4801,8 +4890,9 @@ class ConsolePresentation {
     bool failed = false,
     SessionEngine engine = SessionEngine.claude,
   }) {
-    if (offline)
+    if (offline) {
       return ConsolePresentation(ConsolePhase.offline, engine: engine);
+    }
     if (running && stopping) {
       return ConsolePresentation(ConsolePhase.stopping, engine: engine);
     }
@@ -4815,15 +4905,19 @@ class ConsolePresentation {
         engine: engine,
       );
     }
-    if (running)
+    if (running) {
       return ConsolePresentation(ConsolePhase.running, engine: engine);
-    if (uploading)
+    }
+    if (uploading) {
       return ConsolePresentation(ConsolePhase.uploading, engine: engine);
-    if (!connected)
+    }
+    if (!connected) {
       return ConsolePresentation(ConsolePhase.connecting, engine: engine);
+    }
     if (failed) return ConsolePresentation(ConsolePhase.failed, engine: engine);
-    if (stopped)
+    if (stopped) {
       return ConsolePresentation(ConsolePhase.stopped, engine: engine);
+    }
     return ConsolePresentation(ConsolePhase.connected, engine: engine);
   }
 
@@ -4976,6 +5070,19 @@ bool hasConfirmedStopEvidence(List<TranscriptMessage> messages) =>
 
 bool hasCurrentFailureEvidence(List<TranscriptMessage> messages) =>
     _currentTurnEvidence(messages).failed;
+
+TranscriptMessage? latestRetryTarget(List<TranscriptMessage> messages) {
+  final promptIndex = messages.lastIndexWhere(
+    (m) => m.role == MessageRole.user,
+  );
+  if (promptIndex < 0) return null;
+  final targetIndex = messages.lastIndexWhere(
+    (m) =>
+        m.role == MessageRole.assistant ||
+        (m.role == MessageRole.system && m.text.startsWith('错误：')),
+  );
+  return targetIndex > promptIndex ? messages[targetIndex] : null;
+}
 
 String? currentFailureDetail(List<TranscriptMessage> messages) =>
     _currentTurnEvidence(messages).failureDetail;
@@ -5178,6 +5285,7 @@ class ChatScreen extends StatelessWidget {
     required this.modelName,
     this.selectedModel = ClaudeModelPreference.followComputer,
     this.selectedCodexModel,
+    this.selectedCodexSpeed = CodexSpeedPreference.followComputer,
     this.engine = SessionEngine.claude,
     this.selectedEffort = ClaudeEffortPreference.automatic,
     required this.contextWindow,
@@ -5190,6 +5298,7 @@ class ChatScreen extends StatelessWidget {
     this.transcriptJumpRequest,
     this.readingFontScaleListenable,
     required this.commands,
+    this.commandEntries = const {},
     this.commandsLoading = false,
     this.commandsFailed = false,
     this.onRefreshCommands,
@@ -5220,6 +5329,7 @@ class ChatScreen extends StatelessWidget {
     this.onAddAttachment,
     this.onRemoveAttachment,
     required this.onSend,
+    this.onRetryReply,
     required this.onStop,
     this.peek,
     this.onExitPeek,
@@ -5245,6 +5355,7 @@ class ChatScreen extends StatelessWidget {
   final String? modelName;
   final ClaudeModelPreference selectedModel;
   final String? selectedCodexModel;
+  final CodexSpeedPreference selectedCodexSpeed;
   final SessionEngine engine;
   final ClaudeEffortPreference selectedEffort;
   final int? contextWindow;
@@ -5260,6 +5371,7 @@ class ChatScreen extends StatelessWidget {
   static final ValueNotifier<double> _unityReadingScale = ValueNotifier(1.0);
   final TranscriptJumpRequest? transcriptJumpRequest;
   final List<String> commands;
+  final Map<String, CommandCatalogEntry> commandEntries;
   final bool commandsLoading;
   final bool commandsFailed;
   final VoidCallback? onRefreshCommands;
@@ -5280,7 +5392,7 @@ class ChatScreen extends StatelessWidget {
   final VoidCallback onOpenSessions;
   final VoidCallback onOpenWorkspace;
   final WorkspaceChangeEcho? workspaceChangeEcho;
-  final VoidCallback? onOpenWorkspaceChanges;
+  final ValueChanged<String?>? onOpenWorkspaceChanges;
   final ValueChanged<String>? onOpenWorkspacePath;
   final ValueChanged<TranscriptJumpRequest>? onTranscriptJumpHandled;
   final ValueChanged<PermissionMode> onPermissionModeSelected;
@@ -5290,6 +5402,7 @@ class ChatScreen extends StatelessWidget {
   final VoidCallback? onAddAttachment;
   final ValueChanged<AttachmentDraft>? onRemoveAttachment;
   final VoidCallback onSend;
+  final Future<void> Function(TranscriptMessage)? onRetryReply;
   final VoidCallback onStop;
   final SessionPeekView? peek;
   final VoidCallback? onExitPeek;
@@ -5298,9 +5411,7 @@ class ChatScreen extends StatelessWidget {
   final VoidCallback? onCancelQueue;
 
   @override
-  Widget build(BuildContext context) => ChatIconTheme(child: Builder(builder: _build));
-
-  Widget _build(BuildContext context) {
+  Widget build(BuildContext context) {
     final peeking = peek != null;
     final switching = peek?.switching == true;
     final evidence = _currentTurnEvidence(messages);
@@ -5349,6 +5460,7 @@ class ChatScreen extends StatelessWidget {
           modelName: info.modelName,
           contextWindow: info.contextWindow,
           remainingContext: info.remainingContext,
+          connectionTransport: connected ? reconnectSnapshot.transport : null,
           presentation: presentation,
           notification: switching
               ? Semantics(
@@ -5414,7 +5526,9 @@ class ChatScreen extends StatelessWidget {
       ),
     );
     Widget buildTranscriptView(
-      double topPadding, {
+      double topPadding,
+      ValueListenable<double> railBottomPadding,
+      ValueNotifier<VoidCallback?> returnToLatestAction, {
       bool tailOnlyUpdate = false,
     }) => TranscriptView(
       messageStart: messageStart,
@@ -5422,6 +5536,9 @@ class ChatScreen extends StatelessWidget {
       historyLoading: historyLoading,
       historyFailed: historyFailed,
       topPadding: topPadding,
+      contentPadding: AppSpacing.lg,
+      railBottomPadding: railBottomPadding,
+      returnToLatestAction: returnToLatestAction,
       messages: peeking ? peek!.messages : messages,
       tailOnlyUpdate: tailOnlyUpdate,
       motion: peeking ? null : transcriptMotion,
@@ -5445,8 +5562,22 @@ class ChatScreen extends StatelessWidget {
       onPermissionDeny: onPermissionDeny,
       onJumpHandled: onTranscriptJumpHandled,
       onOpenWorkspaceChanges: peeking ? null : onOpenWorkspaceChanges,
+      onRetryReply:
+          peeking ||
+              running ||
+              stopping ||
+              uploadingAttachments ||
+              !connected ||
+              offline ||
+              queuedPreview != null
+          ? null
+          : onRetryReply,
     );
-    Widget buildTranscript(double topPadding) {
+    Widget buildTranscript(
+      double topPadding,
+      ValueListenable<double> railBottomPadding,
+      ValueNotifier<VoidCallback?> returnToLatestAction,
+    ) {
       // Stream notifications change only the current turn.
       final initialRevision = transcriptRevisionListenable?.value;
       return RepaintBoundary(
@@ -5454,14 +5585,26 @@ class ChatScreen extends StatelessWidget {
           workspaceDir: peeking ? null : session?.workspaceDir,
           onOpenPath: peeking ? null : onOpenWorkspacePath,
           child: transcriptRevisionListenable == null
-              ? buildTranscriptView(topPadding)
+              ? buildTranscriptView(
+                  topPadding,
+                  railBottomPadding,
+                  returnToLatestAction,
+                )
               : ValueListenableBuilder<int>(
                   valueListenable: transcriptRevisionListenable!,
-                  child: peeking ? buildTranscriptView(topPadding) : null,
+                  child: peeking
+                      ? buildTranscriptView(
+                          topPadding,
+                          railBottomPadding,
+                          returnToLatestAction,
+                        )
+                      : null,
                   builder: (context, revision, child) => peeking
                       ? child!
                       : buildTranscriptView(
                           topPadding,
+                          railBottomPadding,
+                          returnToLatestAction,
                           tailOnlyUpdate: revision != initialRevision,
                         ),
                 ),
@@ -5520,105 +5663,85 @@ class ChatScreen extends StatelessWidget {
               ),
             ),
           ),
-          bodyBuilder: (topPadding) => Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 760),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
-                child: buildTranscript(topPadding),
+          showReturnToLatest: !switching,
+          bodyBuilder: (topPadding, railBottomPadding, returnToLatestAction) =>
+              _SessionListSwipe(
+                direction: AxisDirection.right,
+                onSwipe: isExpandedWindow(context) ? null : onOpenSessions,
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 760),
+                    child: buildTranscript(
+                      topPadding,
+                      railBottomPadding,
+                      returnToLatestAction,
+                    ),
+                  ),
+                ),
               ),
-            ),
-          ),
-          floatingOverlay: showComposer
-              ? Align(
-                  alignment: Alignment.bottomCenter,
-                  child: ChatBackdrop(
-                    key: const ValueKey('chat-composer-backdrop'),
-                    veil: true,
-                    child: Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        12,
-                        0,
-                        12,
-                        composerBottomGap,
-                      ),
-                      child: RepaintBoundary(
-                        // Keep the floating composer aligned with the capped
-                        // transcript column instead of stretching on tablets.
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 760),
-                          child: peeking && !switching
-                              ? SessionPeekDock(
-                                  peek: peek!,
-                                  onReturn: onExitPeek ?? () {},
-                                  onStop: peek!.liveRunning ? onStop : null,
-                                )
-                              : IgnorePointer(
-                                  ignoring: switching,
-                                  child: ExcludeFocus(
-                                    excluding: switching,
-                                    child: ExcludeSemantics(
-                                      excluding: switching,
-                                      child: Opacity(
-                                        opacity: switching ? 0.45 : 1,
-                                        child: withSessionInfo(
-                                          (info) => PromptBar(
-                                            controller: promptController,
-                                            attachments: pendingAttachments,
-                                            commands: commands,
-                                            commandsLoading: commandsLoading,
-                                            commandsFailed: commandsFailed,
-                                            onRefreshCommands:
-                                                onRefreshCommands,
-                                            running: running,
-                                            stopping: stopping,
-                                            uploading: uploadingAttachments,
-                                            connected: connected,
-                                            offline: offline,
-                                            permissionMode: permissionMode,
-                                            allowBypassPermissions:
-                                                allowBypassPermissions,
-                                            modelName: info.modelName,
-                                            contextWindow: info.contextWindow,
-                                            remainingContext:
-                                                info.remainingContext,
-                                            engine: engine,
-                                            selectedModel: selectedModel,
-                                            selectedCodexModel:
-                                                selectedCodexModel,
-                                            selectedEffort: selectedEffort,
-                                            codexSandboxMode:
-                                                codexSandboxMode,
-                                            presentation: presentation,
-                                            queuedPreview: queuedPreview,
-                                            onCancelQueue: onCancelQueue,
-                                            onPermissionModeSelected:
-                                                onPermissionModeSelected,
-                                            onCodexSandboxModeSelected:
-                                                onCodexSandboxModeSelected,
-                                            onCommandSelected: (command) =>
-                                                onFillPrompt('/$command '),
-                                            onAddAttachment: onAddAttachment,
-                                            onRemoveAttachment:
-                                                onRemoveAttachment,
-                                            onModelPressed: onOpenModelPicker,
-                                            onEffortSelected:
-                                                onEffortSelected,
-                                            onReconnect: onReconnect,
-                                            onSend: onSend,
-                                            onStop: onStop,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
+          composerBottomGap: composerBottomGap,
+          composer: !showComposer
+              ? null
+              : peeking && !switching
+              ? SessionPeekDock(
+                  peek: peek!,
+                  onReturn: onExitPeek ?? () {},
+                  onStop: peek!.liveRunning ? onStop : null,
+                )
+              : IgnorePointer(
+                  ignoring: switching,
+                  child: ExcludeFocus(
+                    excluding: switching,
+                    child: ExcludeSemantics(
+                      excluding: switching,
+                      child: Opacity(
+                        opacity: switching ? 0.45 : 1,
+                        child: withSessionInfo(
+                          (info) => PromptBar(
+                            controller: promptController,
+                            attachments: pendingAttachments,
+                            commands: commands,
+                            commandEntries: commandEntries,
+                            commandsLoading: commandsLoading,
+                            commandsFailed: commandsFailed,
+                            onRefreshCommands: onRefreshCommands,
+                            running: running,
+                            stopping: stopping,
+                            uploading: uploadingAttachments,
+                            connected: connected,
+                            offline: offline,
+                            permissionMode: permissionMode,
+                            allowBypassPermissions: allowBypassPermissions,
+                            modelName: info.modelName,
+                            contextWindow: info.contextWindow,
+                            remainingContext: info.remainingContext,
+                            engine: engine,
+                            selectedModel: selectedModel,
+                            selectedCodexModel: selectedCodexModel,
+                            selectedCodexSpeed: selectedCodexSpeed,
+                            selectedEffort: selectedEffort,
+                            codexSandboxMode: codexSandboxMode,
+                            presentation: presentation,
+                            queuedPreview: queuedPreview,
+                            onCancelQueue: onCancelQueue,
+                            onPermissionModeSelected: onPermissionModeSelected,
+                            onCodexSandboxModeSelected:
+                                onCodexSandboxModeSelected,
+                            onCommandSelected: (command) =>
+                                onFillPrompt('/$command '),
+                            onAddAttachment: onAddAttachment,
+                            onRemoveAttachment: onRemoveAttachment,
+                            onModelPressed: onOpenModelPicker,
+                            onEffortSelected: onEffortSelected,
+                            onReconnect: onReconnect,
+                            onSend: onSend,
+                            onStop: onStop,
+                          ),
+                        ),
                       ),
                     ),
                   ),
-                )
-              : null,
+                ),
         ),
       ),
     );
@@ -5630,25 +5753,40 @@ class _ChatOverlayLayout extends StatefulWidget {
     required this.initialTopExtent,
     required this.topOverlay,
     required this.bodyBuilder,
-    this.floatingOverlay,
+    required this.showReturnToLatest,
+    required this.composerBottomGap,
+    required this.composer,
   });
 
   final double initialTopExtent;
   final Widget topOverlay;
-  final Widget Function(double topPadding) bodyBuilder;
-  final Widget? floatingOverlay;
+  final Widget Function(
+    double topPadding,
+    ValueListenable<double> railBottomPadding,
+    ValueNotifier<VoidCallback?> returnToLatestAction,
+  ) bodyBuilder;
+  final bool showReturnToLatest;
+  final double composerBottomGap;
+  final Widget? composer;
 
   @override
   State<_ChatOverlayLayout> createState() => _ChatOverlayLayoutState();
 }
 
 class _ChatOverlayLayoutState extends State<_ChatOverlayLayout> {
+  static const _scrollIdleDelay = Duration(milliseconds: 120);
   final _topOverlayKey = GlobalKey();
+  final _composerKey = GlobalKey();
+  final _composerLink = LayerLink();
+  final _railBottomPadding = ValueNotifier(188.0 + AppSizes.touchTarget);
+  final _returnToLatestAction = ValueNotifier<VoidCallback?>(null);
+  Widget? _body;
   double? _topExtent;
   bool _measurementScheduled = false;
   bool _scrolling = false;
   bool _scrollingUpdateScheduled = false;
   bool? _pendingScrolling;
+  Timer? _scrollIdleTimer;
 
   @override
   void initState() {
@@ -5659,7 +5797,16 @@ class _ChatOverlayLayoutState extends State<_ChatOverlayLayout> {
   @override
   void didUpdateWidget(covariant _ChatOverlayLayout oldWidget) {
     super.didUpdateWidget(oldWidget);
+    _body = null;
     _scheduleMeasurement();
+  }
+
+  @override
+  void dispose() {
+    _scrollIdleTimer?.cancel();
+    _railBottomPadding.dispose();
+    _returnToLatestAction.dispose();
+    super.dispose();
   }
 
   void _scheduleMeasurement() {
@@ -5671,9 +5818,16 @@ class _ChatOverlayLayoutState extends State<_ChatOverlayLayout> {
       final box = _topOverlayKey.currentContext?.findRenderObject();
       if (box is! RenderBox || !box.hasSize) return;
       final nextExtent = box.size.height;
+      final composer = _composerKey.currentContext?.findRenderObject();
+      _railBottomPadding.value = composer is RenderBox && composer.hasSize
+          ? composer.size.height + AppSizes.touchTarget
+          : MediaQuery.viewPaddingOf(context).bottom + 8;
       final currentExtent = _topExtent ?? widget.initialTopExtent;
       if ((nextExtent - currentExtent).abs() < 0.5) return;
-      setState(() => _topExtent = nextExtent);
+      setState(() {
+        _topExtent = nextExtent;
+        _body = null;
+      });
     });
   }
 
@@ -5681,29 +5835,47 @@ class _ChatOverlayLayoutState extends State<_ChatOverlayLayout> {
     final next = switch (notification) {
       ScrollStartNotification() => true,
       ScrollEndNotification() => false,
-      _ => _scrolling,
+      _ => null,
     };
-    if (next == _scrolling && _pendingScrolling == null) return false;
+    if (next == null) return false;
+    _scrollIdleTimer?.cancel();
+    if (!next && defaultTargetPlatform == TargetPlatform.android) {
+      _scrollIdleTimer = Timer(_scrollIdleDelay, () => _updateScrolling(false));
+    } else {
+      _updateScrolling(next);
+    }
+    return false;
+  }
+
+  void _updateScrolling(bool next) {
+    if (next == _scrolling && _pendingScrolling == null) return;
     _pendingScrolling = next;
-    if (_scrollingUpdateScheduled) return false;
+    if (_scrollingUpdateScheduled) return;
     _scrollingUpdateScheduled = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    final binding = WidgetsBinding.instance;
+    binding.addPostFrameCallback((_) {
       _scrollingUpdateScheduled = false;
       final pending = _pendingScrolling;
       _pendingScrolling = null;
       if (!mounted || pending == null || pending == _scrolling) return;
       setState(() => _scrolling = pending);
     });
-    return false;
+    binding.ensureVisualUpdate();
   }
 
   @override
   Widget build(BuildContext context) {
     final topExtent = _topExtent ?? widget.initialTopExtent;
-    final blurExtent = max(0.0, topExtent / 2 + 14);
+    final fadeExtent = max(0.0, topExtent / 2 + 14);
+    final palette = AppPalette.of(context);
     final body = NotificationListener<ScrollNotification>(
       onNotification: _handleScrollNotification,
-      child: widget.bodyBuilder(topExtent + 8),
+      // Glass changes at scroll boundaries must not rebuild the transcript.
+      child: _body ??= widget.bodyBuilder(
+        topExtent + 8,
+        _railBottomPadding,
+        _returnToLatestAction,
+      ),
     );
     return Stack(
       key: const ValueKey('chat-overlay-layout'),
@@ -5714,13 +5886,8 @@ class _ChatOverlayLayoutState extends State<_ChatOverlayLayout> {
           top: 0,
           left: 0,
           right: 0,
-          height: blurExtent,
-          child: RepaintBoundary(
-            child: SignalScrollBlurState(
-              scrolling: _scrolling,
-              child: const _ChatTopBackdrop(fadeStart: 0.5),
-            ),
-          ),
+          height: fadeExtent,
+          child: const RepaintBoundary(child: _ChatTopFade()),
         ),
         Positioned(
           top: 0,
@@ -5740,48 +5907,105 @@ class _ChatOverlayLayoutState extends State<_ChatOverlayLayout> {
             ),
           ),
         ),
-        if (widget.floatingOverlay != null)
-          SignalScrollBlurState(
-            scrolling: _scrolling,
-            child: widget.floatingOverlay!,
+        if (widget.composer != null)
+          Align(
+            alignment: Alignment.bottomCenter,
+            child: SignalScrollBlurState(
+              scrolling: _scrolling,
+              child: ChatBackdrop(
+                key: const ValueKey('chat-composer-backdrop'),
+                veil: true,
+                child: NotificationListener<SizeChangedLayoutNotification>(
+                  onNotification: (_) {
+                    _scheduleMeasurement();
+                    return true;
+                  },
+                  child: SizeChangedLayoutNotifier(
+                    key: _composerKey,
+                    child: Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        12,
+                        0,
+                        12,
+                        widget.composerBottomGap,
+                      ),
+                      child: RepaintBoundary(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 760),
+                          child: CompositedTransformTarget(
+                            link: _composerLink,
+                            child: widget.composer!,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        if (widget.composer != null && widget.showReturnToLatest)
+          Positioned.fill(
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: ValueListenableBuilder<VoidCallback?>(
+                valueListenable: _returnToLatestAction,
+                builder: (context, action, child) {
+                  if (action == null) return const SizedBox.shrink();
+                  return CompositedTransformFollower(
+                    link: _composerLink,
+                    showWhenUnlinked: false,
+                    targetAnchor: Alignment.topRight,
+                    followerAnchor: Alignment.bottomRight,
+                    offset: const Offset(-2, -2),
+                    child: TextFieldTapRegion(
+                      child: IconButton.outlined(
+                        onPressed: action,
+                        tooltip: '回到最新',
+                        icon: const Icon(LucideIcons.arrowDown),
+                        style: IconButton.styleFrom(
+                          iconSize: 18,
+                          minimumSize: const Size.square(36),
+                          fixedSize: const Size.square(36),
+                          padding: EdgeInsets.zero,
+                          visualDensity: VisualDensity.standard,
+                          tapTargetSize: MaterialTapTargetSize.padded,
+                          backgroundColor: palette.surface,
+                          foregroundColor: palette.ink,
+                          side: BorderSide(color: palette.line),
+                          shape: const CircleBorder(),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
           ),
       ],
     );
   }
 }
 
-class _ChatTopBackdrop extends StatelessWidget {
-  const _ChatTopBackdrop({required this.fadeStart});
-
-  final double fadeStart;
-
-  static final _filter = ui.ImageFilter.blur(sigmaX: 6, sigmaY: 6);
+class _ChatTopFade extends StatelessWidget {
+  const _ChatTopFade();
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final dark = palette.brightness == Brightness.dark;
-    final surface = ColoredBox(
-      color: palette.bgTop.withValues(alpha: dark ? 0.24 : 0.18),
-      // Paint into the backdrop layer; ShaderMask isolates its input.
+    final tint = palette.bgTop.withValues(
+      alpha: palette.brightness == Brightness.dark ? 0.24 : 0.18,
+    );
+    return IgnorePointer(
       child: DecoratedBox(
-        key: const ValueKey('chat-top-frost-mask'),
+        key: const ValueKey('chat-top-fade'),
         decoration: BoxDecoration(
-          backgroundBlendMode: BlendMode.dstIn,
           gradient: LinearGradient(
             begin: Alignment.topCenter,
             end: Alignment.bottomCenter,
-            colors: const [Colors.white, Colors.white, Colors.transparent],
-            stops: [0, fadeStart, 1],
+            colors: [tint, tint, tint.withAlpha(0)],
+            stops: const [0, 0.5, 1],
           ),
-        ),
-        child: const SizedBox.expand(),
-      ),
-    );
-    return ExcludeSemantics(
-      child: IgnorePointer(
-        child: ClipRect(
-          child: BackdropFilter(filter: _filter, child: surface),
         ),
       ),
     );
@@ -5800,6 +6024,7 @@ class ConnectionHeader extends StatelessWidget {
     required this.modelName,
     required this.contextWindow,
     required this.remainingContext,
+    this.connectionTransport,
     this.presentation,
     this.notification,
     required this.onReconnect,
@@ -5818,6 +6043,7 @@ class ConnectionHeader extends StatelessWidget {
   final String? modelName;
   final int? contextWindow;
   final int? remainingContext;
+  final String? connectionTransport;
   final ConsolePresentation? presentation;
   final Widget? notification;
   final VoidCallback onReconnect;
@@ -5843,6 +6069,8 @@ class ConnectionHeader extends StatelessWidget {
         console.phase == ConsolePhase.stopTimedOut ||
         console.phase == ConsolePhase.uploading ||
         console.phase == ConsolePhase.awaitingPermission;
+    final headerFillOpacity =
+        AppPalette.of(context).brightness == Brightness.dark ? 0.34 : 0.42;
 
     return ConstrainedBox(
       key: const ValueKey('session-header'),
@@ -5859,7 +6087,13 @@ class ConnectionHeader extends StatelessWidget {
                     : Colors.transparent,
                 shape: BoxShape.circle,
               ),
-              child: ChatGlass(shape: const CircleBorder(), child: child),
+              child: ChatGlass(
+                shape: const CircleBorder(),
+                blurWhileScrolling: true,
+                fillOpacity: headerFillOpacity,
+                material: ChatGlassMaterial.clearRimReducedBlur,
+                child: child,
+              ),
             ),
             child: _HeaderIconButton(
               tooltip: '项目与会话',
@@ -5892,7 +6126,13 @@ class ConnectionHeader extends StatelessWidget {
                     : Colors.transparent,
                 borderRadius: BorderRadius.circular(AppRadii.pill),
               ),
-              child: ChatGlass(shape: const StadiumBorder(), child: child),
+              child: ChatGlass(
+                shape: const StadiumBorder(),
+                blurWhileScrolling: true,
+                fillOpacity: headerFillOpacity,
+                material: ChatGlassMaterial.clearRimReducedBlur,
+                child: child,
+              ),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -5903,9 +6143,12 @@ class ConnectionHeader extends StatelessWidget {
                   icon: LucideIcons.plus,
                   onPressed: console.canCompose ? onNewConversation : null,
                 ),
-                _SessionMoreButton(
+                SessionMoreButton(
+                  connected: connected,
                   offline: console.showsReconnect,
+                  connectionTransport: connectionTransport,
                   modelName: modelName,
+                  workspaceName: session?.workspaceName,
                   onReconnect: onReconnect,
                   onOpenWorkspace: onOpenWorkspace,
                   onOpenSettings: onOpenSettings,
@@ -5931,16 +6174,19 @@ class _HeaderActivityPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final toneColor = switch (presentation.tone) {
-      ConsoleTone.active => AppPalette.of(context).accentStrong,
-      ConsoleTone.warning => AppPalette.of(context).warning,
-      ConsoleTone.danger => AppPalette.of(context).danger,
-      ConsoleTone.neutral => AppPalette.of(context).muted,
-    };
+    final palette = AppPalette.of(context);
+    final toneColor = presentation.phase == ConsolePhase.awaitingPermission
+        ? palette.success
+        : switch (presentation.tone) {
+            ConsoleTone.active => AppPalette.of(context).accentStrong,
+            ConsoleTone.warning => AppPalette.of(context).warning,
+            ConsoleTone.danger => AppPalette.of(context).danger,
+            ConsoleTone.neutral => AppPalette.of(context).muted,
+          };
 
     final Widget indicator;
     if (presentation.phase == ConsolePhase.running) {
-      indicator = _ActivityPulseDot(color: toneColor);
+      indicator = SignalActivityIcon(color: toneColor);
     } else if (presentation.phase == ConsolePhase.uploading) {
       indicator = SmartIcon(
         LucideIcons.uploadCloud,
@@ -5973,90 +6219,138 @@ class _HeaderActivityPill extends StatelessWidget {
       );
     }
 
+    return _HeaderStatusPill(
+      phase: presentation.phase.name,
+      label: presentation.phase == ConsolePhase.stopping
+          ? '等待停止确认'
+          : presentation.statusLabel,
+      color: toneColor,
+      indicator: indicator,
+      onTap: onTap,
+      semanticsHint: '查看工作区',
+    );
+  }
+}
+
+class _HeaderStatusPill extends StatelessWidget {
+  const _HeaderStatusPill({
+    super.key,
+    this.statusKey,
+    required this.phase,
+    required this.label,
+    required this.color,
+    required this.indicator,
+    this.semanticsLabel,
+    this.semanticsHint,
+    this.onTap,
+  });
+
+  final Key? statusKey;
+  final String phase;
+  final String label;
+  final Color color;
+  final Widget indicator;
+  final String? semanticsLabel;
+  final String? semanticsHint;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
+    final headerFillOpacity =
+        AppPalette.of(context).brightness == Brightness.dark ? 0.34 : 0.42;
+    final description = semanticsLabel ?? label;
     return Semantics(
       liveRegion: true,
+      container: true,
+      excludeSemantics: true,
       button: onTap != null,
-      label: presentation.statusLabel,
+      label: description,
+      hint: onTap == null ? null : semanticsHint,
+      onTap: onTap,
       child: Tooltip(
-        message: presentation.statusLabel,
+        message: onTap == null
+            ? description
+            : '$description，${semanticsHint ?? '查看详情'}',
         child: ConstrainedBox(
+          key: statusKey,
           constraints: const BoxConstraints(maxWidth: 160),
-          child: SignalPressEffect(
-            builder: (context, pressed, child) => SignalAnimatedSurface(
-              key: const ValueKey('session-activity-pill-surface'),
-              duration: appPressAnimationDuration(context, pressed),
-              decoration: BoxDecoration(
-                color: AppPalette.of(context).assistantBubble,
-                borderRadius: BorderRadius.circular(AppRadii.pill),
-                border: Border.all(color: AppPalette.of(context).bubbleOutline),
-                boxShadow: AppElevation.liquidThin(
-                  context: context,
-                  pressed: pressed,
-                ),
-              ),
-              child: child,
-            ),
-            child: Material(
-              color: Colors.transparent,
-              child: InkWell(
-                onTap: onTap,
-                borderRadius: BorderRadius.circular(AppRadii.pill),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 5,
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      indicator,
-                      const SizedBox(width: 6),
-                      Flexible(
-                        child: Text(
-                          presentation.statusLabel,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: toneColor,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                            letterSpacing: -0.2,
-                            height: 1.2,
+          child: SizedBox(
+            width: 136,
+            child: SignalPressEffect(
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  onTap: onTap,
+                  borderRadius: BorderRadius.circular(AppRadii.pill),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(
+                      minHeight: AppSizes.touchTarget,
+                    ),
+                    child: Center(
+                      heightFactor: 1,
+                      child: ChatGlass(
+                        shape: const StadiumBorder(),
+                        blurWhileScrolling: true,
+                        fillOpacity: headerFillOpacity,
+                        material: ChatGlassMaterial.clearRim,
+                        child: Container(
+                          constraints: const BoxConstraints(
+                            minHeight: AppSizes.touchTarget,
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 8,
+                          ),
+                          child: AnimatedSwitcher(
+                            duration: reduceMotion
+                                ? Duration.zero
+                                : AppMotion.fast,
+                            switchInCurve: AppMotion.enter,
+                            switchOutCurve: AppMotion.enter,
+                            child: Row(
+                              key: ValueKey(phase),
+                              children: [
+                                ExcludeSemantics(
+                                  child: SizedBox.square(
+                                    dimension: 18,
+                                    child: Center(child: indicator),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    label,
+                                    style: TextStyle(
+                                      color: color,
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      height: 1.35,
+                                    ),
+                                  ),
+                                ),
+                                if (onTap != null &&
+                                    MediaQuery.textScalerOf(context).scale(12) <=
+                                        16) ...[
+                                  const SizedBox(width: 4),
+                                  SmartIcon(
+                                    LucideIcons.chevronRight,
+                                    size: 12,
+                                    color: AppPalette.of(context).muted,
+                                  ),
+                                ],
+                              ],
+                            ),
                           ),
                         ),
                       ),
-                    ],
+                    ),
                   ),
                 ),
               ),
             ),
           ),
         ),
-      ),
-    );
-  }
-}
-
-class _ActivityPulseDot extends StatelessWidget {
-  const _ActivityPulseDot({required this.color});
-
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      width: 7,
-      height: 7,
-      decoration: BoxDecoration(
-        color: color,
-        shape: BoxShape.circle,
-        boxShadow: [
-          BoxShadow(
-            color: color.withValues(alpha: 0.45),
-            blurRadius: 4,
-            spreadRadius: 1,
-          ),
-        ],
       ),
     );
   }
@@ -6449,7 +6743,6 @@ class _RecoveryStatePanelState extends State<RecoveryStatePanel> {
 
   @override
   Widget build(BuildContext context) {
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final host = widget.hostLabel?.trim();
     final hostName = host == null || host.isEmpty ? '电脑端' : host;
     final reconnectAttempt = widget.reconnectSnapshot.attempt;
@@ -6553,7 +6846,7 @@ class _RecoveryStatePanelState extends State<RecoveryStatePanel> {
             _ => null,
           };
     final toneColor = showCompletion
-        ? AppPalette.of(context).accentStrong
+        ? AppPalette.of(context).success
         : widget.presentation.phase == ConsolePhase.offline && reconnecting
         ? AppPalette.of(context).warning
         : switch (widget.presentation.tone) {
@@ -6598,86 +6891,28 @@ class _RecoveryStatePanelState extends State<RecoveryStatePanel> {
         ? '停止尚未确认，任务可能仍在运行'
         : content.title;
 
-    return Semantics(
-      liveRegion: true,
-      container: true,
-      excludeSemantics: true,
-      button: hasDetails,
-      label: semanticsLabel,
-      hint: hasDetails ? '查看详情和处理操作' : null,
+    return _HeaderStatusPill(
+      key: const ValueKey('recovery-state-panel'),
+      statusKey: ValueKey('recovery-state-$phaseKey'),
+      phase: phaseKey,
+      label: summary,
+      color: toneColor,
+      semanticsLabel: semanticsLabel,
+      semanticsHint: '查看详情和处理操作',
       onTap: openDetails,
-      child: Tooltip(
-        message: hasDetails ? '$semanticsLabel，查看详情' : semanticsLabel,
-        child: Material(
-          key: const ValueKey('recovery-state-panel'),
-          color: Colors.transparent,
-          borderRadius: BorderRadius.circular(AppRadii.control),
-          child: InkWell(
-            onTap: openDetails,
-            borderRadius: BorderRadius.circular(AppRadii.control),
-            child: ConstrainedBox(
-              key: ValueKey('recovery-state-$phaseKey'),
-              constraints: const BoxConstraints(
-                minWidth: AppSizes.touchTarget,
-                minHeight: AppSizes.touchTarget,
-              ),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: AppSpacing.xs,
-                  vertical: AppSpacing.xs,
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (content.loading && !reduceMotion)
-                      SizedBox.square(
-                        dimension: AppIconSizes.inline,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: toneColor,
-                        ),
-                      )
-                    else if (showCompletion)
-                      SignalCompletionIcon(
-                        key: ValueKey(widget.completionEvent),
-                        color: toneColor,
-                        size: AppIconSizes.inline,
-                      )
-                    else
-                      SmartIcon(
-                        content.icon,
-                        size: AppIconSizes.inline,
-                        color: toneColor,
-                      ),
-                    const SizedBox(width: 6),
-                    Flexible(
-                      child: Text(
-                        summary,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: toneColor,
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                          height: 1.3,
-                        ),
-                      ),
-                    ),
-                    if (hasDetails) ...[
-                      const SizedBox(width: AppSpacing.xxs),
-                      SmartIcon(
-                        LucideIcons.chevronDown,
-                        size: AppIconSizes.badge,
-                        color: toneColor,
-                      ),
-                    ],
-                  ],
-                ),
-              ),
+      indicator: content.loading
+          ? SignalActivityIcon(color: toneColor)
+          : showCompletion
+          ? SignalCompletionIcon(
+              key: ValueKey(widget.completionEvent),
+              color: toneColor,
+              size: AppIconSizes.inline,
+            )
+          : SmartIcon(
+              content.icon,
+              size: AppIconSizes.inline,
+              color: toneColor,
             ),
-          ),
-        ),
-      ),
     );
   }
 }
@@ -6733,157 +6968,6 @@ class _HeaderIconButton extends StatelessWidget {
               ? AppPalette.of(context).inactive
               : AppPalette.of(context).ink,
         ),
-      ),
-    );
-  }
-}
-
-enum _SessionHeaderAction { workspace, reconnect, settings }
-
-class _SessionMoreButton extends StatelessWidget {
-  const _SessionMoreButton({
-    required this.offline,
-    required this.modelName,
-    required this.onReconnect,
-    required this.onOpenWorkspace,
-    required this.onOpenSettings,
-  });
-
-  final bool offline;
-  final String? modelName;
-  final VoidCallback onReconnect;
-  final VoidCallback onOpenWorkspace;
-  final VoidCallback onOpenSettings;
-
-  @override
-  Widget build(BuildContext context) {
-    final metaParts = <String>[
-      if (modelName != null) formatModelName(modelName!),
-    ];
-    return SizedBox.square(
-      dimension: AppSizes.touchTarget,
-      child: PopupMenuButton<_SessionHeaderAction>(
-        key: const ValueKey('session-more-button'),
-        tooltip: '更多',
-        padding: EdgeInsets.zero,
-        offset: const Offset(0, 8),
-        position: PopupMenuPosition.under,
-        constraints: const BoxConstraints(minWidth: 196, maxWidth: 240),
-        onSelected: (action) {
-          switch (action) {
-            case _SessionHeaderAction.workspace:
-              onOpenWorkspace();
-            case _SessionHeaderAction.reconnect:
-              onReconnect();
-            case _SessionHeaderAction.settings:
-              onOpenSettings();
-          }
-        },
-        itemBuilder: (context) => [
-          const PopupMenuItem(
-            value: _SessionHeaderAction.workspace,
-            height: 48,
-            padding: EdgeInsets.symmetric(horizontal: 12),
-            child: _SessionMenuRow(icon: LucideIcons.folderOpen, label: '工作区'),
-          ),
-          if (offline)
-            const PopupMenuItem(
-              value: _SessionHeaderAction.reconnect,
-              height: 48,
-              padding: EdgeInsets.symmetric(horizontal: 12),
-              child: _SessionMenuRow(
-                icon: LucideIcons.refreshCw,
-                label: '重新连接',
-              ),
-            ),
-          const PopupMenuItem(
-            value: _SessionHeaderAction.settings,
-            height: 48,
-            padding: EdgeInsets.symmetric(horizontal: 12),
-            child: _SessionMenuRow(icon: LucideIcons.settings, label: '设置'),
-          ),
-          if (metaParts.isNotEmpty)
-            _SessionMenuMetaEntry(text: metaParts.join(' · ')),
-        ],
-        icon: const SmartIcon(LucideIcons.ellipsis, size: AppIconSizes.control),
-      ),
-    );
-  }
-}
-
-class _SessionMenuRow extends StatelessWidget {
-  const _SessionMenuRow({required this.icon, required this.label});
-
-  final IconData icon;
-  final String label;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        SmartIcon(
-          icon,
-          size: AppIconSizes.control,
-          color: notoGlyphFor(icon) == null ? AppPalette.of(context).ink : null,
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Text(
-            label,
-            style: TextStyle(
-              color: AppPalette.of(context).ink,
-              fontSize: 15,
-              fontWeight: FontWeight.w600,
-              height: 1.3,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _SessionMenuMetaEntry extends PopupMenuEntry<_SessionHeaderAction> {
-  const _SessionMenuMetaEntry({required this.text});
-
-  final String text;
-
-  @override
-  double get height => 49;
-
-  @override
-  bool represents(_SessionHeaderAction? value) => false;
-
-  @override
-  State<_SessionMenuMetaEntry> createState() => _SessionMenuMetaEntryState();
-}
-
-class _SessionMenuMetaEntryState extends State<_SessionMenuMetaEntry> {
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      container: true,
-      excludeSemantics: true,
-      label: '当前模型 ${widget.text}',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const PopupMenuDivider(height: 9),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-            child: Text(
-              widget.text,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: AppPalette.of(context).muted,
-                fontSize: 12,
-                fontWeight: FontWeight.w500,
-                height: 1.35,
-              ),
-            ),
-          ),
-        ],
       ),
     );
   }
@@ -6988,6 +7072,7 @@ class _SettingsModalSurface extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final media = MediaQuery.of(context);
+    final palette = AppPalette.of(context);
     // Compact keeps the classic full-width bottom sheet; medium windows cap
     // the sheet width, and expanded windows present a centered dialog card.
     final widthClass = windowWidthClassOf(context);
@@ -7012,9 +7097,14 @@ class _SettingsModalSurface extends StatelessWidget {
           child: ChatGlass(
             translucent: false,
             shape: RoundedSuperellipseBorder(borderRadius: borderRadius),
-            child: Padding(
-              padding: EdgeInsets.only(bottom: expanded ? 0 : media.padding.bottom),
-              child: RepaintBoundary(child: child),
+            child: ColoredBox(
+              color: palette.settingsCanvas,
+              child: Padding(
+                padding: EdgeInsets.only(
+                  bottom: expanded ? 0 : media.padding.bottom,
+                ),
+                child: RepaintBoundary(child: child),
+              ),
             ),
           ),
         ),
@@ -7067,6 +7157,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
   bool changingModel = false;
   bool savingReadingFontScale = false;
   bool changingAppearance = false;
+  bool _showHostDetails = false;
 
   Future<void> changeNotifications(bool value) async {
     if (changingNotifications) return;
@@ -7089,38 +7180,11 @@ class _SettingsSheetState extends State<SettingsSheet> {
     }
   }
 
-  Future<void> chooseAppearance() async {
-    if (changingAppearance) return;
-    final appearance = AppearanceScope.of(context);
-    final next = await showAppOptionPicker<ThemeMode>(
-      context,
-      scrollContent: false,
-      builder: (context) => ConversationOptionSheet<ThemeMode>(
-        title: '外观',
-        detail: '选择浅色、深色，或跟随系统自动切换。',
-        selected: appearance.value,
-        options: [
-          for (final mode in ThemeMode.values)
-            ConversationPickerOption(
-              value: mode,
-              id: 'appearance-${mode.name}',
-              title: appearanceLabel(mode),
-              description: switch (mode) {
-                ThemeMode.system => '随系统设置自动切换浅色和深色',
-                ThemeMode.light => '明亮背景，深色文字',
-                ThemeMode.dark => '深色背景，浅色文字',
-              },
-              group: mode == ThemeMode.system ? '自动切换' : '固定外观',
-              leading: SmartIcon(switch (mode) {
-                ThemeMode.system => LucideIcons.contrast,
-                ThemeMode.light => LucideIcons.sun,
-                ThemeMode.dark => LucideIcons.moonStar,
-              }, size: AppIconSizes.control),
-            ),
-        ],
-      ),
-    );
-    if (next == null || !mounted) return;
+  Future<void> _selectAppearance(
+    AppearanceController appearance,
+    ThemeMode next,
+  ) async {
+    if (changingAppearance || appearance.value == next) return;
     setState(() => changingAppearance = true);
     try {
       await appearance.select(next);
@@ -7137,7 +7201,11 @@ class _SettingsSheetState extends State<SettingsSheet> {
 
   Future<void> chooseModel() async {
     if (changingModel) return;
-    final next = await showClaudeModelPicker(context, selected: selectedModel);
+    final next = await showClaudeModelPicker(
+      context,
+      selected: selectedModel,
+      currentModel: widget.currentModel,
+    );
     if (next == null || next == selectedModel || !mounted) return;
     setState(() => changingModel = true);
     try {
@@ -7185,212 +7253,73 @@ class _SettingsSheetState extends State<SettingsSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final dark = palette.brightness == Brightness.dark;
+    final highContrast = MediaQuery.highContrastOf(context);
+    final expanded = windowWidthClassOf(context) == WindowWidthClass.expanded;
     final appearance = AppearanceScope.maybeOf(context);
-    final textTheme = Theme.of(context).textTheme;
-    final rowTitleStyle = textTheme.titleMedium?.copyWith(
-      fontWeight: FontWeight.w700,
-      height: 1.3,
-    );
-    final rowSubtitleStyle = textTheme.bodySmall?.copyWith(
-      color: AppPalette.of(context).muted,
-      height: 1.4,
-    );
+    final wallpaper = WallpaperScope.maybeOf(context);
+    final activeModel = widget.currentModel?.trim();
+    final modelValue = selectedModel != ClaudeModelPreference.followComputer
+        ? selectedModel.label
+        : (activeModel != null && activeModel.isNotEmpty
+              ? formatModelName(activeModel)
+              : '跟随电脑');
+    final rawDir = widget.session?.workspaceDir?.trim();
+    final rawWorkspace = widget.session?.workspaceName.trim();
+    final hostSubtitle = (rawDir != null && rawDir.isNotEmpty)
+        ? rawDir
+        : (rawWorkspace != null && rawWorkspace.isNotEmpty)
+        ? rawWorkspace
+        : widget.session?.origin.toString() ?? '暂无工作区信息';
+    final hasWallpaper = wallpaper?.value?.enabled == true;
 
     final settingsPage = Column(
       key: const ValueKey('settings-page'),
       children: [
+        if (!expanded)
+          Container(
+            width: 34,
+            height: 4,
+            margin: const EdgeInsets.only(top: 8),
+            decoration: BoxDecoration(
+              color: palette.lineStrong.withValues(alpha: 0.48),
+              borderRadius: BorderRadius.circular(AppRadii.pill),
+            ),
+          ),
         _SettingsPageHeader(title: '设置', onClose: () => Navigator.pop(context)),
         Expanded(
           child: ListView(
-            padding: const EdgeInsets.fromLTRB(20, 4, 20, 28),
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 28),
             children: [
-              const _SettingsSectionLabel('对话偏好'),
-              const SizedBox(height: 10),
               _SettingsGroupCard(
                 children: [
-                  _SettingsPreferenceRow(
-                    key: const ValueKey('model-setting'),
-                    icon: LucideIcons.slidersHorizontal,
-                    title: '模型',
-                    subtitle: modelPreferenceDescription(
-                      selectedModel,
-                      widget.currentModel == null
-                          ? null
-                          : formatModelName(widget.currentModel!),
-                    ),
-                    trailing: changingModel
-                        ? const SizedBox.square(
-                            dimension: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const SmartIcon(
-                            LucideIcons.chevronRight,
-                            size: AppIconSizes.control,
-                          ),
-                    onTap: changingModel ? null : chooseModel,
-                  ),
-                  const _SettingsDivider(),
-                  if (appearance != null)
-                    _SettingsPreferenceRow(
-                      key: const ValueKey('appearance-setting'),
-                      icon: LucideIcons.sunMoon,
-                      title: '外观',
-                      subtitle: appearanceLabel(appearance.value),
-                      trailing: const SmartIcon(
-                        LucideIcons.chevronRight,
-                        size: AppIconSizes.control,
-                      ),
-                      onTap: changingAppearance ? null : chooseAppearance,
-                    ),
-                  const _SettingsDivider(),
-                  Padding(
-                    key: const ValueKey('reading-font-size-setting'),
-                    padding: const EdgeInsets.fromLTRB(14, 12, 14, 10),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            const _SettingsLeadingIcon(icon: LucideIcons.type),
-                            const SizedBox(width: 12),
-                            Expanded(child: Text('字体大小', style: rowTitleStyle)),
-                            Text(
-                              readingFontSizeLabel(readingFontScale),
-                              style: textTheme.labelLarge?.copyWith(
-                                color: AppPalette.of(context).accent,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            if (savingReadingFontScale) ...[
-                              const SizedBox(width: 8),
-                              const SizedBox.square(
-                                dimension: 16,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                        const SizedBox(height: 4),
-                        Text(
-                          readingFontSizeDescription(readingFontScale),
-                          style: rowSubtitleStyle,
-                        ),
-                        const SizedBox(height: 8),
-                        Row(
-                          children: [
-                            Text(
-                              'A',
-                              style: textTheme.bodySmall?.copyWith(
-                                fontSize: 12,
-                                color: AppPalette.of(context).muted,
-                              ),
-                            ),
-                            Expanded(
-                              child: Slider(
-                                key: const ValueKey('reading-font-size-slider'),
-                                value: readingFontScale.clamp(
-                                  kReadingFontScaleMin,
-                                  kReadingFontScaleMax,
-                                ),
-                                min: kReadingFontScaleMin,
-                                max: kReadingFontScaleMax,
-                                divisions: 20,
-                                label: readingFontSizeLabel(readingFontScale),
-                                onChanged: previewReadingFontScale,
-                                onChangeEnd: commitReadingFontScale,
-                              ),
-                            ),
-                            Text(
-                              'A',
-                              style: textTheme.bodySmall?.copyWith(
-                                fontSize: 18,
-                                fontWeight: FontWeight.w700,
-                                color: AppPalette.of(context).ink,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                  const _SettingsDivider(),
-                  SwitchListTile(
-                    key: const ValueKey('background-notifications-toggle'),
-                    contentPadding: const EdgeInsets.fromLTRB(14, 4, 10, 4),
-                    value: notificationsEnabled,
-                    onChanged: changingNotifications
+                  _SettingsHostHeroTile(
+                    deviceName: widget.session?.deviceName ?? '未配对主机',
+                    subtitle: hostSubtitle,
+                    originUrl: widget.session?.origin.toString(),
+                    connectionTransport: widget.connectionTransport,
+                    showDetails: _showHostDetails,
+                    onToggleDetails: widget.session?.origin == null
                         ? null
-                        : changeNotifications,
-                    secondary: const _SettingsLeadingIcon(
-                      icon: LucideIcons.bell,
-                    ),
-                    title: Text('后台通知', style: rowTitleStyle),
-                    subtitle: Text('任务完成、失败或等待权限时提醒', style: rowSubtitleStyle),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 22),
-              const _SettingsSectionLabel('桌面主机'),
-              const SizedBox(height: 10),
-              _SettingsGroupCard(
-                children: [
-                  _SettingsPreferenceRow(
-                    icon: LucideIcons.monitor,
-                    title: widget.session?.deviceName ?? '未配对主机',
-                    subtitle:
-                        widget.session?.workspaceName ??
-                        widget.session?.workspaceDir ??
-                        '暂无工作区信息',
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(72, 0, 16, 12),
-                    child: Column(
-                      children: [
-                        _SettingsDetailLine(
-                          label: '服务',
-                          value: widget.session?.origin.toString() ?? '暂无服务信息',
-                        ),
-                        if (widget.connectionTransport != null) ...[
-                          const SizedBox(height: 8),
-                          _SettingsDetailLine(
-                            label: '连接',
-                            value: switch (widget.connectionTransport) {
-                              'p2p' => 'P2P 直连',
-                              'turn' => 'TURN 中继',
-                              'webrtc' => 'WebRTC 数据通道',
-                              'websocket' => 'WebSocket 连接',
-                              _ => '未连接',
-                            },
+                        : () => setState(
+                            () => _showHostDetails = !_showHostDetails,
                           ),
-                        ],
-                        const SizedBox(height: 8),
-                        _SettingsDetailLine(
-                          label: '目录',
-                          value:
-                              widget.session?.workspaceDir ??
-                              widget.session?.workspaceName ??
-                              '暂无工作区信息',
-                        ),
-                      ],
-                    ),
-                  ),
-                  const Divider(height: 1),
-                  _SettingsActionRow(
-                    icon: LucideIcons.refreshCw,
-                    label: '重新连接',
-                    onTap: () {
+                    onReconnect: () {
                       Navigator.pop(context);
                       widget.onReconnect();
                     },
                   ),
                   if (widget.onOpenDevices != null) ...[
-                    const Divider(height: 1),
-                    _SettingsActionRow(
+                    Container(
+                      height: highContrast ? 1 : 0.5,
+                      color: highContrast ? palette.lineStrong : palette.line,
+                    ),
+                    _SettingsNavRow(
                       key: const ValueKey('paired-devices-setting'),
-                      icon: LucideIcons.smartphone,
-                      label: '已配对设备',
+                      icon: PhosphorIconsRegular.deviceMobile,
+                      title: '已配对设备',
+                      minHeight: AppSizes.touchTarget,
                       onTap: () {
                         Navigator.pop(context);
                         widget.onOpenDevices!();
@@ -7399,25 +7328,269 @@ class _SettingsSheetState extends State<SettingsSheet> {
                   ],
                 ],
               ),
-              const SizedBox(height: 24),
+              const SizedBox(height: 18),
+              const _SettingsSectionLabel('外观与阅读'),
+              const SizedBox(height: 8),
+              _SettingsGroupCard(
+                children: [
+                  if (appearance != null) ...[
+                    Padding(
+                      key: const ValueKey('appearance-setting'),
+                      padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+                      child: Row(
+                        children: [
+                          const _SettingsRowIcon(
+                            PhosphorIconsRegular.circleHalf,
+                          ),
+                          const SizedBox(width: 11),
+                          Expanded(
+                            child: Text(
+                              '外观',
+                              style: TextStyle(
+                                color: palette.ink,
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w500,
+                                height: 1.3,
+                              ),
+                            ),
+                          ),
+                          if (changingAppearance)
+                            const SizedBox.square(
+                              dimension: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            ),
+                        ],
+                      ),
+                    ),
+                    _SettingsAppearanceSegmentedControl(
+                      selected: appearance.value,
+                      enabled: !changingAppearance,
+                      onSelected: (mode) =>
+                          unawaited(_selectAppearance(appearance, mode)),
+                    ),
+                    const _SettingsDivider(),
+                  ],
+                  if (wallpaper != null) ...[
+                    _SettingsNavRow(
+                      key: const ValueKey('wallpaper-setting'),
+                      icon: PhosphorIconsRegular.image,
+                      title: '聊天背景',
+                      value: hasWallpaper ? '自定义' : '默认',
+                      trailingLeading: hasWallpaper
+                          ? _SettingsWallpaperSwatch(
+                              wallpaper: wallpaper.value!,
+                              store: wallpaper.store,
+                            )
+                          : null,
+                      onTap: () => Navigator.of(context).push(
+                        AppMaterialPageRoute<void>(
+                          reduceMotion: MediaQuery.disableAnimationsOf(context),
+                          builder: (_) =>
+                              WallpaperSettingsPage(controller: wallpaper),
+                        ),
+                      ),
+                    ),
+                    const _SettingsDivider(),
+                  ],
+                  Padding(
+                    key: const ValueKey('reading-font-size-setting'),
+                    padding: const EdgeInsets.fromLTRB(14, 11, 14, 6),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const _SettingsRowIcon(PhosphorIconsRegular.textT),
+                            const SizedBox(width: 11),
+                            Expanded(
+                              child: Text(
+                                '字体大小',
+                                style: TextStyle(
+                                  color: palette.ink,
+                                  fontSize: 14.5,
+                                  fontWeight: FontWeight.w500,
+                                  height: 1.3,
+                                ),
+                              ),
+                            ),
+                            RollingNumber(
+                              text: readingFontSizeLabel(readingFontScale),
+                              value: readingFontScale,
+                              reserve: '888%',
+                              style: TextStyle(
+                                color: palette.link,
+                                fontFamily: AppTypography.codeFontFamily,
+                                fontFamilyFallback:
+                                    AppTypography.codeFontFamilyFallback,
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            if (savingReadingFontScale) ...[
+                              const SizedBox(width: 8),
+                              const SizedBox.square(
+                                dimension: 14,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                        const SizedBox(height: 2),
+                        Row(
+                          children: [
+                            Text(
+                              'A',
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: palette.muted,
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            Expanded(
+                              child: MergeSemantics(
+                                child: Semantics(
+                                  label: '字体大小',
+                                  child: WakeSlider(
+                                    sliderKey: const ValueKey(
+                                      'reading-font-size-slider',
+                                    ),
+                                    value: readingFontScale.clamp(
+                                      kReadingFontScaleMin,
+                                      kReadingFontScaleMax,
+                                    ),
+                                    min: kReadingFontScaleMin,
+                                    max: kReadingFontScaleMax,
+                                    divisions: 20,
+                                    bars: 29,
+                                    label: readingFontSizeLabel(
+                                      readingFontScale,
+                                    ),
+                                    onChanged: previewReadingFontScale,
+                                    onChangeEnd: commitReadingFontScale,
+                                    semanticFormatterCallback:
+                                        readingFontSizeLabel,
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            Text(
+                              'A',
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.w600,
+                                color: palette.ink,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 18),
+              const _SettingsSectionLabel('对话与提醒'),
+              const SizedBox(height: 8),
+              _SettingsGroupCard(
+                children: [
+                  _SettingsNavRow(
+                    key: const ValueKey('model-setting'),
+                    icon: PhosphorIconsRegular.slidersHorizontal,
+                    title: '默认模型',
+                    value: modelValue,
+                    loading: changingModel,
+                    onTap: changingModel ? null : chooseModel,
+                  ),
+                  const _SettingsDivider(),
+                  ListTileTheme(
+                    data: const ListTileThemeData(
+                      minLeadingWidth: 22,
+                      horizontalTitleGap: 11,
+                      minVerticalPadding: 8,
+                    ),
+                    child: Theme(
+                      data: Theme.of(context).copyWith(
+                        switchTheme: SwitchThemeData(
+                          trackColor: WidgetStateProperty.resolveWith(
+                            (states) => states.contains(WidgetState.selected)
+                                ? palette.ink
+                                : (dark
+                                      ? const Color(0xFF3A3D45)
+                                      : const Color(0xFFD5D8DE)),
+                          ),
+                          thumbColor: WidgetStateProperty.resolveWith(
+                            (states) => states.contains(WidgetState.selected)
+                                ? (dark
+                                      ? const Color(0xFF141416)
+                                      : Colors.white)
+                                : Colors.white,
+                          ),
+                          trackOutlineColor: WidgetStatePropertyAll(
+                            highContrast
+                                ? palette.lineStrong
+                                : Colors.transparent,
+                          ),
+                        ),
+                      ),
+                      child: SwitchListTile(
+                        key: const ValueKey('background-notifications-toggle'),
+                        contentPadding: const EdgeInsets.fromLTRB(
+                          14,
+                          2,
+                          10,
+                          2,
+                        ),
+                        value: notificationsEnabled,
+                        onChanged: changingNotifications
+                            ? null
+                            : changeNotifications,
+                        secondary: const _SettingsRowIcon(
+                          PhosphorIconsRegular.bell,
+                        ),
+                        title: Text(
+                          '后台通知',
+                          style: TextStyle(
+                            color: palette.ink,
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w500,
+                            height: 1.3,
+                          ),
+                        ),
+                        subtitle: Text(
+                          '任务完成、失败或等待权限时提醒',
+                          style: TextStyle(
+                            color: palette.muted,
+                            fontSize: 11.5,
+                            height: 1.35,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 18),
               _SettingsGroupCard(
                 children: [
                   _SettingsActionRow(
-                    icon: LucideIcons.unlink,
+                    icon: PhosphorIconsRegular.linkBreak,
                     label: '退出配对',
-                    color: AppPalette.of(context).danger,
+                    color: palette.danger,
                     onTap: () => confirmLogout(context, widget.onLogout),
                   ),
                 ],
               ),
               const SizedBox(height: 12),
               Padding(
-                padding: EdgeInsets.symmetric(horizontal: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
                 child: Text(
                   '偏好只保存在这台手机；模型与阅读设置会用于之后发送的消息。',
                   style: TextStyle(
-                    color: AppPalette.of(context).muted,
-                    fontSize: 12,
+                    color: palette.muted,
+                    fontSize: 11.5,
                     height: 1.45,
                   ),
                   textAlign: TextAlign.center,
@@ -7446,24 +7619,26 @@ class _SettingsPageHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 16, 16, 12),
+      padding: const EdgeInsets.fromLTRB(20, 10, 12, 8),
       child: Row(
         children: [
           Expanded(
             child: Text(
               title,
-              style: const TextStyle(
-                fontSize: 24,
+              style: TextStyle(
+                color: palette.ink,
+                fontSize: 22,
                 fontWeight: FontWeight.w600,
-                letterSpacing: -0.4,
-                height: 1.08,
+                letterSpacing: -0.3,
+                height: 1.12,
               ),
             ),
           ),
           if (onClose != null)
             _SettingsIconButton(
-              icon: LucideIcons.x,
+              icon: PhosphorIconsRegular.x,
               tooltip: '关闭',
               onPressed: onClose!,
             ),
@@ -7486,6 +7661,7 @@ class _SettingsIconButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
     return SizedBox.square(
       dimension: AppSizes.touchTarget,
       child: IconButton(
@@ -7494,12 +7670,14 @@ class _SettingsIconButton extends StatelessWidget {
         padding: EdgeInsets.zero,
         icon: DecoratedBox(
           decoration: BoxDecoration(
-            color: AppPalette.of(context).surface,
+            color: palette.settingsControlFill,
             shape: BoxShape.circle,
           ),
           child: SizedBox.square(
-            dimension: AppSizes.iconControl,
-            child: SmartIcon(icon, size: AppIconSizes.control),
+            dimension: 32,
+            child: Center(
+              child: Icon(icon, size: 16, color: palette.muted),
+            ),
           ),
         ),
       ),
@@ -7515,15 +7693,31 @@ class _SettingsSectionLabel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Padding(
-      padding: const EdgeInsets.only(left: 4),
+      padding: const EdgeInsets.only(left: 6),
       child: Text(
         label,
         style: TextStyle(
           color: AppPalette.of(context).muted,
-          fontSize: 13,
+          fontSize: 12,
           fontWeight: FontWeight.w600,
           letterSpacing: 0.1,
         ),
+      ),
+    );
+  }
+}
+
+class _SettingsRowIcon extends StatelessWidget {
+  const _SettingsRowIcon(this.icon);
+
+  final IconData icon;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox.square(
+      dimension: 22,
+      child: Center(
+        child: Icon(icon, size: 19, color: AppPalette.of(context).muted),
       ),
     );
   }
@@ -7536,44 +7730,345 @@ class _SettingsLeadingIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
     return Container(
       width: 36,
       height: 36,
       decoration: BoxDecoration(
-        color: AppPalette.of(context).control,
+        color: palette.settingsControlFill,
         borderRadius: BorderRadius.circular(10),
       ),
       alignment: Alignment.center,
-      child: SmartIcon(icon, size: AppIconSizes.control),
+      child: SmartIcon(icon, size: AppIconSizes.control, color: palette.ink),
     );
   }
 }
 
-class _SettingsPreferenceRow extends StatelessWidget {
-  const _SettingsPreferenceRow({
-    super.key,
-    this.icon,
-    required this.title,
+class _SettingsStatusPill extends StatelessWidget {
+  const _SettingsStatusPill({required this.transport});
+
+  final String transport;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final (label, ok) = switch (transport) {
+      'p2p' => ('P2P 直连', true),
+      'turn' => ('TURN 中继', true),
+      'webrtc' => ('WebRTC', true),
+      'websocket' => ('已连接', true),
+      _ => ('已断开', false),
+    };
+    final fg = ok ? palette.statusOk : palette.warning;
+    final bg = ok ? palette.statusOkSoft : palette.statusWarnSoft;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(AppRadii.pill),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 5.5,
+              height: 5.5,
+              decoration: BoxDecoration(color: fg, shape: BoxShape.circle),
+            ),
+            const SizedBox(width: 4),
+            Text(
+              label,
+              style: TextStyle(
+                color: fg,
+                fontSize: 11,
+                fontWeight: FontWeight.w500,
+                height: 1.2,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SettingsHostHeroTile extends StatelessWidget {
+  const _SettingsHostHeroTile({
+    required this.deviceName,
     required this.subtitle,
-    this.trailing,
+    required this.originUrl,
+    required this.connectionTransport,
+    required this.showDetails,
+    required this.onToggleDetails,
+    required this.onReconnect,
+  });
+
+  final String deviceName;
+  final String subtitle;
+  final String? originUrl;
+  final String? connectionTransport;
+  final bool showDetails;
+  final VoidCallback? onToggleDetails;
+  final VoidCallback onReconnect;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    return SignalPressEffect(
+      enabled: onToggleDetails != null,
+      scaleOnPress: false,
+      builder: (context, pressed, child) => SignalAnimatedSurface(
+        duration: appPressAnimationDuration(context, pressed),
+        decoration: BoxDecoration(
+          color: pressed ? palette.control : Colors.transparent,
+        ),
+        child: child,
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onToggleDetails,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+            child: Row(
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    color: palette.settingsControlFill,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  alignment: Alignment.center,
+                  child: Icon(
+                    PhosphorIconsRegular.desktop,
+                    size: 20,
+                    color: palette.ink,
+                  ),
+                ),
+                const SizedBox(width: 11),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Wrap(
+                        spacing: 7,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          Text(
+                            deviceName,
+                            style: TextStyle(
+                              color: palette.ink,
+                              fontSize: 15,
+                              fontWeight: FontWeight.w600,
+                              height: 1.3,
+                            ),
+                          ),
+                          if (connectionTransport != null)
+                            _SettingsStatusPill(
+                              transport: connectionTransport!,
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: palette.muted,
+                          fontFamily: AppTypography.codeFontFamily,
+                          fontFamilyFallback:
+                              AppTypography.codeFontFamilyFallback,
+                          fontSize: 11.5,
+                          height: 1.35,
+                        ),
+                      ),
+                      if (showDetails && originUrl != null) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          '服务  $originUrl',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: palette.muted,
+                            fontFamily: AppTypography.codeFontFamily,
+                            fontFamilyFallback:
+                                AppTypography.codeFontFamilyFallback,
+                            fontSize: 11,
+                            height: 1.35,
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 4),
+                SizedBox.square(
+                  dimension: AppSizes.touchTarget,
+                  child: IconButton(
+                    key: const ValueKey('settings-reconnect-button'),
+                    tooltip: '重新连接',
+                    padding: EdgeInsets.zero,
+                    onPressed: onReconnect,
+                    icon: DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: palette.settingsControlFill,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: palette.line, width: 0.5),
+                      ),
+                      child: SizedBox.square(
+                        dimension: 34,
+                        child: Center(
+                          child: Icon(
+                            PhosphorIconsRegular.arrowsClockwise,
+                            size: 17,
+                            color: palette.ink,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SettingsAppearanceSegmentedControl extends StatelessWidget {
+  const _SettingsAppearanceSegmentedControl({
+    required this.selected,
+    required this.enabled,
+    required this.onSelected,
+  });
+
+  final ThemeMode selected;
+  final bool enabled;
+  final ValueChanged<ThemeMode> onSelected;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+    child: SegmentedPillControl(
+      value: selected,
+      onChanged: enabled ? onSelected : null,
+      options: [
+        for (final mode in ThemeMode.values)
+          SegmentedPillOption(
+            key: ValueKey('appearance-${mode.name}'),
+            value: mode,
+            label: appearanceLabel(mode),
+          ),
+      ],
+    ),
+  );
+}
+
+class _SettingsWallpaperSwatch extends StatefulWidget {
+  const _SettingsWallpaperSwatch({required this.wallpaper, required this.store});
+
+  final WallpaperPreference wallpaper;
+  final WallpaperStore store;
+
+  @override
+  State<_SettingsWallpaperSwatch> createState() =>
+      _SettingsWallpaperSwatchState();
+}
+
+class _SettingsWallpaperSwatchState extends State<_SettingsWallpaperSwatch> {
+  late Future<File> _fileFuture = widget.store.fileFor(widget.wallpaper);
+
+  @override
+  void didUpdateWidget(_SettingsWallpaperSwatch oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.wallpaper.file != widget.wallpaper.file ||
+        oldWidget.store != widget.store) {
+      _fileFuture = widget.store.fileFor(widget.wallpaper);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final dark = palette.brightness == Brightness.dark;
+    final fallback = DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: dark
+              ? const [Color(0xFF283044), Color(0xFF332A3E)]
+              : const [Color(0xFFFAD0E0), Color(0xFFFDF2F5), Color(0xFFD9E9CE)],
+        ),
+      ),
+    );
+    return ExcludeSemantics(
+      child: SizedBox.square(
+        dimension: 20,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(6),
+          child: DecoratedBox(
+            position: DecorationPosition.foreground,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: palette.chatGlassEdge, width: 0.5),
+            ),
+            child: FutureBuilder<File>(
+              future: _fileFuture,
+              builder: (context, snapshot) {
+                final file = snapshot.data;
+                if (file == null) return fallback;
+                return Image.file(
+                  file,
+                  fit: BoxFit.cover,
+                  cacheWidth: 64,
+                  errorBuilder: (_, _, _) => fallback,
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SettingsNavRow extends StatelessWidget {
+  const _SettingsNavRow({
+    super.key,
+    required this.icon,
+    required this.title,
+    this.value,
+    this.trailingLeading,
+    this.loading = false,
+    this.minHeight = 50,
     this.onTap,
   });
 
-  final IconData? icon;
+  final IconData icon;
   final String title;
-  final String subtitle;
-  final Widget? trailing;
+  final String? value;
+  final Widget? trailingLeading;
+  final bool loading;
+  final double minHeight;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
     return SignalPressEffect(
       enabled: onTap != null,
       scaleOnPress: false,
       builder: (context, pressed, child) => SignalAnimatedSurface(
         duration: appPressAnimationDuration(context, pressed),
         decoration: BoxDecoration(
-          color: pressed ? AppPalette.of(context).control : Colors.transparent,
+          color: pressed ? palette.control : Colors.transparent,
         ),
         child: child,
       ),
@@ -7582,45 +8077,57 @@ class _SettingsPreferenceRow extends StatelessWidget {
         child: InkWell(
           onTap: onTap,
           child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 68),
+            constraints: BoxConstraints(minHeight: minHeight),
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(14, 10, 14, 10),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               child: Row(
                 children: [
-                  _SettingsLeadingIcon(icon: icon!),
-                  const SizedBox(width: 12),
+                  _SettingsRowIcon(icon),
+                  const SizedBox(width: 11),
                   Expanded(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          title,
-                          style: const TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w600,
+                    child: Text(
+                      title,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: palette.ink,
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w500,
+                        height: 1.3,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  if (loading)
+                    const SizedBox.square(
+                      dimension: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  else ...[
+                    if (trailingLeading != null) ...[
+                      trailingLeading!,
+                      const SizedBox(width: 6),
+                    ],
+                    if (value != null) ...[
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 148),
+                        child: Text(
+                          value!,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: palette.muted,
+                            fontSize: 13.5,
                             height: 1.3,
                           ),
                         ),
-                        const SizedBox(height: 3),
-                        Text(
-                          subtitle,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: AppPalette.of(context).muted,
-                            fontSize: 12,
-                            height: 1.35,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  if (trailing != null) ...[
-                    const SizedBox(width: 10),
-                    IconTheme(
-                      data: IconThemeData(color: AppPalette.of(context).muted),
-                      child: trailing!,
+                      ),
+                      const SizedBox(width: 4),
+                    ],
+                    Icon(
+                      PhosphorIconsRegular.caretRight,
+                      size: 15,
+                      color: palette.muted,
                     ),
                   ],
                 ],
@@ -7638,7 +8145,14 @@ class _SettingsDivider extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const Divider(height: 1, indent: 62, endIndent: 14);
+    final palette = AppPalette.of(context);
+    final highContrast = MediaQuery.highContrastOf(context);
+    return Divider(
+      height: highContrast ? 1 : 0.5,
+      thickness: highContrast ? 1 : 0.5,
+      indent: 47,
+      color: highContrast ? palette.lineStrong : palette.line,
+    );
   }
 }
 
@@ -7649,65 +8163,27 @@ class _SettingsGroupCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final highContrast = MediaQuery.highContrastOf(context);
     return DecoratedBox(
       decoration: BoxDecoration(
-        color: AppPalette.of(context).surface,
-        borderRadius: BorderRadius.circular(16),
+        color: palette.settingsCard,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: highContrast ? palette.lineStrong : palette.settingsCardBorder,
+          width: highContrast ? 1.0 : 0.5,
+        ),
       ),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(18),
         child: Column(mainAxisSize: MainAxisSize.min, children: children),
       ),
     );
   }
 }
 
-class _SettingsDetailLine extends StatelessWidget {
-  const _SettingsDetailLine({required this.label, required this.value});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        SizedBox(
-          width: 38,
-          child: Text(
-            label,
-            style: TextStyle(
-              color: AppPalette.of(context).muted,
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
-              height: 1.35,
-            ),
-          ),
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            value,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: AppPalette.of(context).ink,
-              fontFamily: AppTypography.codeFontFamily,
-              fontFamilyFallback: AppTypography.codeFontFamilyFallback,
-              fontSize: 12,
-              height: 1.4,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
 class _SettingsActionRow extends StatelessWidget {
   const _SettingsActionRow({
-    super.key,
     required this.icon,
     required this.label,
     required this.onTap,
@@ -7736,20 +8212,20 @@ class _SettingsActionRow extends StatelessWidget {
         child: InkWell(
           onTap: onTap,
           child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 50),
+            constraints: const BoxConstraints(minHeight: AppSizes.touchTarget),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  SmartIcon(icon, size: AppIconSizes.inline, color: color),
-                  const SizedBox(width: 8),
+                  Icon(icon, size: 17, color: color),
+                  const SizedBox(width: 7),
                   Text(
                     label,
                     style: TextStyle(
                       color: color,
                       fontSize: 14,
-                      fontWeight: FontWeight.w600,
+                      fontWeight: FontWeight.w500,
                     ),
                   ),
                 ],
@@ -7765,6 +8241,7 @@ class _SettingsActionRow extends StatelessWidget {
 Future<ClaudeModelPreference?> showClaudeModelPicker(
   BuildContext context, {
   required ClaudeModelPreference selected,
+  String? currentModel,
 }) {
   return showAppOptionPicker<ClaudeModelPreference>(
     context,
@@ -7772,26 +8249,19 @@ Future<ClaudeModelPreference?> showClaudeModelPicker(
     scrollContent: false,
     builder: (sheetContext) => ConversationOptionSheet<ClaudeModelPreference>(
       title: '选择模型',
-      detail: '用于之后发送的消息，当前任务继续使用原模型。',
+      detail: '作用于后续消息',
       selected: selected,
       options: [
         for (final preference in ClaudeModelPreference.values)
           ConversationPickerOption(
             value: preference,
             id: 'model-option-${preference.wireName ?? 'follow'}',
-            title: preference == ClaudeModelPreference.followComputer
-                ? '跟随电脑配置'
-                : preference.label,
-            description: modelPreferenceOptionDescription(preference),
-            group: preference == ClaudeModelPreference.followComputer
-                ? '电脑默认'
-                : 'Claude 模型',
-            leading: SmartIcon(switch (preference) {
-              ClaudeModelPreference.followComputer => LucideIcons.monitor,
-              ClaudeModelPreference.opus => LucideIcons.diamond,
-              ClaudeModelPreference.sonnet => LucideIcons.sparkle,
-              ClaudeModelPreference.fable => LucideIcons.feather,
-            }, size: AppIconSizes.control),
+            title: preference.label,
+            description: modelPreferenceOptionDescription(
+              preference,
+              currentModel: currentModel,
+            ),
+            separate: preference == ClaudeModelPreference.followComputer,
           ),
       ],
     ),
@@ -7802,13 +8272,19 @@ Future<String?> showCodexModelPicker(
   BuildContext context, {
   required String? selected,
   required Future<List<CodexModelOption>> Function() loadModels,
+  CodexSpeedPreference speed = CodexSpeedPreference.followComputer,
+  Future<void> Function(CodexSpeedPreference)? onSpeedSelected,
 }) {
   return showAppOptionPicker<String>(
     context,
     lens: true,
     scrollContent: false,
-    builder: (_) =>
-        CodexModelPicker(selected: selected, loadModels: loadModels),
+    builder: (_) => CodexModelPicker(
+      selected: selected,
+      loadModels: loadModels,
+      speed: speed,
+      onSpeedSelected: onSpeedSelected,
+    ),
   );
 }
 
@@ -7908,6 +8384,9 @@ class TranscriptView extends StatefulWidget {
     required this.connected,
     this.offline = false,
     this.topPadding = 8,
+    this.contentPadding = 0,
+    this.railBottomPadding = const AlwaysStoppedAnimation(8.0),
+    this.returnToLatestAction,
     this.workspaceChangeEcho,
     required this.onFillPrompt,
     required this.onReconnect,
@@ -7915,6 +8394,7 @@ class TranscriptView extends StatefulWidget {
     required this.onPermissionDeny,
     this.onJumpHandled,
     this.onOpenWorkspaceChanges,
+    this.onRetryReply,
   });
 
   final List<TranscriptMessage> messages;
@@ -7936,13 +8416,17 @@ class TranscriptView extends StatefulWidget {
   final bool connected;
   final bool offline;
   final double topPadding;
+  final double contentPadding;
+  final ValueListenable<double> railBottomPadding;
+  final ValueNotifier<VoidCallback?>? returnToLatestAction;
   final WorkspaceChangeEcho? workspaceChangeEcho;
   final ValueChanged<String> onFillPrompt;
   final VoidCallback onReconnect;
   final ValueChanged<RemotePermissionRequest> onPermissionAllow;
   final ValueChanged<RemotePermissionRequest> onPermissionDeny;
   final ValueChanged<TranscriptJumpRequest>? onJumpHandled;
-  final VoidCallback? onOpenWorkspaceChanges;
+  final ValueChanged<String?>? onOpenWorkspaceChanges;
+  final Future<void> Function(TranscriptMessage)? onRetryReply;
 
   @override
   State<TranscriptView> createState() => _TranscriptViewState();
@@ -8099,6 +8583,7 @@ class _TranscriptProcessBlock extends StatelessWidget {
             contentBuilder: (context, buildTool) => headerOnly
                 ? const SizedBox.shrink()
                 : buildParts(buildTool),
+            headerOnly: headerOnly,
             preview: narration == null ? null : buildPart(narration),
           );
     return Column(
@@ -8116,6 +8601,7 @@ class _TranscriptViewState extends State<TranscriptView>
     with WidgetsBindingObserver {
   static const highlightDuration = Duration(milliseconds: 1600);
   static const maxJumpAttempts = 48;
+  static const bottomFollowThreshold = 72.0;
 
   final ScrollController scrollController = ScrollController(
     keepScrollOffset: false,
@@ -8124,6 +8610,10 @@ class _TranscriptViewState extends State<TranscriptView>
   final Map<(int, bool), bool> processExpansion = {};
   final Map<int, GlobalKey> rowKeys = {};
   final Map<int, GlobalKey> readingRowKeys = {};
+  final activeTickAnchor = ValueNotifier<int?>(null);
+  List<TickRailAnchor> tickAnchors = [];
+  bool tickUpdateScheduled = false;
+  Object? tickJump;
   final transcriptCenterKey = GlobalKey();
   int? transcriptCenterIndex;
   Map<int, TranscriptMessage> renderedMessages = {};
@@ -8154,6 +8644,7 @@ class _TranscriptViewState extends State<TranscriptView>
   bool bottomJumpScheduled = false;
   bool didInitialBottomJump = false;
   bool followingBottom = true;
+  bool returnToLatestUpdateScheduled = false;
 
   @override
   void initState() {
@@ -8176,6 +8667,7 @@ class _TranscriptViewState extends State<TranscriptView>
       readingCaptureTimer?.cancel();
       readingCaptureTimer = null;
       resetReadingMemory();
+      tickJump = null;
       widget.motion?.discardEntrances();
       highlightTimer?.cancel();
       highlightedRawIndex = null;
@@ -8192,6 +8684,10 @@ class _TranscriptViewState extends State<TranscriptView>
       refreshTranscriptRows();
     } else {
       final prepended = oldWidget.messageStart > widget.messageStart;
+      if (oldWidget.messageStart != widget.messageStart ||
+          widget.jumpRequest != null) {
+        tickJump = null;
+      }
       if (prepended) {
         followingBottom = false;
         captureReadingPosition();
@@ -8237,24 +8733,140 @@ class _TranscriptViewState extends State<TranscriptView>
     unawaited(readingMemoryStore?.flush());
     readingCaptureTimer?.cancel();
     highlightTimer?.cancel();
+    activeTickAnchor.dispose();
     scrollController.removeListener(updateBottomFollowing);
     scrollController.dispose();
     super.dispose();
   }
 
   void updateBottomFollowing() {
+    scheduleReturnToLatestUpdate();
+    scheduleTickUpdate();
     if (!scrollController.hasClients ||
         bottomJumpScheduled ||
+        tickJump != null ||
         pendingReadingRestore != null ||
         readingRestoreInFlight ||
         widget.jumpRequest != null) {
       return;
     }
-    readingCaptureTimer ??= Timer(const Duration(milliseconds: 250), () {
+    followingBottom =
+        scrollController.position.extentAfter <= bottomFollowThreshold;
+  }
+
+  void scheduleTickUpdate() {
+    if (tickAnchors.length < TickRail.minimumTurns || tickUpdateScheduled) {
+      return;
+    }
+    tickUpdateScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      tickUpdateScheduled = false;
+      if (!mounted || tickAnchors.isEmpty || !scrollController.hasClients) {
+        return;
+      }
+      final position = scrollController.position;
+      if (!position.hasContentDimensions) return;
+      final readingLine = position.pixels + jumpInset(position);
+      final bottom = position.pixels + position.viewportDimension;
+      int? readingIndex;
+      var rowTop = bottom;
+      readingRowKeys.removeWhere((_, key) => key.currentContext == null);
+      for (final entry in readingRowKeys.entries) {
+        final object = entry.value.currentContext?.findRenderObject();
+        if (object is! RenderBox || !object.attached || !object.hasSize) {
+          continue;
+        }
+        final top = RenderAbstractViewport.of(
+          object,
+        ).getOffsetToReveal(object, 0).offset;
+        if (top >= rowTop || top + object.size.height <= readingLine + 0.5) {
+          continue;
+        }
+        rowTop = top;
+        readingIndex = entry.key + widget.messageStart;
+      }
+      if (readingIndex == null) return;
+      activeTickAnchor.value = tickAnchors
+          .lastWhere(
+            (anchor) => anchor.messageIndex <= readingIndex!,
+            orElse: () => tickAnchors.first,
+          )
+          .messageIndex;
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  Future<void> jumpToTick(int messageIndex) async {
+    if (widget.jumpRequest != null) return;
+    final rawIndex = messageIndex - widget.messageStart;
+    final rows = visibleRows();
+    final rowIndex = rows.indexWhere((row) => row.rawIndex == rawIndex);
+    if (rowIndex < 0) return;
+    final jump = Object();
+    tickJump = jump;
+    cancelReadingRestore();
+    followingBottom = false;
+    await scrollToRow(
+      null,
+      rows,
+      rowIndex,
+      rawIndex,
+      isCurrent: () => identical(tickJump, jump),
+    );
+    if (!mounted || !identical(tickJump, jump)) return;
+    tickJump = null;
+    captureReadingPosition();
+    scheduleTickUpdate();
+    scheduleReturnToLatestUpdate();
+  }
+
+  double jumpInset(ScrollPosition position) =>
+      max(widget.topPadding + 12, position.viewportDimension * 0.18);
+
+  bool get canReturnToLatest =>
+      didInitialBottomJump &&
+      !bottomJumpScheduled &&
+      !widget.loading &&
+      widget.messages.isNotEmpty &&
+      widget.jumpRequest == null &&
+      pendingReadingRestore == null &&
+      !readingRestoreInFlight &&
+      scrollController.hasClients &&
+      scrollController.position.hasContentDimensions &&
+      scrollController.position.extentAfter > bottomFollowThreshold;
+
+  void scheduleReturnToLatestUpdate() {
+    if (widget.returnToLatestAction == null || returnToLatestUpdateScheduled) {
+      return;
+    }
+    returnToLatestUpdateScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      returnToLatestUpdateScheduled = false;
+      if (!mounted) return;
+      widget.returnToLatestAction?.value =
+          canReturnToLatest ? returnToLatest : null;
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  void returnToLatest() {
+    if (!mounted || !canReturnToLatest) return;
+    followingBottom = true;
+    scheduleBottomJump(force: true);
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  void scheduleReadingCapture() {
+    if (readingMemory == null) return;
+    readingCaptureTimer?.cancel();
+    readingCaptureTimer = Timer(const Duration(milliseconds: 250), () {
       readingCaptureTimer = null;
+      if (!scrollController.hasClients ||
+          scrollController.position.isScrollingNotifier.value) {
+        return;
+      }
       captureReadingPosition();
     });
-    followingBottom = scrollController.position.extentAfter <= 72;
   }
 
   void resetReadingMemory() {
@@ -8285,6 +8897,7 @@ class _TranscriptViewState extends State<TranscriptView>
         readingMemoryStore?.contains(sessionId, memory) != true ||
         readingContentLoading ||
         !didInitialBottomJump ||
+        tickJump != null ||
         pendingReadingRestore != null ||
         readingRestoreInFlight ||
         jumpInFlightGeneration != null ||
@@ -8435,6 +9048,7 @@ class _TranscriptViewState extends State<TranscriptView>
     readingRestoreInFlight = false;
     followingBottom = false;
     captureReadingPosition();
+    scheduleReturnToLatestUpdate();
   }
 
   void scheduleBottomJump({required bool force}) {
@@ -8443,6 +9057,7 @@ class _TranscriptViewState extends State<TranscriptView>
         pendingReadingRestore != null ||
         readingRestoreInFlight ||
         widget.jumpRequest != null ||
+        tickJump != null ||
         bottomJumpScheduled ||
         (!force && !followingBottom)) {
       return;
@@ -8468,6 +9083,7 @@ class _TranscriptViewState extends State<TranscriptView>
           pendingReadingRestore != null ||
           readingRestoreInFlight ||
           widget.jumpRequest != null ||
+          tickJump != null ||
           !scrollController.hasClients ||
           (!force && !followingBottom)) {
         return;
@@ -8482,6 +9098,7 @@ class _TranscriptViewState extends State<TranscriptView>
       didInitialBottomJump = true;
       followingBottom = true;
       captureReadingPosition();
+      scheduleReturnToLatestUpdate();
     });
   }
 
@@ -8594,6 +9211,14 @@ class _TranscriptViewState extends State<TranscriptView>
     }
     rawMessageCount = widget.messages.length;
     transcriptRows = rows;
+    tickAnchors = [
+      for (final row in rows)
+        if (row.message.role == MessageRole.user)
+          (
+            messageIndex: widget.messageStart + row.rawIndex,
+            text: row.message.text,
+          ),
+    ];
     if (rows.isNotEmpty) {
       transcriptCenterIndex ??= widget.messageStart + rows.first.rawIndex;
     }
@@ -8747,7 +9372,9 @@ class _TranscriptViewState extends State<TranscriptView>
     bool Function()? isCurrent,
   }) async {
     final reduceMotion =
-        readingPosition != null || MediaQuery.disableAnimationsOf(context);
+        readingPosition != null ||
+        MediaQuery.disableAnimationsOf(context) ||
+        !TickerMode.of(context);
     final targetKeys = readingPosition == null ? rowKeys : readingRowKeys;
     for (var attempt = 0; attempt < maxJumpAttempts; attempt++) {
       if (!mounted ||
@@ -8764,7 +9391,7 @@ class _TranscriptViewState extends State<TranscriptView>
           scrollController.hasClients) {
         final position = scrollController.position;
         final inset = readingPosition == null
-            ? max(widget.topPadding + 12, position.viewportDimension * 0.18)
+            ? jumpInset(position)
             : widget.topPadding + readingPosition.anchorOffset;
         final revealOffset = RenderAbstractViewport.of(
           targetObject,
@@ -8878,9 +9505,10 @@ class _TranscriptViewState extends State<TranscriptView>
     }
     widget.onJumpHandled?.call(request);
   }
-
   @override
   Widget build(BuildContext context) {
+    scheduleReturnToLatestUpdate();
+    scheduleTickUpdate();
     if (widget.messages.isEmpty && widget.pendingPermissions.isEmpty) {
       scheduleJump();
       if (!widget.connected || widget.loading) return const SizedBox.expand();
@@ -8893,9 +9521,9 @@ class _TranscriptViewState extends State<TranscriptView>
               child: Padding(
                 // Extra bottom inset so empty-state chips clear the floating composer.
                 padding: EdgeInsets.fromLTRB(
-                  0,
+                  widget.contentPadding,
                   max(1.0, widget.topPadding - 7),
-                  0,
+                  widget.contentPadding,
                   188,
                 ),
                 child: Column(
@@ -8971,6 +9599,7 @@ class _TranscriptViewState extends State<TranscriptView>
         widget.running && lastAssistantIndex > lastUserIndex
         ? lastAssistantIndex
         : -1;
+    final retryTarget = latestRetryTarget(widget.messages);
     final jump = widget.jumpRequest;
     final revealRawIndex =
         highlightedRawIndex ??
@@ -9020,6 +9649,7 @@ class _TranscriptViewState extends State<TranscriptView>
       }
       return echo!;
     }
+
     final workspaceDir = widget.session?.workspaceDir;
     Widget buildRow(BuildContext context, int index) {
       final item = itemAt(index);
@@ -9038,6 +9668,14 @@ class _TranscriptViewState extends State<TranscriptView>
           runStartedAt: widget.runStartedAt,
           searchHighlighted: highlighted,
           isStreaming: item.rawIndex == streamingAssistantIndex,
+          showRetry: item.message == retryTarget,
+          onRetry:
+              !widget.running &&
+                  widget.connected &&
+                  !widget.offline &&
+                  widget.onRetryReply != null && item.message == retryTarget
+              ? () => widget.onRetryReply!(item.message)
+              : null,
           followsProcess:
               index > 0 &&
               (itemAt(index - 1) is _ProcessGroupRow ||
@@ -9100,6 +9738,10 @@ class _TranscriptViewState extends State<TranscriptView>
         final (group, part) = item;
         rawIndex = part.rawIndex;
         final highlighted = highlightedRawIndex == rawIndex;
+        final isLiveThought =
+            group.running &&
+            part.message.activityKind == ActivityKind.thinking &&
+            part.message.activityState == ActivityState.running;
         row = part.message.activityKind == ActivityKind.tool
             ? _buildToolActivityRow(
                 context,
@@ -9119,6 +9761,26 @@ class _TranscriptViewState extends State<TranscriptView>
                 isStreaming: rawIndex == streamingAssistantIndex,
                 secondary: true,
               );
+        if (!isLiveThought) {
+          final palette = AppPalette.of(context);
+          final railColor = group.running
+              ? palette.activityThinking.withValues(alpha: 0.34)
+              : palette.lineStrong.withValues(alpha: 0.72);
+          row = ActivityRailScope(
+            inRail: true,
+            child: Container(
+              width: double.infinity,
+              margin: const EdgeInsetsDirectional.only(start: 17),
+              padding: const EdgeInsetsDirectional.only(start: 12),
+              decoration: BoxDecoration(
+                border: BorderDirectional(
+                  start: BorderSide(color: railColor, width: 1),
+                ),
+              ),
+              child: row,
+            ),
+          );
+        }
         row = messageEntrance(part.message, rawIndex, row);
         if (highlighted) {
           row = Semantics(
@@ -9221,14 +9883,25 @@ class _TranscriptViewState extends State<TranscriptView>
       );
     }
 
+    final showTickRail =
+        !widget.loading && tickAnchors.length >= TickRail.minimumTurns;
+    final gestureInset = showTickRail
+        ? MediaQuery.systemGestureInsetsOf(context).right
+        : 0.0;
+    final contentRight = showTickRail
+        ? max(widget.contentPadding, gestureInset + TickRail.pointerWidth)
+        : widget.contentPadding;
     final slivers = <Widget>[
       // History grows above the center without moving existing rows.
       for (final earlier in [true, false])
         SliverPadding(
           key: earlier ? null : transcriptCenterKey,
-          padding: earlier
-              ? EdgeInsets.only(top: widget.topPadding)
-              : const EdgeInsets.only(bottom: 188),
+          padding: EdgeInsets.fromLTRB(
+            widget.contentPadding,
+            earlier ? widget.topPadding : 0,
+            contentRight,
+            earlier ? 0 : 188,
+          ),
           sliver: SliverList(
             delegate: SliverChildBuilderDelegate(
               (context, index) {
@@ -9273,9 +9946,24 @@ class _TranscriptViewState extends State<TranscriptView>
           // Scroll relayout/repaint stops here: per-frame scrolling must not
           // re-record the composer, pill, or background display lists.
           child: RepaintBoundary(
-            child: NotificationListener<ScrollNotification>(
+            child: NotificationListener<Notification>(
               onNotification: (notification) {
-                if (notification.depth != 0) return false;
+                if (notification is ScrollMetricsNotification &&
+                    notification.depth == 0) {
+                  scheduleReturnToLatestUpdate();
+                  scheduleTickUpdate();
+                }
+                if (notification is! ScrollNotification ||
+                    notification.depth != 0) {
+                  return false;
+                }
+                if (notification is ScrollEndNotification) {
+                  scheduleReadingCapture();
+                }
+                if (notification is UserScrollNotification &&
+                    notification.direction != ScrollDirection.idle) {
+                  tickJump = null;
+                }
                 final towardEarlier = switch (notification) {
                   UserScrollNotification(:final direction) =>
                     direction == ScrollDirection.forward,
@@ -9285,6 +9973,7 @@ class _TranscriptViewState extends State<TranscriptView>
                   _ => false,
                 };
                 if (towardEarlier &&
+                    tickJump == null &&
                     scrollController.hasClients &&
                     scrollController.position.extentBefore <= widget.topPadding + 100 &&
                     !widget.historyLoading && !widget.historyFailed) {
@@ -9294,7 +9983,8 @@ class _TranscriptViewState extends State<TranscriptView>
                     notification.direction != ScrollDirection.idle &&
                     (pendingReadingRestore != null || readingRestoreInFlight)) {
                   cancelReadingRestore();
-                  followingBottom = scrollController.position.extentAfter <= 72;
+                  followingBottom = scrollController.position.extentAfter <=
+                      bottomFollowThreshold;
                 }
                 return false;
               },
@@ -9321,6 +10011,30 @@ class _TranscriptViewState extends State<TranscriptView>
             ),
           ),
         ),
+        if (showTickRail)
+          ValueListenableBuilder<double>(
+            valueListenable: widget.railBottomPadding,
+            builder: (context, bottom, child) => Positioned.fill(
+              top: widget.topPadding,
+              bottom: bottom,
+              right: gestureInset,
+              child: child!,
+            ),
+            child: ValueListenableBuilder<int?>(
+              valueListenable: activeTickAnchor,
+              builder: (context, current, _) => TickRail(
+                key: ValueKey(widget.activeSessionId),
+                anchors: tickAnchors,
+                current: max(
+                  0,
+                  tickAnchors.indexWhere(
+                    (anchor) => anchor.messageIndex == current,
+                  ),
+                ),
+                onSelect: (messageIndex) => unawaited(jumpToTick(messageIndex)),
+              ),
+            ),
+          ),
       ],
     );
   }
@@ -9651,6 +10365,7 @@ const TextStyle _kAssistantPlainStyle = TextStyle(
   fontFamily: AppTypography.assistantFontFamily,
   fontFamilyFallback: AppTypography.assistantFontFamilyFallback,
   height: AppTypography.assistantBodyHeight,
+  leadingDistribution: TextLeadingDistribution.even,
   fontSize: AppTypography.assistantBodySize,
   letterSpacing: 0,
 );
@@ -9658,8 +10373,8 @@ const TextStyle _kAssistantPlainStyle = TextStyle(
 const TextStyle _kAssistantCodeStyle = TextStyle(
   fontFamily: AppTypography.assistantCodeFontFamily,
   fontFamilyFallback: AppTypography.codeFontFamilyFallback,
-  fontSize: 14,
-  height: 20 / 14,
+  fontSize: 13,
+  height: 20 / 13,
   letterSpacing: 0,
 );
 
@@ -9673,65 +10388,66 @@ final MarkdownStyleSheet kAssistantMarkdownStyleSheet = MarkdownStyleSheet(
   a: TextStyle(
     color: AppPalette.light.messageLink,
     fontWeight: FontWeight.w400,
-    decoration: TextDecoration.none,
+    decoration: TextDecoration.underline,
+    decorationColor: AppPalette.light.messageLink.withValues(alpha: 0.38),
+    decorationThickness: 1,
   ),
   code: _kAssistantCodeStyle.copyWith(
+    fontSize: 13.5,
+    fontWeight: FontWeight.w500,
     height: AppTypography.assistantBodyHeight,
   ),
   h1: const TextStyle(
     fontFamily: AppTypography.assistantFontFamily,
     fontFamilyFallback: AppTypography.assistantFontFamilyFallback,
-    fontSize: 20,
-    fontWeight: FontWeight.w700,
+    fontSize: 21,
+    fontWeight: FontWeight.w600,
     height: 1.3,
+    letterSpacing: -0.3,
     color: AppColors.ink,
   ),
-  h1Padding: const EdgeInsets.only(bottom: 10),
+  h1Padding: const EdgeInsets.only(top: 22, bottom: 8),
   h2: const TextStyle(
     fontFamily: AppTypography.assistantFontFamily,
     fontFamilyFallback: AppTypography.assistantFontFamilyFallback,
-    fontSize: 18,
+    fontSize: 18.5,
     fontWeight: FontWeight.w600,
-    height: 28 / 18,
+    height: 1.35,
+    letterSpacing: -0.2,
     color: AppColors.ink,
   ),
-  h2Padding: const EdgeInsets.only(bottom: 8),
-  h3: const TextStyle(
-    fontFamily: AppTypography.assistantFontFamily,
-    fontFamilyFallback: AppTypography.assistantFontFamilyFallback,
-    fontSize: 16,
+  h2Padding: const EdgeInsets.only(top: 20, bottom: 6),
+  h3: _kAssistantPlainStyle.copyWith(
+    fontSize: 16.5,
     fontWeight: FontWeight.w600,
-    height: 1.5,
-    color: AppColors.ink,
+    height: 1.4,
+    letterSpacing: -0.1,
   ),
-  h3Padding: const EdgeInsets.only(bottom: 8),
-  h4: const TextStyle(
-    fontFamily: AppTypography.assistantFontFamily,
-    fontFamilyFallback: AppTypography.assistantFontFamilyFallback,
-    fontSize: 16,
+  h3Padding: const EdgeInsets.only(top: 16, bottom: 4),
+  h4: _kAssistantPlainStyle.copyWith(fontWeight: FontWeight.w600, height: 1.45),
+  h4Padding: const EdgeInsets.only(top: 14, bottom: 4),
+  h5: _kAssistantPlainStyle.copyWith(
+    fontSize: 15,
     fontWeight: FontWeight.w600,
-    height: 1.5,
-    color: AppColors.ink,
+    height: 1.45,
   ),
-  h4Padding: const EdgeInsets.only(bottom: 6),
-  h5: _kAssistantPlainStyle.copyWith(fontWeight: FontWeight.w600, height: 1.5),
-  h5Padding: const EdgeInsets.only(bottom: 6),
+  h5Padding: const EdgeInsets.only(top: 14, bottom: 4),
   h6: _kAssistantPlainStyle.copyWith(
     fontSize: 14,
     fontWeight: FontWeight.w600,
     height: 20 / 14,
   ),
-  h6Padding: const EdgeInsets.only(bottom: 6),
+  h6Padding: const EdgeInsets.only(top: 12, bottom: 4),
   em: const TextStyle(fontStyle: FontStyle.italic),
-  strong: const TextStyle(fontWeight: FontWeight.w700),
+  strong: const TextStyle(fontWeight: FontWeight.w600),
   del: const TextStyle(decoration: TextDecoration.lineThrough),
   blockquote: _kAssistantPlainStyle,
   img: _kAssistantPlainStyle,
   checkbox: _kAssistantPlainStyle,
-  blockSpacing: 12,
+  blockSpacing: 14,
   listIndent: 24,
   listBullet: _kAssistantPlainStyle.copyWith(fontWeight: FontWeight.w500),
-  listBulletPadding: const EdgeInsets.only(right: 10),
+  listBulletPadding: const EdgeInsets.only(right: 8),
   tableHead: _kAssistantPlainStyle.copyWith(
     fontSize: 14,
     height: 20 / 14,
@@ -9746,10 +10462,13 @@ final MarkdownStyleSheet kAssistantMarkdownStyleSheet = MarkdownStyleSheet(
   tableHeadAlign: TextAlign.left,
   tablePadding: EdgeInsets.zero,
   tableCellsPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-  blockquotePadding: const EdgeInsets.fromLTRB(15, 2, 2, 2),
+  blockquotePadding: const EdgeInsets.fromLTRB(13, 2, 2, 2),
   blockquoteDecoration: BoxDecoration(
     border: Border(
-      left: BorderSide(color: AppPalette.light.messageBorder, width: 3),
+      left: BorderSide(
+        color: AppPalette.light.messageMuted.withValues(alpha: 0.34),
+        width: 2.5,
+      ),
     ),
   ),
   codeblockPadding: EdgeInsets.zero,
@@ -9759,7 +10478,8 @@ final MarkdownStyleSheet kAssistantMarkdownStyleSheet = MarkdownStyleSheet(
   ),
 );
 
-final _assistantMarkdownThemes = <(Brightness, bool), MarkdownStyleSheet>{};
+final _assistantMarkdownThemes =
+    <(Brightness, bool, bool), MarkdownStyleSheet>{};
 
 MarkdownStyleSheet assistantMarkdownStyleSheet(
   BuildContext context, {
@@ -9767,7 +10487,7 @@ MarkdownStyleSheet assistantMarkdownStyleSheet(
 }) {
   final colors = AppPalette.of(context);
   return _assistantMarkdownThemes.putIfAbsent(
-    (colors.brightness, secondary),
+    (colors.brightness, colors.isWallpaper, secondary),
     () {
       if (secondary) {
         final base = assistantMarkdownStyleSheet(context);
@@ -9793,7 +10513,10 @@ MarkdownStyleSheet assistantMarkdownStyleSheet(
       final body = _kAssistantPlainStyle.copyWith(color: colors.messageInk);
       return base.copyWith(
         p: body,
-        a: base.a!.copyWith(color: colors.messageLink),
+        a: base.a!.copyWith(
+          color: colors.messageLink,
+          decorationColor: colors.messageLink.withValues(alpha: 0.38),
+        ),
         code: base.code!.copyWith(
           color: colors.inlineCodeForeground,
           backgroundColor: colors.inlineCodeBackground,
@@ -9807,7 +10530,7 @@ MarkdownStyleSheet assistantMarkdownStyleSheet(
         blockquote: body.copyWith(color: colors.messageMuted),
         img: body,
         checkbox: body,
-        listBullet: base.listBullet!.copyWith(color: colors.messageInk),
+        listBullet: base.listBullet!.copyWith(color: colors.messageMuted),
         tableHead: base.tableHead!.copyWith(color: colors.messageInk),
         tableBody: base.tableBody!.copyWith(color: colors.messageInk),
         tableBorder: TableBorder.all(
@@ -9818,7 +10541,10 @@ MarkdownStyleSheet assistantMarkdownStyleSheet(
         tableCellsDecoration: const BoxDecoration(),
         blockquoteDecoration: BoxDecoration(
           border: Border(
-            left: BorderSide(color: colors.messageBorder, width: 3),
+            left: BorderSide(
+              color: colors.messageMuted.withValues(alpha: 0.34),
+              width: 2.5,
+            ),
           ),
         ),
         horizontalRuleDecoration: BoxDecoration(
@@ -9962,6 +10688,7 @@ class _CodeBlockCard extends StatefulWidget {
 class _CodeBlockCardState extends State<_CodeBlockCard> {
   Timer? copiedResetTimer;
   bool copied = false;
+  int copyIconRevision = 0;
   bool wrapLines = false;
   double fontSize = _kAssistantCodeStyle.fontSize!;
   late final ScrollController verticalController = ScrollController();
@@ -10105,10 +10832,13 @@ class _CodeBlockCardState extends State<_CodeBlockCard> {
   Future<void> copyCode() async {
     try {
       await Clipboard.setData(ClipboardData(text: widget.code));
-    } on PlatformException {
+    } catch (_) {
       if (!mounted) return;
       copiedResetTimer?.cancel();
-      setState(() => copied = false);
+      setState(() {
+        copied = false;
+        copyIconRevision++;
+      });
       ScaffoldMessenger.of(
         context,
       ).showSnackBar(const SnackBar(content: Text('复制失败，请重试')));
@@ -10125,19 +10855,24 @@ class _CodeBlockCardState extends State<_CodeBlockCard> {
   @override
   Widget build(BuildContext context) {
     if (widget.fullScreen) return buildFullScreen();
+    final palette = AppPalette.of(context);
     return Container(
       key: const ValueKey('code-block-card'),
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        color: AppPalette.of(context).codeBlockBackground,
+        color: palette.codeBlockBackground,
         borderRadius: BorderRadius.circular(AppRadii.control),
+        border: Border.all(color: palette.messageBorder, width: 0.5),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
         children: [
-          Padding(
+          Container(
             padding: const EdgeInsetsDirectional.only(start: 14, end: 4),
+            decoration: BoxDecoration(
+              border: Border(bottom: BorderSide(color: palette.messageBorder)),
+            ),
             child: SelectionContainer.disabled(
               child: Row(
                 children: [
@@ -10148,46 +10883,44 @@ class _CodeBlockCardState extends State<_CodeBlockCard> {
                       overflow: TextOverflow.ellipsis,
                       style: _kAssistantCodeStyle.copyWith(
                         fontSize: 12,
-                        color: AppPalette.of(context).messageMuted,
+                        color: palette.messageMuted,
                       ),
                     ),
                   ),
-                  AnimatedSwitcher(
-                    duration: MediaQuery.disableAnimationsOf(context)
-                        ? Duration.zero
-                        : const Duration(milliseconds: 150),
-                    transitionBuilder: (child, animation) =>
-                        FadeTransition(opacity: animation, child: child),
-                    child: copied
-                        ? Text(
-                            '已复制',
-                            key: ValueKey('code-copied-label'),
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: AppPalette.of(context).success,
-                            ),
-                          )
-                        : const SizedBox.shrink(),
+                  Flexible(
+                    child: Visibility(
+                      visible: copied,
+                      maintainState: true,
+                      maintainAnimation: true,
+                      maintainSize: true,
+                      child: Text(
+                        '已复制',
+                        key: const ValueKey('code-copied-label'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, color: palette.success),
+                      ),
+                    ),
                   ),
                   IconButton(
                     key: const ValueKey('code-expand-button'),
                     tooltip: '全屏阅读代码',
                     onPressed: openFullScreen,
                     iconSize: AppIconSizes.inline,
-                    color: AppPalette.of(context).messageMuted,
+                    color: palette.messageMuted,
                     icon: const SmartIcon(LucideIcons.maximize2),
                   ),
                   IconButton(
                     key: const ValueKey('code-copy-button'),
                     tooltip: copied ? '已复制' : '复制代码',
                     iconSize: AppIconSizes.inline,
-                    color: copied
-                        ? AppPalette.of(context).success
-                        : AppPalette.of(context).messageMuted,
+                    color: palette.messageMuted,
                     onPressed: copyCode,
-                    icon: SignalCopyIcon(
+                    icon: MorphIcon.copyCheck(
+                      key: ValueKey(copyIconRevision),
                       copied: copied,
                       size: AppIconSizes.inline,
+                      activeColor: palette.success,
                     ),
                   ),
                 ],
@@ -10196,7 +10929,7 @@ class _CodeBlockCardState extends State<_CodeBlockCard> {
           ),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(14, 4, 14, 14),
+            padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
             child: buildCodeText(),
           ),
         ],
@@ -10242,6 +10975,10 @@ bool assistantTextLooksPlain(String text) {
 
 bool _assistantTextLooksPlainOutsidePaths(String text, {String? workspaceDir}) {
   if (assistantTextLooksPlain(text)) return true;
+  // Workspace path matches exclude these characters.
+  if (text.contains('`') || text.contains('|') || text.contains('>')) {
+    return false;
+  }
   final paths = findWorkspacePaths(text, workspaceDir: workspaceDir);
   if (paths.isEmpty) return false;
 
@@ -10274,7 +11011,14 @@ class MarkdownSourceLink {
   final String label;
 }
 
+final _markdownSourceMarker = RegExp(
+  r'https?\\?:|&|www\.',
+  caseSensitive: false,
+);
+
 List<MarkdownSourceLink> extractMarkdownSourceLinks(String data) {
+  // Include escaped or encoded schemes and GFM's www autolinks.
+  if (!_markdownSourceMarker.hasMatch(data)) return const [];
   final document = md.Document(
     extensionSet: md.ExtensionSet.gitHubFlavored,
     encodeHtml: false,
@@ -10325,69 +11069,239 @@ Future<void> openSearchSource(BuildContext context, String? href) async {
   }
 }
 
-class _FailureNotice extends StatelessWidget {
-  const _FailureNotice({required this.detail});
+class _FailureNotice extends StatefulWidget {
+  const _FailureNotice({
+    required this.detail,
+    this.showRetry = false,
+    this.onRetry,
+  });
 
   final String detail;
+  final bool showRetry;
+  final AsyncCallback? onRetry;
+
+  @override
+  State<_FailureNotice> createState() => _FailureNoticeState();
+}
+
+class _FailureNoticeState extends State<_FailureNotice> {
+  bool retrying = false;
+
+  Future<void> retry() async {
+    final onRetry = widget.onRetry;
+    if (retrying || onRetry == null) return;
+    setState(() => retrying = true);
+    try {
+      await onRetry();
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(
+          context,
+        )?.showSnackBar(const SnackBar(content: Text('重试未发送，请再试一次')));
+      }
+    } finally {
+      if (mounted) setState(() => retrying = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    return Container(
-      key: const ValueKey('transcript-error-card'),
-      padding: const EdgeInsets.all(AppSpacing.sm),
-      decoration: BoxDecoration(
-        color: palette.control,
-        borderRadius: BorderRadius.circular(AppRadii.control),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SmartIcon(
+    final summary = failureSummary(widget.detail);
+    final highContrast = MediaQuery.highContrastOf(context);
+    final actionStyle = TextButton.styleFrom(
+      foregroundColor: palette.danger,
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      minimumSize: const Size(48, 48),
+      textStyle: Theme.of(context).textTheme.bodySmall?.copyWith(fontSize: 13),
+      shape: const StadiumBorder(),
+    );
+    return Semantics(
+      container: true,
+      liveRegion: widget.showRetry,
+      child: Container(
+        key: const ValueKey('transcript-error-card'),
+        width: double.infinity,
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+        decoration: BoxDecoration(
+          color: Color.alphaBlend(
+            palette.danger.withValues(
+              alpha: Theme.of(context).brightness == Brightness.dark
+                  ? 0.10
+                  : 0.06,
+            ),
+            palette.surface,
+          ),
+          borderRadius: BorderRadius.circular(AppRadii.surface),
+          border: highContrast ? Border.all(color: palette.danger) : null,
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Icon(
                 LucideIcons.circleAlert,
-                size: AppIconSizes.inline,
+                size: 18,
                 color: palette.danger,
               ),
-              const SizedBox(width: AppSpacing.xs),
-              Expanded(
-                child: Text(
-                  '任务执行失败',
-                  style: TextStyle(
-                    color: palette.danger,
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
-                    height: 1.4,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: AppSpacing.xs),
-          Text(
-            failureSummary(detail),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(color: palette.ink, fontSize: 14, height: 1.5),
-          ),
-          Align(
-            alignment: AlignmentDirectional.centerStart,
-            child: TextButton(
-              style: TextButton.styleFrom(
-                minimumSize: const Size(0, AppSizes.touchTarget),
-              ),
-              onPressed: () => showAppOptionPicker<void>(
-                context,
-                requestFocus: false,
-                builder: (_) => _FailureLogDetails(detail: detail),
-              ),
-              child: const Text('查看详情'),
             ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '任务执行失败',
+                    style: TextStyle(
+                      color: palette.danger,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      height: 1.4,
+                    ),
+                  ),
+                  if (summary != null) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      summary,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: palette.muted,
+                        fontSize: 13,
+                        height: 1.5,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 4),
+                  Wrap(
+                    spacing: 4,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      if (widget.showRetry)
+                        TextButton.icon(
+                          key: const ValueKey('failure-retry'),
+                          onPressed: retrying || widget.onRetry == null
+                              ? null
+                              : retry,
+                          style: actionStyle,
+                          icon: retrying
+                              ? SizedBox.square(
+                                  dimension: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 1.5,
+                                    color: palette.muted,
+                                    value:
+                                        MediaQuery.disableAnimationsOf(context)
+                                        ? 0.75
+                                        : null,
+                                  ),
+                                )
+                              : const Icon(LucideIcons.rotateCw, size: 14),
+                          label: Text(retrying ? '正在重试' : '重试'),
+                        ),
+                      TextButton(
+                        key: const ValueKey('failure-log-open'),
+                        style: actionStyle.copyWith(
+                          foregroundColor: WidgetStatePropertyAll(
+                            palette.muted,
+                          ),
+                        ),
+                        onPressed: () => showAppOptionPicker<void>(
+                          context,
+                          requestFocus: false,
+                          builder: (_) =>
+                              _FailureLogDetails(detail: widget.detail),
+                        ),
+                        child: const Text('查看日志'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TranscriptNotice extends StatelessWidget {
+  const _TranscriptNotice({
+    super.key,
+    required this.title,
+    required this.icon,
+    required this.tone,
+    required this.detail,
+  });
+
+  final String title;
+  final IconData icon;
+  final Color tone;
+  final Widget detail;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final highContrast = MediaQuery.highContrastOf(context);
+    return Semantics(
+      container: true,
+      child: Container(
+        width: double.infinity,
+        margin: const EdgeInsets.symmetric(vertical: AppSpacing.xxs),
+        padding: const EdgeInsets.all(AppSpacing.sm),
+        decoration: BoxDecoration(
+          color: palette.surface,
+          borderRadius: BorderRadius.circular(AppRadii.surface),
+          border: Border.all(
+            color: highContrast ? palette.muted : palette.line,
+            width: highContrast ? 1 : 0.5,
           ),
-        ],
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              width: AppSpacing.xxl,
+              height: AppSpacing.xxl,
+              decoration: BoxDecoration(
+                color: tone.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(AppRadii.compact),
+              ),
+              child: Icon(icon, size: AppIconSizes.control, color: tone),
+            ),
+            const SizedBox(width: AppSpacing.sm),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      color: palette.ink,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      height: 1.4,
+                    ),
+                  ),
+                  const SizedBox(height: AppSpacing.xxs),
+                  DefaultTextStyle(
+                    style: TextStyle(
+                      color: palette.muted,
+                      fontSize: 13,
+                      height: 1.5,
+                    ),
+                    child: detail,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -10439,6 +11353,7 @@ class _FailureLogDetailsState extends State<_FailureLogDetails> {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final summary = failureSummary(widget.detail);
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -10462,10 +11377,11 @@ class _FailureLogDetailsState extends State<_FailureLogDetails> {
             ),
           ],
         ),
-        Text(
-          failureSummary(widget.detail),
-          style: TextStyle(color: palette.ink, fontSize: 14, height: 1.5),
-        ),
+        if (summary != null)
+          Text(
+            summary,
+            style: TextStyle(color: palette.ink, fontSize: 14, height: 1.5),
+          ),
         const SizedBox(height: AppSpacing.sm),
         Row(
           children: [
@@ -10525,45 +11441,93 @@ class _FailureLogDetailsState extends State<_FailureLogDetails> {
   }
 }
 
-/// Error logs need their own layout instead of the narrow timeline separator.
 class _SystemNotice extends StatelessWidget {
-  const _SystemNotice({required this.text});
+  const _SystemNotice({
+    required this.text,
+    this.showRetry = false,
+    this.onRetry,
+  });
 
   final String text;
+  final bool showRetry;
+  final AsyncCallback? onRetry;
 
   @override
   Widget build(BuildContext context) {
     if (text.startsWith('错误：')) {
-      return _FailureNotice(detail: text.substring('错误：'.length));
+      return _FailureNotice(
+        detail: text.substring('错误：'.length),
+        showRetry: showRetry,
+        onRetry: onRetry,
+      );
     }
+    final palette = AppPalette.of(context);
+    final (title, icon, tone) = switch (text) {
+      '电脑端重启，任务已中断' => ('任务已中断', LucideIcons.circlePause, palette.warning),
+      _DemoShellState.interruptedRunMessage => (
+        '任务状态待确认',
+        LucideIcons.circleAlert,
+        palette.warning,
+      ),
+      _DemoShellState.disconnectedRunMessage => (
+        '连接暂时断开',
+        LucideIcons.wifiOff,
+        palette.warning,
+      ),
+      '停止请求未确认，任务仍在运行' => ('停止尚未确认', LucideIcons.circleAlert, palette.warning),
+      '电脑端离线，请先重连' ||
+      '未连接，无法发送停止指令' => ('电脑端未连接', LucideIcons.wifiOff, palette.warning),
+      '正在连接电脑端，请稍后再试' => ('正在连接电脑端', LucideIcons.refreshCw, palette.muted),
+      '发送失败，正在自动重连' => ('消息未发送', LucideIcons.circleAlert, palette.warning),
+      '审批发送失败，正在自动重连' => ('审批未发送', LucideIcons.circleAlert, palette.warning),
+      '停止指令发送失败，正在自动重连' => (
+        '停止指令未发送',
+        LucideIcons.circleAlert,
+        palette.warning,
+      ),
+      '本轮没有返回文本，请重试' => ('未收到回复', LucideIcons.circleAlert, palette.warning),
+      '开启新对话失败，请重试' ||
+      '新建会话失败，请重试' ||
+      '重命名会话失败，请重试' ||
+      '归档会话失败，请重试' ||
+      '删除会话失败，请重试' => ('操作未完成', LucideIcons.circleAlert, palette.warning),
+      _ => (null, LucideIcons.info, palette.muted),
+    };
+    if (title != null) {
+      return _TranscriptNotice(
+        key: const ValueKey('transcript-recovery-notice'),
+        title: title,
+        icon: icon,
+        tone: tone,
+        detail: SelectableText(
+          text == '电脑端重启，任务已中断' ? '电脑端已重启。如需继续，请发送新指令。' : text,
+          textAlign: TextAlign.start,
+        ),
+      );
+    }
+    final stopped = text == '已停止';
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+      key: stopped ? const ValueKey('transcript-stopped-notice') : null,
+      padding: const EdgeInsets.symmetric(vertical: AppSpacing.xxs),
       child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(
-            child: SizedBox(
-              height: 1,
-              child: ColoredBox(color: AppPalette.of(context).line),
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Icon(
+              stopped || text == '正在停止'
+                  ? LucideIcons.circlePause
+                  : LucideIcons.info,
+              size: AppIconSizes.inline,
+              color: palette.muted,
             ),
           ),
+          const SizedBox(width: AppSpacing.xs),
           Flexible(
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 10),
-              child: SelectableText(
-                text,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 12,
-                  height: 1.4,
-                  color: AppPalette.of(context).muted,
-                ),
-              ),
-            ),
-          ),
-          Expanded(
-            child: SizedBox(
-              height: 1,
-              child: ColoredBox(color: AppPalette.of(context).line),
+            child: SelectableText(
+              text,
+              textAlign: TextAlign.start,
+              style: TextStyle(fontSize: 13, height: 1.4, color: palette.muted),
             ),
           ),
         ],
@@ -10577,7 +11541,7 @@ Future<void> _copyAssistantReply(String text) async {
   await HapticFeedback.selectionClick();
 }
 
-class AssistantSelectionArea extends StatelessWidget {
+class AssistantSelectionArea extends StatefulWidget {
   const AssistantSelectionArea({
     super.key,
     required this.text,
@@ -10588,8 +11552,20 @@ class AssistantSelectionArea extends StatelessWidget {
   final Widget child;
 
   @override
+  State<AssistantSelectionArea> createState() => _AssistantSelectionAreaState();
+}
+
+class _AssistantSelectionAreaState extends State<AssistantSelectionArea> {
+  bool hasSelection = false;
+
+  @override
   Widget build(BuildContext context) {
+    final swipe = context.findAncestorWidgetOfExactType<_SessionListSwipe>();
     return SelectionArea(
+      onSelectionChanged: (selection) {
+        final selected = selection?.plainText.isNotEmpty == true;
+        if (selected != hasSelection) setState(() => hasSelection = selected);
+      },
       contextMenuBuilder: (context, state) {
         return AdaptiveTextSelectionToolbar.buttonItems(
           anchors: state.contextMenuAnchors,
@@ -10598,14 +11574,21 @@ class AssistantSelectionArea extends StatelessWidget {
               label: '复制全部',
               onPressed: () {
                 ContextMenuController.removeAny();
-                unawaited(_copyAssistantReply(text));
+                unawaited(_copyAssistantReply(widget.text));
               },
             ),
             ...state.contextMenuButtonItems,
           ],
         );
       },
-      child: child,
+      // 内层手势避开 Android 选字组件的横滑拦截；有选区时让选字优先。
+      child: swipe == null
+          ? widget.child
+          : _SessionListSwipe(
+              direction: swipe.direction,
+              onSwipe: hasSelection ? null : swipe.onSwipe,
+              child: widget.child,
+            ),
     );
   }
 }
@@ -10621,6 +11604,8 @@ class MessageBlock extends StatelessWidget {
     this.isStreaming = false,
     this.followsProcess = false,
     this.secondary = false,
+    this.showRetry = false,
+    this.onRetry,
   });
 
   final TranscriptMessage message;
@@ -10631,11 +11616,17 @@ class MessageBlock extends StatelessWidget {
   final bool isStreaming;
   final bool followsProcess;
   final bool secondary;
+  final bool showRetry;
+  final AsyncCallback? onRetry;
 
   @override
   Widget build(BuildContext context) {
     if (message.role == MessageRole.system) {
-      return _SystemNotice(text: message.text);
+      return _SystemNotice(
+        text: message.text,
+        showRetry: showRetry,
+        onRetry: onRetry,
+      );
     }
 
     if (message.role == MessageRole.activity) {
@@ -10651,11 +11642,9 @@ class MessageBlock extends StatelessWidget {
       if (text.trim().isEmpty && message.attachments.isEmpty) {
         return const SizedBox.shrink();
       }
-      final assistantBody = _CachedMarkdownBody(
-        data: text,
+      final parts = splitAssistantVisualizations(
+        text,
         isStreaming: isStreaming,
-        attachments: message.attachments,
-        secondary: secondary,
       );
       return Semantics(
         container: true,
@@ -10668,14 +11657,36 @@ class MessageBlock extends StatelessWidget {
               bubbleKey: const ValueKey('assistant-message'),
               searchHighlighted: searchHighlighted,
               compact: secondary,
-              topPadding: followsProcess ? 0 : null,
+              topPadding: followsProcess ? 4 : null,
               child: AssistantSelectionArea(
-                text: text,
+                text: parts.whereType<String>().join('\n\n'),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (text.trim().isNotEmpty) assistantBody,
+                    for (final (index, part) in parts.indexed)
+                      if (part is String && part.trim().isNotEmpty)
+                        _CachedMarkdownBody(
+                          data: part,
+                          isStreaming: isStreaming,
+                          attachments: message.attachments,
+                          secondary: secondary,
+                        )
+                      else if (part is AssistantVisualization)
+                        AssistantVisualizationCard(
+                          key: ValueKey((activeSessionId, index, part.path)),
+                          visualization: part,
+                          attachment: message.attachments
+                              .where(
+                                (file) =>
+                                    file.source == part.path &&
+                                    file.mimeType == 'text/html',
+                              )
+                              .firstOrNull,
+                          session: session,
+                          sessionId: activeSessionId,
+                          isStreaming: isStreaming,
+                        ),
                     if (!isStreaming && message.attachments.isNotEmpty) ...[
                       if (text.trim().isNotEmpty) const SizedBox(height: 12),
                       DeliveryFileCard(
@@ -10688,6 +11699,12 @@ class MessageBlock extends StatelessWidget {
                 ),
               ),
             ),
+            if (!isStreaming && !secondary)
+              _AssistantReplyActions(
+                text: parts.whereType<String>().join('\n\n'),
+                showRetry: showRetry,
+                onRetry: onRetry,
+              ),
           ],
         ),
       );
@@ -10733,7 +11750,10 @@ class MessageBlock extends StatelessWidget {
                   if (message.attachments.isNotEmpty && userText.isNotEmpty)
                     const SizedBox(height: 8),
                   if (userText.isNotEmpty)
-                    Text(userText, style: _kUserBubbleStyle),
+                    AssistantSelectionArea(
+                      text: message.text,
+                      child: Text(userText, style: _kUserBubbleStyle),
+                    ),
                 ],
               ),
             ),
@@ -10763,15 +11783,15 @@ class _CachedMarkdownBody extends StatefulWidget {
   State<_CachedMarkdownBody> createState() => _CachedMarkdownBodyState();
 }
 
+final _assistantParagraphBreak = RegExp(r'\r?\n(?:[ \t]*\r?\n)+');
+
 class _CachedMarkdownBodyState extends State<_CachedMarkdownBody> {
-  Duration get streamRenderInterval => Duration(
-    milliseconds: widget.data.length >= 16000 ? 400 : 160,
-  );
+  Duration get streamRenderInterval =>
+      Duration(milliseconds: widget.data.length >= 16000 ? 400 : 160);
   Widget? cached;
+  List<WorkspacePathText> plainParagraphs = const [];
   Timer? streamRenderTimer;
   String? renderedMarkdownData;
-  String? sourcesData;
-  List<MarkdownSourceLink> sources = const [];
   String? cachedWorkspaceDir;
   ValueChanged<String>? cachedOnOpenPath;
 
@@ -10821,25 +11841,46 @@ class _CachedMarkdownBodyState extends State<_CachedMarkdownBody> {
         cachedOnOpenPath != portal?.onOpenPath) {
       cachedWorkspaceDir = portal?.workspaceDir;
       cachedOnOpenPath = portal?.onOpenPath;
+      plainParagraphs = const [];
       invalidateCache();
     }
     if (cached != null) return cached!;
+    final styles = assistantMarkdownStyleSheet(
+      context,
+      secondary: widget.secondary,
+    );
     if (_assistantTextLooksPlainOutsidePaths(
       widget.data,
       workspaceDir: portal?.workspaceDir,
     )) {
-      return cached = WorkspacePathText(
-        widget.data,
-        style: assistantMarkdownStyleSheet(
-          context,
-          secondary: widget.secondary,
-        ).p,
+      final paragraphs = widget.data.split(_assistantParagraphBreak);
+      if (paragraphs.length == 1) {
+        plainParagraphs = const [];
+        return cached = WorkspacePathText(widget.data, style: styles.p);
+      }
+      final children = <WorkspacePathText>[];
+      for (final paragraph in paragraphs) {
+        if (paragraph.trim().isEmpty) continue;
+        final index = children.length;
+        final previous = index < plainParagraphs.length
+            ? plainParagraphs[index]
+            : null;
+        children.add(
+          previous != null &&
+                  previous.text == paragraph &&
+                  previous.style == styles.p
+              ? previous
+              : WorkspacePathText(paragraph, style: styles.p),
+        );
+      }
+      plainParagraphs = children;
+      return cached = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: styles.blockSpacing ?? AppSpacing.sm,
+        children: children,
       );
     }
-    if (!widget.isStreaming && sourcesData != widget.data) {
-      sources = extractMarkdownSourceLinks(widget.data);
-      sourcesData = widget.data;
-    }
+    plainParagraphs = const [];
     final preGate = _MarkdownPreGate();
     final pathBuilder = _WorkspacePathMarkdownBuilder(preGate);
     renderedMarkdownData = widget.data;
@@ -10854,13 +11895,15 @@ class _CachedMarkdownBodyState extends State<_CachedMarkdownBody> {
     final markdown = MessageMarkdownBody(
       key: const ValueKey('assistant-markdown-body'),
       data: widget.data,
+      builderDependencies: (
+        cachedWorkspaceDir,
+        cachedOnOpenPath,
+        widget.attachments,
+      ),
       selectable: false, // Parent AssistantSelectionArea owns selection.
       softLineBreak: true,
       onTapLink: (_, href, _) => unawaited(openSearchSource(context, href)),
-      styleSheet: assistantMarkdownStyleSheet(
-        context,
-        secondary: widget.secondary,
-      ),
+      styleSheet: styles,
       imageBuilder: widget.attachments.isEmpty
           ? null
           : (uri, title, alt) {
@@ -10884,96 +11927,246 @@ class _CachedMarkdownBodyState extends State<_CachedMarkdownBody> {
         'del': pathBuilder,
       },
     );
-    return cached = Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        markdown,
-        if (!widget.isStreaming && sources.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          _MarkdownSourcesBar(sources: sources),
-        ],
-      ],
-    );
+    return cached = markdown;
   }
 }
 
-class _MarkdownSourcesBar extends StatelessWidget {
-  const _MarkdownSourcesBar({required this.sources});
+class _AssistantReplyActions extends StatefulWidget {
+  const _AssistantReplyActions({
+    required this.text,
+    required this.showRetry,
+    this.onRetry,
+  });
 
-  final List<MarkdownSourceLink> sources;
+  final String text;
+  final bool showRetry;
+  final VoidCallback? onRetry;
+
+  @override
+  State<_AssistantReplyActions> createState() => _AssistantReplyActionsState();
+}
+
+class _AssistantReplyActionsState extends State<_AssistantReplyActions> {
+  late List<MarkdownSourceLink> sources = extractMarkdownSourceLinks(
+    widget.text,
+  );
+  bool copied = false;
+  int copyIconRevision = 0;
+  Timer? copiedResetTimer;
+
+  @override
+  void didUpdateWidget(covariant _AssistantReplyActions oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.text != oldWidget.text) {
+      sources = extractMarkdownSourceLinks(widget.text);
+      copiedResetTimer?.cancel();
+      copied = false;
+    }
+  }
+
+  @override
+  void dispose() {
+    copiedResetTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> copyReply() async {
+    final text = widget.text;
+    try {
+      await Clipboard.setData(ClipboardData(text: text));
+    } catch (_) {
+      if (!mounted) return;
+      copiedResetTimer?.cancel();
+      setState(() {
+        copied = false;
+        copyIconRevision++;
+      });
+      ScaffoldMessenger.maybeOf(
+        context,
+      )?.showSnackBar(const SnackBar(content: Text('复制失败，请重试')));
+      return;
+    }
+    if (!mounted || widget.text != text) return;
+    setState(() => copied = true);
+    copiedResetTimer?.cancel();
+    copiedResetTimer = Timer(const Duration(seconds: 2), () {
+      if (mounted) setState(() => copied = false);
+    });
+  }
+
+  void showSources() {
+    showAppOptionPicker<void>(
+      context,
+      requestFocus: false,
+      builder: (sheetContext) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '链接来源 · ${sources.length}',
+                  style: Theme.of(sheetContext).textTheme.titleMedium,
+                ),
+              ),
+              IconButton(
+                tooltip: '关闭来源',
+                onPressed: () => Navigator.pop(sheetContext),
+                icon: const Icon(LucideIcons.x, size: 20),
+              ),
+            ],
+          ),
+          for (final (index, source) in sources.indexed)
+            Tooltip(
+              message: '${source.label}\n${source.uri}',
+              child: AppOptionRow(
+                key: ValueKey('markdown-source-$index'),
+                title: source.label,
+                description: source.uri.host,
+                selected: false,
+                boxedLeading: false,
+                leading: _SourceSiteIcon(uri: source.uri),
+                onTap: () => unawaited(
+                  openSearchSource(sheetContext, source.uri.toString()),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final sites = sources
+        .map((source) => source.uri.origin)
+        .toSet()
+        .take(3)
+        .toList();
+    final buttonStyle = IconButton.styleFrom(
+      foregroundColor: palette.muted.withValues(alpha: 0.78),
+      disabledForegroundColor: palette.inactive,
+      minimumSize: const Size.square(AppSizes.touchTarget),
+      maximumSize: const Size.square(AppSizes.touchTarget),
+      padding: EdgeInsets.zero,
+    );
+    final flushOffset = Directionality.of(context) == TextDirection.rtl
+        ? 14.0
+        : -14.0;
     return SelectionContainer.disabled(
-      child: Column(
-        key: const ValueKey('markdown-sources-bar'),
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(
-            '链接来源 · ${sources.length}',
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-              color: palette.muted,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          const SizedBox(height: 4),
-          SingleChildScrollView(
-            key: const ValueKey('markdown-sources-scroll'),
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                for (var index = 0; index < sources.length; index++)
-                  Padding(
-                    padding: EdgeInsets.only(
-                      right: index == sources.length - 1 ? 0 : 8,
-                    ),
-                    child: Tooltip(
-                      message:
-                          sources[index].label == sources[index].uri.toString()
-                          ? sources[index].uri.toString()
-                          : '${sources[index].label}\n${sources[index].uri}',
-                      child: OutlinedButton.icon(
-                        key: ValueKey('markdown-source-$index'),
-                        onPressed: () => unawaited(
-                          openSearchSource(
-                            context,
-                            sources[index].uri.toString(),
-                          ),
-                        ),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: palette.ink,
-                          backgroundColor: palette.control,
-                          side: BorderSide(color: palette.lineStrong),
-                          minimumSize: const Size(0, 48),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 8,
-                          ),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(AppRadii.pill),
-                          ),
-                          textStyle: const TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        icon: const SmartIcon(
-                          LucideIcons.externalLink,
-                          size: AppIconSizes.inline,
-                        ),
-                        label: Text(
-                          '${index + 1} · ${sources[index].uri.host}',
+      child: Transform.translate(
+        offset: Offset(flushOffset, 0),
+        child: Wrap(
+          key: const ValueKey('assistant-reply-actions'),
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            if (widget.text.trim().isNotEmpty)
+              IconButton(
+                key: const ValueKey('assistant-copy'),
+                tooltip: copied ? '已复制' : '复制回复',
+                style: buttonStyle,
+                onPressed: copyReply,
+                icon: MorphIcon.copyCheck(
+                  key: ValueKey(copyIconRevision),
+                  copied: copied,
+                  size: AppIconSizes.inline,
+                  activeColor: palette.success,
+                ),
+              ),
+            if (widget.showRetry)
+              IconButton(
+                key: const ValueKey('assistant-retry'),
+                tooltip: '重试回复',
+                style: buttonStyle,
+                onPressed: widget.onRetry,
+                icon: const Icon(
+                  LucideIcons.rotateCw,
+                  size: AppIconSizes.inline,
+                ),
+              ),
+            if (sources.isNotEmpty)
+              TextButton(
+                key: const ValueKey('markdown-sources-bar'),
+                onPressed: showSources,
+                style: TextButton.styleFrom(
+                  foregroundColor: palette.muted,
+                  minimumSize: const Size(0, AppSizes.touchTarget),
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  textStyle: Theme.of(context).textTheme.bodySmall?.copyWith(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w400,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ExcludeSemantics(
+                      child: SizedBox(
+                        width: 22 + (sites.length - 1) * 15,
+                        height: 22,
+                        child: Stack(
+                          children: [
+                            for (final (index, site) in sites.indexed)
+                              PositionedDirectional(
+                                start: index * 15,
+                                child: _SourceSiteIcon(uri: Uri.parse(site)),
+                              ),
+                          ],
                         ),
                       ),
                     ),
-                  ),
-              ],
+                    const SizedBox(width: 8),
+                    Text('${sources.length} 个来源'),
+                  ],
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _SourceSiteIcon extends StatelessWidget {
+  const _SourceSiteIcon({required this.uri});
+
+  final Uri uri;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final host = uri.host.replaceFirst(RegExp(r'^www\.'), '');
+    return Container(
+      width: 22,
+      height: 22,
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: palette.surface,
+        shape: BoxShape.circle,
+        border: Border.all(color: palette.paper, width: 1.5),
+      ),
+      child: ClipOval(
+        child: Image.network(
+          '${uri.origin}/favicon.ico',
+          width: 16,
+          height: 16,
+          cacheWidth: 48,
+          cacheHeight: 48,
+          excludeFromSemantics: true,
+          errorBuilder: (_, error, stackTrace) => Center(
+            child: Text(
+              host.substring(0, 1).toUpperCase(),
+              textScaler: TextScaler.noScaling,
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                fontSize: 10,
+                fontWeight: FontWeight.w600,
+                color: palette.muted,
+              ),
             ),
           ),
-        ],
+        ),
       ),
     );
   }
@@ -11202,6 +12395,7 @@ Map<String, Object> buildPromptMessage({
   required String sessionId,
   required ClaudeModelPreference model,
   String? codexModel,
+  CodexSpeedPreference codexSpeed = CodexSpeedPreference.followComputer,
   ClaudeEffortPreference effort = ClaudeEffortPreference.automatic,
   SessionEngine engine = SessionEngine.claude,
   CodexSandboxMode codexSandboxMode = CodexSandboxMode.dangerFullAccess,
@@ -11222,6 +12416,8 @@ Map<String, Object> buildPromptMessage({
     if (engine == SessionEngine.codex &&
         normalizeCodexModel(codexModel) != null)
       'model': normalizeCodexModel(codexModel)!,
+    if (engine == SessionEngine.codex && codexSpeed.wireName != null)
+      'serviceTier': codexSpeed.wireName!,
     'effort': effort.wireName,
   };
 }
@@ -11236,96 +12432,53 @@ String createPromptId() {
 
 IconData activityToolIconData(String? toolName, {bool isSkill = false}) {
   return switch (toolName) {
-    'Skill' => LucideIcons.sparkles,
-    'Bash' => LucideIcons.terminal,
-    'Read' || 'Write' || 'Edit' || 'FileChange' => LucideIcons.fileCode,
-    'WebSearch' || 'WebFetch' => LucideIcons.globe,
-    'Grep' || 'Glob' => LucideIcons.search,
-    'Task' => LucideIcons.blocks,
-    _ => (isSkill ? LucideIcons.sparkles : LucideIcons.wrench),
+    'Skill' => PhosphorIconsDuotone.puzzlePiece,
+    'Bash' || 'Shell' => PhosphorIconsDuotone.terminalWindow,
+    'Read' => PhosphorIconsDuotone.fileText,
+    'Write' || 'Edit' || 'FileChange' => PhosphorIconsDuotone.pencilSimpleLine,
+    'WebFetch' => PhosphorIconsDuotone.globeSimple,
+    'WebSearch' || 'Grep' || 'Glob' => PhosphorIconsDuotone.magnifyingGlass,
+    'Task' => PhosphorIconsDuotone.squaresFour,
+    _ => (isSkill
+        ? PhosphorIconsDuotone.puzzlePiece
+        : PhosphorIconsDuotone.wrench),
   };
 }
 
 Widget buildActivityIcon(TranscriptMessage activity, BuildContext context) {
+  final palette = AppPalette.of(context);
   final state = activity.activityState;
   final tool = activity.activityTool;
   final isSkill =
       tool == 'Skill' ||
       activity.text.contains('Skill') ||
       activity.text.contains('技能');
+  final color = switch (state) {
+    ActivityState.error => palette.danger,
+    ActivityState.stopped => palette.warning,
+    _ when isSkill => palette.activitySkill,
+    _ => switch (tool) {
+      'Read' || 'WebFetch' => palette.link,
+      'Write' || 'Edit' || 'FileChange' => palette.success,
+      'WebSearch' || 'Grep' || 'Glob' => palette.activitySearch,
+      'Bash' || 'Shell' => palette.activityShell,
+      _ => palette.iconAccent,
+    },
+  };
 
-  if (state == ActivityState.running) {
-    return Container(
-      width: 20,
-      height: 20,
-      decoration: BoxDecoration(
-        color: AppPalette.of(context).accentSoft,
-        shape: BoxShape.circle,
-      ),
-      child: Center(
-        child: SizedBox.square(
-          dimension: AppIconSizes.badge,
-          child: CircularProgressIndicator(
-            strokeWidth: 1.8,
-            value: MediaQuery.disableAnimationsOf(context) ? 0.65 : null,
-            color: AppPalette.of(context).accent,
+  return ActivityIconBadge(
+    color: color,
+    child: state == ActivityState.running
+        ? ThinkingOrbIcon(size: 16, color: color)
+        : ActivityDuotoneGlyph(
+            switch (state) {
+              ActivityState.error => PhosphorIconsDuotone.warningCircle,
+              ActivityState.stopped => PhosphorIconsDuotone.stopCircle,
+              _ => activityToolIconData(tool, isSkill: isSkill),
+            },
+            size: 16,
+            color: color,
           ),
-        ),
-      ),
-    );
-  }
-
-  if (state == ActivityState.error) {
-    return Container(
-      width: 20,
-      height: 20,
-      decoration: BoxDecoration(
-        color: AppPalette.of(context).danger.withValues(alpha: 0.12),
-        shape: BoxShape.circle,
-      ),
-      child: Center(
-        child: SmartIcon(
-          LucideIcons.circleAlert,
-          size: AppIconSizes.badge,
-          color: AppPalette.of(context).danger,
-        ),
-      ),
-    );
-  }
-
-  if (state == ActivityState.stopped) {
-    return Container(
-      width: 20,
-      height: 20,
-      decoration: BoxDecoration(
-        color: AppPalette.of(context).control,
-        shape: BoxShape.circle,
-      ),
-      child: Center(
-        child: SmartIcon(
-          LucideIcons.square,
-          size: AppIconSizes.badge,
-          color: AppPalette.of(context).muted,
-        ),
-      ),
-    );
-  }
-
-  final iconData = activityToolIconData(tool, isSkill: isSkill);
-  final badgeColor = AppPalette.of(context).control;
-  final iconColor = AppPalette.of(context).muted;
-
-  return Container(
-    width: 20,
-    height: 20,
-    decoration: BoxDecoration(color: badgeColor, shape: BoxShape.circle),
-    child: Center(
-      child: SmartIcon(
-        iconData,
-        size: AppIconSizes.badge,
-        color: iconColor,
-      ),
-    ),
   );
 }
 
@@ -11475,7 +12628,7 @@ class ActivityBlock extends StatelessWidget {
           padding: const EdgeInsets.fromLTRB(4, 5, 5, 5),
           child: Row(
             children: [
-              SizedBox(width: 22, child: Center(child: icon)),
+              SizedBox(width: ActivityIconBadge.size, child: Center(child: icon)),
               const SizedBox(width: 6),
               Expanded(child: title),
             ],
@@ -11501,7 +12654,10 @@ class ActivityBlock extends StatelessWidget {
             visualDensity: VisualDensity.compact,
             tilePadding: const EdgeInsets.symmetric(horizontal: 12),
             childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-            leading: SizedBox(width: 20, child: Center(child: icon)),
+            leading: SizedBox(
+              width: ActivityIconBadge.size,
+              child: Center(child: icon),
+            ),
             title: title,
             subtitle: Text(
               detail,
@@ -11576,6 +12732,7 @@ class ActivityTimelineCard extends StatefulWidget {
     this.onExpandedChanged,
     this.revealActivityId,
     this.contentBuilder,
+    this.headerOnly = false,
     this.preview,
   });
 
@@ -11587,6 +12744,7 @@ class ActivityTimelineCard extends StatefulWidget {
   final String? revealActivityId;
   final Widget Function(BuildContext, Widget Function(TranscriptMessage))?
   contentBuilder;
+  final bool headerOnly;
   final Widget? preview;
 
   @override
@@ -11601,7 +12759,7 @@ String activityToolTitle(TranscriptMessage activity) {
     'FileChange' => '文件变更',
     'Grep' => '搜索代码',
     'Glob' => '查找文件',
-    'Bash' => '运行命令',
+    'Bash' || 'Shell' => '运行命令',
     'WebSearch' => '搜索网页',
     'WebFetch' => '读取网页',
     'Task' => '委派任务',
@@ -11738,8 +12896,21 @@ class _ActivityTimelineCardState extends State<ActivityTimelineCard> {
           widget.revealActivityId != null,
       running: running,
     );
+    final palette = AppPalette.of(context);
+    final pillLeading = ActivityIconBadge(
+      color: palette.activityThinking,
+      child: running
+          ? ThinkingOrbIcon(size: 17, color: palette.activityThinking)
+          : ActivityDuotoneGlyph(
+              PhosphorIconsDuotone.sparkle,
+              size: 16,
+              color: palette.activityThinking,
+            ),
+    );
+    final countLabel = activities.isEmpty ? null : '${activities.length} 次调用';
+
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 1),
+      padding: const EdgeInsets.symmetric(vertical: 2),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -11747,13 +12918,11 @@ class _ActivityTimelineCardState extends State<ActivityTimelineCard> {
           ActivityDisclosure(
             expanded: isExpanded,
             title: displayedTitle,
-            leading: SmartIcon(
-              widget.contentBuilder == null
-                  ? LucideIcons.wrench
-                  : LucideIcons.activity,
-              size: AppIconSizes.inline,
-            ),
+            leading: pillLeading,
+            statusText: countLabel,
             compact: true,
+            pill: true,
+            rail: !widget.headerOnly,
             running: running,
             toggleKey: const ValueKey('activity-process-toggle'),
             semanticLabel:
@@ -11779,11 +12948,36 @@ class _ActivityTimelineCardState extends State<ActivityTimelineCard> {
                 : const SizedBox.shrink(),
           ),
           if (running && !isExpanded)
-            for (final activity in activities.skip(
-              max(0, activities.length - 2),
-            ))
-              buildToolRow(activity),
-          if (running && !isExpanded && widget.preview != null) widget.preview!,
+            ActivityRailScope(
+              inRail: true,
+              child: Container(
+                margin: const EdgeInsetsDirectional.only(
+                  start: 17,
+                  top: 6,
+                  bottom: 2,
+                ),
+                padding: const EdgeInsetsDirectional.only(start: 12),
+                decoration: BoxDecoration(
+                  border: BorderDirectional(
+                    start: BorderSide(
+                      color: palette.activityThinking.withValues(alpha: 0.34),
+                      width: 1,
+                    ),
+                  ),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final activity in activities.skip(
+                      max(0, activities.length - 2),
+                    ))
+                      buildToolRow(activity),
+                    if (widget.preview != null) widget.preview!,
+                  ],
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -11802,6 +12996,7 @@ class PromptBar extends StatelessWidget {
     required this.controller,
     this.attachments = const [],
     required this.commands,
+    this.commandEntries = const {},
     this.commandsLoading = false,
     this.commandsFailed = false,
     this.onRefreshCommands,
@@ -11820,9 +13015,10 @@ class PromptBar extends StatelessWidget {
     this.codexSandboxModes = CodexSandboxMode.supportedModes,
     this.selectedModel = ClaudeModelPreference.followComputer,
     this.selectedCodexModel,
+    this.selectedCodexSpeed = CodexSpeedPreference.followComputer,
     this.selectedEffort = ClaudeEffortPreference.automatic,
     this.presentation,
-    this.suggestionMaxHeight = 292,
+    this.suggestionMaxHeight = 328,
     required this.onPermissionModeSelected,
     this.onCodexSandboxModeSelected,
     required this.onCommandSelected,
@@ -11841,6 +13037,7 @@ class PromptBar extends StatelessWidget {
   final TextEditingController controller;
   final List<AttachmentDraft> attachments;
   final List<String> commands;
+  final Map<String, CommandCatalogEntry> commandEntries;
   final bool commandsLoading;
   final bool commandsFailed;
   final VoidCallback? onRefreshCommands;
@@ -11859,6 +13056,7 @@ class PromptBar extends StatelessWidget {
   final List<CodexSandboxMode> codexSandboxModes;
   final ClaudeModelPreference selectedModel;
   final String? selectedCodexModel;
+  final CodexSpeedPreference selectedCodexSpeed;
   final ClaudeEffortPreference selectedEffort;
   final ConsolePresentation? presentation;
   final double suggestionMaxHeight;
@@ -11877,16 +13075,14 @@ class PromptBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ChatIconTheme(child: Builder(builder: _build));
-  }
-
-  Widget _build(BuildContext context) {
     final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
     final composerRadius = BorderRadius.vertical(
       top: const Radius.circular(AppRadii.composerFloat),
       bottom: Radius.circular(keyboardVisible ? 0 : AppRadii.composerFloat),
     );
     final composerElevated = !keyboardVisible;
+    final composerFillOpacity =
+        AppPalette.of(context).brightness == Brightness.dark ? 0.38 : 0.46;
     final console =
         presentation ??
         ConsolePresentation.resolve(
@@ -11905,6 +13101,9 @@ class PromptBar extends StatelessWidget {
           key: const ValueKey('composer'),
           shape: RoundedSuperellipseBorder(borderRadius: composerRadius),
           elevated: composerElevated,
+          blurWhileScrolling: true,
+          fillOpacity: composerFillOpacity,
+          material: ChatGlassMaterial.clearRim,
           child: Material(
             color: Colors.transparent,
             child: InkWell(
@@ -11983,27 +13182,34 @@ class PromptBar extends StatelessWidget {
             return Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                ValueListenableBuilder<TextEditingValue>(
-                  valueListenable: controller,
-                  builder: (context, value, _) {
-                    final query = commandQuery(value.text);
-                    if (query == null ||
-                        !console.canDraft ||
-                        queuedPreview != null) {
-                      return const SizedBox.shrink();
-                    }
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 6),
-                      child: CommandSuggestions(
-                        commands: filterCommands(commands, query),
-                        loading: commandsLoading,
-                        failed: commandsFailed,
-                        onRefresh: onRefreshCommands,
-                        maxHeight: suggestionMaxHeight,
-                        onSelected: onCommandSelected,
-                      ),
-                    );
-                  },
+                Flexible(
+                  child: ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: controller,
+                    builder: (context, value, _) {
+                      final query = commandQuery(value.text);
+                      if (query == null ||
+                          !console.canDraft ||
+                          queuedPreview != null) {
+                        return const SizedBox.shrink();
+                      }
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: AppSpacing.xs),
+                        child: TextFieldTapRegion(
+                          child: CommandSuggestions(
+                            commands: filterCommands(commands, query),
+                            commandEntries: commandEntries,
+                            engine: engine,
+                            query: query,
+                            loading: commandsLoading,
+                            failed: commandsFailed,
+                            onRefresh: onRefreshCommands,
+                            maxHeight: suggestionMaxHeight,
+                            onSelected: onCommandSelected,
+                          ),
+                        ),
+                      );
+                    },
+                  ),
                 ),
                 ChatGlass(
                   key: const ValueKey('composer'),
@@ -12012,11 +13218,14 @@ class PromptBar extends StatelessWidget {
                   ),
                   focused: composerFocused,
                   elevated: composerElevated,
+                  blurWhileScrolling: true,
+                  fillOpacity: composerFillOpacity,
+                  material: ChatGlassMaterial.clearRim,
                   child: Container(
                     constraints: const BoxConstraints(
                       minHeight: AppSizes.composer,
                     ),
-                    padding: const EdgeInsets.fromLTRB(14, 12, 10, 10),
+                    padding: const EdgeInsets.fromLTRB(6, 12, 6, 4),
                     // Pin content to the box edges: text up top, tools on the floor.
                     alignment: Alignment.bottomCenter,
                     child: Column(
@@ -12024,18 +13233,24 @@ class PromptBar extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         if (attachments.isNotEmpty) ...[
-                          PendingAttachmentStrip(
-                            attachments: attachments,
-                            uploading: uploading,
-                            onRemove: (attachment) =>
-                                onRemoveAttachment?.call(attachment),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            child: PendingAttachmentStrip(
+                              attachments: attachments,
+                              uploading: uploading,
+                              onRemove: (attachment) =>
+                                  onRemoveAttachment?.call(attachment),
+                            ),
                           ),
                           const SizedBox(height: 8),
                         ],
                         if (queuedPreview != null) ...[
-                          _QueuedPromptChip(
-                            preview: queuedPreview!,
-                            onCancel: onCancelQueue,
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            child: _QueuedPromptChip(
+                              preview: queuedPreview!,
+                              onCancel: onCancelQueue,
+                            ),
                           ),
                           const SizedBox(height: 8),
                         ],
@@ -12048,7 +13263,7 @@ class PromptBar extends StatelessWidget {
                           cursorColor: AppPalette.of(context).accent,
                           style: TextStyle(
                             color: AppPalette.of(context).ink,
-                            fontSize: 15,
+                            fontSize: 16,
                             height: 1.45,
                             fontWeight: FontWeight.w400,
                           ),
@@ -12059,340 +13274,298 @@ class PromptBar extends StatelessWidget {
                             hintText: console.inputHint,
                             hintStyle: TextStyle(
                               color: AppPalette.of(context).muted,
-                              fontSize: 14,
+                              fontSize: 16,
                             ),
                             border: InputBorder.none,
                             enabledBorder: InputBorder.none,
                             focusedBorder: InputBorder.none,
                             isDense: true,
                             contentPadding: const EdgeInsets.fromLTRB(
-                              2,
+                              8,
                               0,
-                              2,
-                              10,
+                              8,
+                              8,
                             ),
                           ),
                         ),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Align(
-                                alignment: Alignment.centerLeft,
-                                child: DecoratedBox(
-                                  key: const ValueKey('composer-control-rail'),
-                                  decoration: BoxDecoration(
-                                    color: Colors.transparent,
-                                    borderRadius: BorderRadius.circular(
-                                      AppRadii.pill,
+                        LayoutBuilder(
+                          builder: (context, floorConstraints) {
+                            final textScale = MediaQuery.textScalerOf(
+                              context,
+                            ).scale(1);
+                            final compactFloor =
+                                floorConstraints.maxWidth < 332 ||
+                                textScale > 1.3;
+                            final compactFastModel =
+                                compactFloor &&
+                                engine == SessionEngine.codex &&
+                                selectedCodexSpeed == CodexSpeedPreference.fast;
+                            final showContextWhileQueueing =
+                                floorConstraints.maxWidth >= 340 &&
+                                textScale <= 1.25;
+                            final highContrast = MediaQuery.highContrastOf(
+                              context,
+                            );
+                            return Row(
+                              children: [
+                                Expanded(
+                                  child: Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: DecoratedBox(
+                                      key: const ValueKey(
+                                        'composer-control-rail',
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: Colors.transparent,
+                                        borderRadius: BorderRadius.circular(
+                                          AppRadii.pill,
+                                        ),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          _ComposerIconButton(
+                                            key: const ValueKey(
+                                              'composer-expand-button',
+                                            ),
+                                            tooltip: '添加附件',
+                                            icon: PhosphorIconsRegular.plus,
+                                            onPressed:
+                                                console.canDraft &&
+                                                    queuedPreview == null
+                                                ? onAddAttachment
+                                                : null,
+                                          ),
+                                          Flexible(
+                                            child: _ComposerModelButton(
+                                              engine: engine,
+                                              modelName: modelName,
+                                              selectedModel: selectedModel,
+                                              selectedCodexModel:
+                                                  selectedCodexModel,
+                                              selectedCodexSpeed:
+                                                  selectedCodexSpeed,
+                                              compact: compactFloor,
+                                              onPressed: onModelPressed,
+                                            ),
+                                          ),
+                                          _ComposerEffortButton(
+                                            effort: selectedEffort,
+                                            enabled:
+                                                console.canCompose &&
+                                                onEffortSelected != null,
+                                            onPressed: () =>
+                                                showEffortGaugeOverlay(
+                                                  context,
+                                                  selected: selectedEffort,
+                                                  onSelected: onEffortSelected!,
+                                                ),
+                                          ),
+                                          if (engine == SessionEngine.codex)
+                                            _ComposerPermissionButton(
+                                              sandboxMode: codexSandboxMode,
+                                              compact: compactFloor,
+                                              enabled:
+                                                  console.canCompose &&
+                                                  onCodexSandboxModeSelected !=
+                                                      null,
+                                              onPressed: (anchorContext) =>
+                                                  showCodexSandboxModePicker(
+                                                    anchorContext,
+                                                    selected: codexSandboxMode,
+                                                    modes: codexSandboxModes,
+                                                    onSelected:
+                                                        onCodexSandboxModeSelected!,
+                                                  ),
+                                            )
+                                          else
+                                            _ComposerPermissionButton(
+                                              mode: permissionMode,
+                                              compact: compactFloor,
+                                              enabled: console.canCompose,
+                                              onPressed: (anchorContext) =>
+                                                  showPermissionModePicker(
+                                                    anchorContext,
+                                                    selected: permissionMode,
+                                                    allowBypassPermissions:
+                                                        allowBypassPermissions,
+                                                    onSelected:
+                                                        onPermissionModeSelected,
+                                                  ),
+                                            ),
+                                        ],
+                                      ),
                                     ),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      _ComposerIconButton(
-                                        key: const ValueKey(
-                                          'composer-expand-button',
-                                        ),
-                                        tooltip: '添加附件',
-                                        icon: LucideIcons.plus,
-                                        onPressed:
-                                            console.canDraft &&
-                                                queuedPreview == null
-                                            ? onAddAttachment
-                                            : null,
-                                      ),
-                                      _ComposerEffortButton(
-                                        effort: selectedEffort,
-                                        enabled:
-                                            console.canCompose &&
-                                            onEffortSelected != null,
-                                        onPressed: () => showEffortGaugeOverlay(
-                                          context,
-                                          selected: selectedEffort,
-                                          onSelected: onEffortSelected!,
-                                        ),
-                                      ),
-                                      Flexible(
-                                        child: _ComposerModelButton(
-                                          engine: engine,
-                                          modelName: modelName,
-                                          selectedModel: selectedModel,
-                                          selectedCodexModel:
-                                              selectedCodexModel,
-                                          onPressed: onModelPressed,
-                                        ),
-                                      ),
-                                      if (engine == SessionEngine.codex)
-                                        _ComposerPermissionButton(
-                                          sandboxMode: codexSandboxMode,
-                                          enabled:
-                                              console.canCompose &&
-                                              onCodexSandboxModeSelected !=
-                                                  null,
-                                          onPressed: (anchorContext) =>
-                                              showCodexSandboxModePicker(
-                                                anchorContext,
-                                                selected: codexSandboxMode,
-                                                modes: codexSandboxModes,
-                                                onSelected:
-                                                    onCodexSandboxModeSelected!,
-                                              ),
-                                        )
-                                      else
-                                        _ComposerPermissionButton(
-                                          mode: permissionMode,
-                                          enabled: console.canCompose,
-                                          onPressed: (anchorContext) =>
-                                              showPermissionModePicker(
-                                                anchorContext,
-                                                selected: permissionMode,
-                                                allowBypassPermissions:
-                                                    allowBypassPermissions,
-                                                onSelected:
-                                                    onPermissionModeSelected,
-                                              ),
-                                        ),
-                                    ],
                                   ),
                                 ),
-                              ),
-                            ),
-                            ValueListenableBuilder<TextEditingValue>(
-                              valueListenable: controller,
-                              builder: (context, value, _) {
-                                final hasContent =
-                                    value.text.trim().isNotEmpty ||
-                                    attachments.isNotEmpty;
-                                final canSend =
-                                    hasContent && console.canCompose;
-                                final canQueueSend =
-                                    hasContent &&
-                                    console.canQueue &&
-                                    queuedPreview == null;
-                                final isStoppingActive =
-                                    stoppingAction && console.canStop;
-                                final primaryAction = waiting
-                                    ? null
-                                    : stoppingAction
-                                    ? (console.canStop ? onStop : null)
-                                    : (canSend ? onSend : null);
+                                ValueListenableBuilder<TextEditingValue>(
+                                  valueListenable: controller,
+                                  builder: (context, value, _) {
+                                    final palette = AppPalette.of(context);
+                                    final hasContent =
+                                        value.text.trim().isNotEmpty ||
+                                        attachments.isNotEmpty;
+                                    final canSend =
+                                        hasContent && console.canCompose;
+                                    final canQueueSend =
+                                        hasContent &&
+                                        console.canQueue &&
+                                        queuedPreview == null;
+                                    final isStoppingActive =
+                                        stoppingAction && console.canStop;
+                                    final primaryAction = waiting
+                                        ? null
+                                        : stoppingAction
+                                        ? (console.canStop ? onStop : null)
+                                        : (canSend ? onSend : null);
 
-                                final primaryColor = waiting
-                                    ? AppPalette.of(
-                                        context,
-                                      ).composerDisabledFill
-                                    : stoppingAction
-                                    ? (console.canStop
-                                          ? AppPalette.of(context).stop
-                                          : AppPalette.of(
-                                              context,
-                                            ).composerDisabledFill)
-                                    : (canSend
-                                          ? AppPalette.of(context).cta
-                                          : AppPalette.of(context).control);
-                                final primaryIcon = waiting
-                                    ? SizedBox.square(
-                                        key: const ValueKey(
-                                          'composer-primary-waiting',
-                                        ),
-                                        dimension: 20,
-                                        child: reduceMotion
-                                            ? SmartIcon(
-                                                LucideIcons.loader,
-                                                size: AppIconSizes.control,
-                                                color: AppPalette.of(
-                                                  context,
-                                                ).accentStrong,
-                                              )
-                                            : CircularProgressIndicator(
-                                                strokeWidth: 2.2,
-                                                color: AppPalette.of(
-                                                  context,
-                                                ).accentStrong,
-                                              ),
-                                      )
-                                    : SmartIcon(
-                                        stoppingAction
-                                            ? PhosphorIconsFill.square
-                                            : LucideIcons.arrowUp,
-                                        key: ValueKey(
-                                          stoppingAction
-                                              ? 'composer-primary-stop'
-                                              : 'composer-primary-send',
-                                        ),
-                                        size: stoppingAction ? 14 : 20,
-                                        color: stoppingAction
-                                            ? console.canStop
-                                                  ? AppPalette.of(
-                                                      context,
-                                                    ).onStop
-                                                  : AppPalette.of(
-                                                      context,
-                                                    ).inactive
-                                            : canSend
-                                            ? AppPalette.of(context).onCta
-                                            : AppPalette.of(context).inactive,
-                                      );
-                                return Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    if (remainingContext != null &&
-                                        !canQueueSend) ...[
-                                      _ComposerContextIndicator(
-                                        contextWindow: contextWindow,
-                                        remainingContext: remainingContext!,
-                                      ),
-                                      const SizedBox(width: AppSpacing.xs),
-                                    ],
-                                    if (canQueueSend) ...[
-                                      SignalPressEffect(
-                                        child: SizedBox.square(
-                                          dimension: AppSizes.touchTarget,
-                                          child: IconButton(
+                                    final primaryColor = waiting
+                                        ? palette.composerDisabledFill
+                                        : stoppingAction
+                                        ? (console.canStop
+                                              ? palette.stop
+                                              : palette.composerDisabledFill)
+                                        : (canSend
+                                              ? palette.cta
+                                              : palette.control);
+                                    final primaryIcon = waiting
+                                        ? SizedBox.square(
                                             key: const ValueKey(
+                                              'composer-primary-waiting',
+                                            ),
+                                            dimension: 18,
+                                            child:
+                                                reduceMotion ||
+                                                    !TickerMode.of(context)
+                                                ? SmartIcon(
+                                                    LucideIcons.loader,
+                                                    size: 18,
+                                                    color: palette.accentStrong,
+                                                  )
+                                                : CircularProgressIndicator(
+                                                    strokeWidth: 2.2,
+                                                    color: palette.accentStrong,
+                                                  ),
+                                          )
+                                        : MorphIcon.sendStop(
+                                            visualKey: ValueKey(
+                                              stoppingAction
+                                                  ? 'composer-primary-stop'
+                                                  : 'composer-primary-send',
+                                            ),
+                                            stopping: stoppingAction,
+                                            size: 18,
+                                            color: stoppingAction
+                                                ? console.canStop
+                                                      ? palette.onStop
+                                                      : palette.inactive
+                                                : canSend
+                                                ? palette.onCta
+                                                : palette.inactive,
+                                          );
+                                    final showContext =
+                                        remainingContext != null &&
+                                        (!canQueueSend ||
+                                            showContextWhileQueueing);
+                                    return Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        if (showContext) ...[
+                                          _ComposerContextIndicator(
+                                            contextWindow: contextWindow,
+                                            remainingContext: remainingContext!,
+                                            showRing: !compactFastModel,
+                                          ),
+                                          const SizedBox(width: 2),
+                                        ],
+                                        if (canQueueSend)
+                                          _ComposerWellCircleButton(
+                                            buttonKey: const ValueKey(
                                               'composer-queue-action',
                                             ),
-                                            onPressed: onSend,
                                             tooltip: '排队发送',
-                                            padding: EdgeInsets.zero,
-                                            icon: Container(
-                                              width: 40,
-                                              height: 40,
-                                              decoration: BoxDecoration(
-                                                color: AppPalette.of(
-                                                  context,
-                                                ).accentStrong,
-                                                shape: BoxShape.circle,
-                                              ),
-                                              alignment: Alignment.center,
-                                              child: SmartIcon(
-                                                LucideIcons.listPlus,
-                                                size: AppIconSizes.control,
-                                                color: AppPalette.of(
-                                                  context,
-                                                ).onCta,
-                                              ),
+                                            onPressed: onSend,
+                                            child: SmartIcon(
+                                              PhosphorIconsRegular.listPlus,
+                                              size: 17,
+                                              color: palette.composerControlInk,
                                             ),
                                           ),
-                                        ),
-                                      ),
-                                      const SizedBox(width: AppSpacing.xs),
-                                    ],
-                                    SignalPressEffect(
-                                      key: const ValueKey(
-                                        'composer-primary-press',
-                                      ),
-                                      enabled: primaryAction != null,
-
-                                      child: SizedBox.square(
-                                        dimension: AppSizes.touchTarget,
-                                        child: IconButton(
+                                        SignalPressEffect(
                                           key: const ValueKey(
-                                            'composer-primary-action',
+                                            'composer-primary-press',
                                           ),
-                                          onPressed: primaryAction,
-                                          tooltip: primaryTooltip,
-                                          padding: EdgeInsets.zero,
-                                          icon: Container(
-                                            key: const ValueKey(
-                                              'composer-primary-visual',
-                                            ),
-                                            width: 40,
-                                            height: 40,
-                                            decoration: BoxDecoration(
-                                              color: primaryColor,
-                                              shape: BoxShape.circle,
-                                              border: isStoppingActive
-                                                  ? Border.all(
-                                                      color:
-                                                          AppPalette.of(
-                                                            context,
-                                                          ).onStop.withValues(
-                                                            alpha: 0.28,
-                                                          ),
-                                                      width: 0.8,
-                                                    )
-                                                  : null,
-                                              boxShadow: isStoppingActive
-                                                  ? AppElevation.stopControl(
-                                                      context: context,
-                                                    )
-                                                  : (!waiting &&
-                                                            !stoppingAction &&
-                                                            canSend
-                                                        ? AppElevation.surfaceCard(
-                                                            context: context,
-                                                          )
-                                                        : null),
-                                            ),
-                                            alignment: Alignment.center,
-                                            child: AnimatedSwitcher(
+                                          enabled: primaryAction != null,
+                                          child: SizedBox(
+                                            width: 44,
+                                            height: AppSizes.touchTarget,
+                                            child: IconButton(
                                               key: const ValueKey(
-                                                'composer-primary-icon-switcher',
+                                                'composer-primary-action',
                                               ),
-                                              duration: reduceMotion
-                                                  ? Duration.zero
-                                                  : AppMotion.fast,
-                                              reverseDuration: reduceMotion
-                                                  ? Duration.zero
-                                                  : AppMotion.fast,
-                                              switchInCurve: const Cubic(
-                                                0.2,
-                                                0,
-                                                0,
-                                                1,
+                                              onPressed: primaryAction,
+                                              tooltip: primaryTooltip,
+                                              padding: EdgeInsets.zero,
+                                              constraints: const BoxConstraints(
+                                                minWidth: 44,
+                                                minHeight: AppSizes.touchTarget,
                                               ),
-                                              switchOutCurve: const Cubic(
-                                                0.2,
-                                                0,
-                                                0,
-                                                1,
+                                              style: const ButtonStyle(
+                                                tapTargetSize:
+                                                    MaterialTapTargetSize
+                                                        .shrinkWrap,
                                               ),
-                                              transitionBuilder:
-                                                  (
-                                                    child,
-                                                    animation,
-                                                  ) => AnimatedBuilder(
-                                                    animation: animation,
-                                                    child: child,
-                                                    builder: (context, child) {
-                                                      final progress =
-                                                          animation.value;
-                                                      return Opacity(
-                                                        opacity: progress,
-                                                        child: Transform.scale(
-                                                          scale:
-                                                              0.25 +
-                                                              progress * 0.75,
-                                                          child: ImageFiltered(
-                                                            imageFilter:
-                                                                ui.ImageFilter.blur(
-                                                                  sigmaX:
-                                                                      4 *
-                                                                      (1 -
-                                                                          progress),
-                                                                  sigmaY:
-                                                                      4 *
-                                                                      (1 -
-                                                                          progress),
-                                                                ),
-                                                            child: child,
-                                                          ),
-                                                        ),
-                                                      );
-                                                    },
-                                                  ),
-                                              child: primaryIcon,
+                                              icon: Container(
+                                                key: const ValueKey(
+                                                  'composer-primary-visual',
+                                                ),
+                                                width: AppSizes.iconControl,
+                                                height: AppSizes.iconControl,
+                                                decoration: BoxDecoration(
+                                                  color: primaryColor,
+                                                  shape: BoxShape.circle,
+                                                  border: isStoppingActive
+                                                      ? Border.all(
+                                                          color: palette.onStop
+                                                              .withValues(
+                                                                alpha: 0.28,
+                                                              ),
+                                                          width: 0.8,
+                                                        )
+                                                      : (highContrast &&
+                                                                !waiting
+                                                            ? Border.all(
+                                                                color:
+                                                                    palette.ink,
+                                                                width: 1,
+                                                              )
+                                                            : null),
+                                                  boxShadow: isStoppingActive
+                                                      ? AppElevation.stopControl(
+                                                          context: context,
+                                                        )
+                                                      : (!waiting &&
+                                                                !stoppingAction &&
+                                                                canSend
+                                                            ? AppElevation.surfaceCard(
+                                                                context:
+                                                                    context,
+                                                              )
+                                                            : null),
+                                                ),
+                                                alignment: Alignment.center,
+                                                child: primaryIcon,
+                                              ),
                                             ),
                                           ),
                                         ),
-                                      ),
-                                    ),
-                                  ],
-                                );
-                              },
-                            ),
-                          ],
+                                      ],
+                                    );
+                                  },
+                                ),
+                              ],
+                            );
+                          },
                         ),
                       ],
                     ),
@@ -12457,13 +13630,16 @@ class _QueuedPromptChip extends StatelessWidget {
   }
 }
 
-class _ComposerGlassIconButton extends StatelessWidget {
-  const _ComposerGlassIconButton({
+class _ComposerWellCircleButton extends StatelessWidget {
+  const _ComposerWellCircleButton({
     this.buttonKey,
     this.visualKey,
     required this.tooltip,
     required this.onPressed,
     required this.child,
+    this.restFill,
+    this.pressedFill,
+    this.highContrastBorderColor,
   });
 
   final Key? buttonKey;
@@ -12471,11 +13647,20 @@ class _ComposerGlassIconButton extends StatelessWidget {
   final String tooltip;
   final VoidCallback? onPressed;
   final Widget child;
+  final Color? restFill;
+  final Color? pressedFill;
+  final Color? highContrastBorderColor;
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox.square(
-      dimension: AppSizes.touchTarget,
+    final palette = AppPalette.of(context);
+    final highContrast = MediaQuery.highContrastOf(context);
+    final baseFill = restFill ?? palette.composerWellFill;
+    final activePressFill = pressedFill ?? palette.composerWellPressed;
+    final borderColor = highContrastBorderColor ?? palette.ink;
+    return SizedBox(
+      width: 44,
+      height: AppSizes.touchTarget,
       child: SignalPressEffect(
         enabled: onPressed != null,
         builder: (context, pressed, child) => IconButton(
@@ -12483,14 +13668,22 @@ class _ComposerGlassIconButton extends StatelessWidget {
           onPressed: onPressed,
           tooltip: tooltip,
           padding: EdgeInsets.zero,
+          constraints: const BoxConstraints(
+            minWidth: 44,
+            minHeight: AppSizes.touchTarget,
+          ),
+          style: const ButtonStyle(
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
           icon: SignalAnimatedSurface(
             key: visualKey,
             duration: appPressAnimationDuration(context, pressed),
             decoration: BoxDecoration(
-              color: pressed
-                  ? AppPalette.of(context).composerControlPressed
-                  : Colors.transparent,
+              color: pressed ? activePressFill : baseFill,
               shape: BoxShape.circle,
+              border: highContrast
+                  ? Border.all(color: borderColor, width: 1)
+                  : null,
             ),
             child: SizedBox.square(
               dimension: AppSizes.iconControl,
@@ -12499,6 +13692,97 @@ class _ComposerGlassIconButton extends StatelessWidget {
           ),
         ),
         child: child,
+      ),
+    );
+  }
+}
+
+class _ComposerWellPillButton extends StatelessWidget {
+  const _ComposerWellPillButton({
+    this.buttonKey,
+    this.visualKey,
+    required this.tooltip,
+    required this.onPressed,
+    required this.child,
+    this.restFill,
+    this.pressedFill,
+    this.highContrastBorderColor,
+    this.maxWidth,
+    this.horizontalPadding = 12,
+  });
+
+  final Key? buttonKey;
+  final Key? visualKey;
+  final String tooltip;
+  final VoidCallback? onPressed;
+  final Widget child;
+  final Color? restFill;
+  final Color? pressedFill;
+  final Color? highContrastBorderColor;
+  final double? maxWidth;
+  final double horizontalPadding;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final highContrast = MediaQuery.highContrastOf(context);
+    final baseFill = restFill ?? palette.composerWellFill;
+    final activePressFill = pressedFill ?? palette.composerWellPressed;
+    final borderColor = highContrastBorderColor ?? palette.ink;
+    final radius = BorderRadius.circular(AppRadii.pill);
+    return Tooltip(
+      message: tooltip,
+      child: Semantics(
+        button: true,
+        enabled: onPressed != null,
+        label: tooltip,
+        child: SignalPressEffect(
+          enabled: onPressed != null,
+          builder: (context, pressed, child) => Material(
+            type: MaterialType.transparency,
+            child: InkWell(
+              key: buttonKey,
+              onTap: onPressed,
+              borderRadius: radius,
+              splashFactory: NoSplash.splashFactory,
+              highlightColor: Colors.transparent,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  minWidth: 44,
+                  minHeight: AppSizes.touchTarget,
+                  maxWidth: maxWidth ?? double.infinity,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 4,
+                    vertical: 6,
+                  ),
+                  child: SignalAnimatedSurface(
+                    key: visualKey,
+                    duration: appPressAnimationDuration(context, pressed),
+                    decoration: BoxDecoration(
+                      color: pressed ? activePressFill : baseFill,
+                      borderRadius: radius,
+                      border: highContrast
+                          ? Border.all(color: borderColor, width: 1)
+                          : null,
+                    ),
+                    child: SizedBox(
+                      height: AppSizes.iconControl,
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: horizontalPadding,
+                        ),
+                        child: Center(widthFactor: 1, child: child),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          child: child,
+        ),
       ),
     );
   }
@@ -12519,13 +13803,13 @@ class _ComposerIconButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final enabled = onPressed != null;
-    return _ComposerGlassIconButton(
+    return _ComposerWellCircleButton(
       visualKey: const ValueKey('composer-expand-visual'),
       tooltip: tooltip,
       onPressed: onPressed,
       child: SmartIcon(
         icon,
-        size: 20,
+        size: 18,
         color: enabled
             ? AppPalette.of(context).composerControlInk
             : AppPalette.of(context).inactive,
@@ -12545,17 +13829,46 @@ class _ComposerEffortButton extends StatelessWidget {
   final bool enabled;
   final VoidCallback onPressed;
 
+  bool get _elevated =>
+      effort == ClaudeEffortPreference.high ||
+      effort == ClaudeEffortPreference.xhigh ||
+      effort == ClaudeEffortPreference.max;
+
   @override
   Widget build(BuildContext context) {
-    return _ComposerGlassIconButton(
+    final palette = AppPalette.of(context);
+    final activeTint = enabled && _elevated;
+    final icon = switch (effort) {
+      ClaudeEffortPreference.automatic => PhosphorIconsRegular.sparkle,
+      ClaudeEffortPreference.low ||
+      ClaudeEffortPreference.medium => PhosphorIconsDuotone.sparkle,
+      ClaudeEffortPreference.high ||
+      ClaudeEffortPreference.xhigh ||
+      ClaudeEffortPreference.max => PhosphorIconsFill.sparkle,
+    };
+    final ink = !enabled
+        ? palette.inactive
+        : activeTint
+        ? palette.composerEffortActiveInk
+        : palette.composerControlInk;
+    return _ComposerWellCircleButton(
       buttonKey: const ValueKey('composer-effort-button'),
+      visualKey: const ValueKey('composer-effort-visual'),
       tooltip: '思考强度：${effort.label}',
       onPressed: enabled ? onPressed : null,
-      child: EffortGaugeIcon(
-        key: const ValueKey('composer-effort-visual'),
-        effort: effort,
-        enabled: enabled,
-      ),
+      restFill: activeTint
+          ? palette.composerEffortActiveFill
+          : palette.composerWellFill,
+      pressedFill: activeTint
+          ? Color.alphaBlend(
+              palette.composerWellPressed,
+              palette.composerEffortActiveFill,
+            )
+          : palette.composerWellPressed,
+      highContrastBorderColor: activeTint
+          ? palette.composerEffortActiveInk
+          : palette.ink,
+      child: SmartIcon(icon, size: 17, color: ink),
     );
   }
 }
@@ -12566,6 +13879,8 @@ class _ComposerModelButton extends StatelessWidget {
     required this.modelName,
     required this.selectedModel,
     this.selectedCodexModel,
+    required this.selectedCodexSpeed,
+    required this.compact,
     this.onPressed,
   });
 
@@ -12573,39 +13888,70 @@ class _ComposerModelButton extends StatelessWidget {
   final String? modelName;
   final ClaudeModelPreference selectedModel;
   final String? selectedCodexModel;
+  final CodexSpeedPreference selectedCodexSpeed;
+  final bool compact;
   final ValueChanged<BuildContext>? onPressed;
 
   @override
   Widget build(BuildContext context) {
-    final label = engine == SessionEngine.codex
+    final palette = AppPalette.of(context);
+    final enabled = onPressed != null;
+    final showFast =
+        engine == SessionEngine.codex &&
+        selectedCodexSpeed == CodexSpeedPreference.fast;
+    final ink = enabled ? palette.composerControlInk : palette.inactive;
+    final fullLabel = engine == SessionEngine.codex
         ? selectedCodexModel != null
               ? formatModelName(selectedCodexModel!)
               : modelName == null
-              ? '模型'
+              ? 'Codex'
               : formatModelName(modelName!)
         : selectedModel == ClaudeModelPreference.followComputer
         ? modelName == null
-              ? '模型'
+              ? 'Claude'
               : formatModelName(modelName!)
         : selectedModel.label;
-    return _ComposerGlassIconButton(
-      buttonKey: const ValueKey('composer-model-button'),
-      visualKey: const ValueKey('composer-model-visual'),
-      tooltip: '选择模型：$label',
-      onPressed: onPressed == null ? null : () => onPressed!(context),
-      child: Opacity(
-        opacity: onPressed == null ? 0.4 : 1,
-        child: Image.asset(
-          engine == SessionEngine.codex
-              ? 'assets/brands/openai-mark.png'
-              : 'assets/brands/claude-mark.png',
-          width: 21,
-          height: 21,
-          color: engine == SessionEngine.codex
-              ? AppPalette.of(context).composerControlInk
-              : null,
-          excludeFromSemantics: true,
-          filterQuality: FilterQuality.high,
+    final compactLabel = formatComposerModelLabel(
+      engine: engine,
+      modelName: modelName,
+      selectedCodexModel: selectedCodexModel,
+      selectedClaudeLabel: selectedModel == ClaudeModelPreference.followComputer
+          ? null
+          : selectedModel.label,
+    );
+    return Builder(
+      builder: (buttonContext) => _ComposerWellPillButton(
+        buttonKey: const ValueKey('composer-model-button'),
+        visualKey: const ValueKey('composer-model-visual'),
+        tooltip: '选择模型：$fullLabel${showFast ? ' · Fast' : ''}',
+        maxWidth: 126,
+        horizontalPadding: compact && showFast ? 5 : 11,
+        onPressed: onPressed == null ? null : () => onPressed!(buttonContext),
+        child: ExcludeSemantics(
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Text(
+                  compactLabel,
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: ink,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -0.1,
+                    height: 1,
+                  ),
+                ),
+              ),
+              if (showFast) ...[
+                const SizedBox(width: 4),
+                SmartIcon(PhosphorIconsFill.lightning, size: 12, color: ink),
+              ],
+            ],
+          ),
         ),
       ),
     );
@@ -12616,33 +13962,109 @@ class _ComposerPermissionButton extends StatelessWidget {
   const _ComposerPermissionButton({
     this.mode,
     this.sandboxMode,
+    this.compact = false,
     required this.enabled,
     required this.onPressed,
   });
 
   final PermissionMode? mode;
   final CodexSandboxMode? sandboxMode;
+  final bool compact;
   final bool enabled;
   final ValueChanged<BuildContext> onPressed;
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
     final danger =
         mode == PermissionMode.bypassPermissions ||
         sandboxMode == CodexSandboxMode.dangerFullAccess;
-    final icon = danger ? LucideIcons.shieldAlert : LucideIcons.shieldCheck;
+    final planOrReadOnly =
+        mode == PermissionMode.plan ||
+        sandboxMode == CodexSandboxMode.readOnly;
+    final icon = sandboxMode?.icon ?? mode?.icon ?? PhosphorIconsRegular.shieldCheck;
+    final shortLabel = switch (sandboxMode) {
+      CodexSandboxMode.readOnly => '只读',
+      CodexSandboxMode.dangerFullAccess => '完全',
+      CodexSandboxMode.workspaceWrite || null => switch (mode) {
+        PermissionMode.plan => '规划',
+        PermissionMode.bypassPermissions => '跳过',
+        _ => null,
+      },
+    };
     final label = sandboxMode?.label ?? mode?.label ?? '权限';
     final ink = !enabled
-        ? AppPalette.of(context).inactive
+        ? palette.inactive
         : danger
-        ? AppPalette.of(context).stop
-        : AppPalette.of(context).success;
-    return _ComposerGlassIconButton(
-      buttonKey: const ValueKey('permission-mode-chip'),
-      visualKey: const ValueKey('permission-mode-visual'),
-      tooltip: '访问权限：$label',
-      onPressed: enabled ? () => onPressed(context) : null,
-      child: SmartIcon(icon, size: AppIconSizes.control, color: ink),
+        ? palette.stop
+        : planOrReadOnly
+        ? palette.composerPlanInk
+        : palette.composerControlInk;
+    final restFill = !enabled
+        ? palette.composerWellFill
+        : danger
+        ? palette.composerDangerFill
+        : planOrReadOnly
+        ? palette.composerPlanFill
+        : palette.composerWellFill;
+    final pressedFill = !enabled
+        ? palette.composerWellPressed
+        : (danger || planOrReadOnly)
+        ? Color.alphaBlend(palette.composerWellPressed, restFill)
+        : palette.composerWellPressed;
+    final borderColor = !enabled
+        ? palette.inactive
+        : danger
+        ? palette.stop
+        : planOrReadOnly
+        ? palette.composerPlanInk
+        : palette.ink;
+    final showPillLabel = shortLabel != null && !compact;
+    if (showPillLabel) {
+      return Builder(
+        builder: (buttonContext) => _ComposerWellPillButton(
+          buttonKey: const ValueKey('permission-mode-chip'),
+          visualKey: const ValueKey('permission-mode-visual'),
+          tooltip: '访问权限：$label',
+          horizontalPadding: 10,
+          restFill: restFill,
+          pressedFill: pressedFill,
+          highContrastBorderColor: borderColor,
+          onPressed: enabled ? () => onPressed(buttonContext) : null,
+          child: ExcludeSemantics(
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SmartIcon(icon, size: 16, color: ink),
+                const SizedBox(width: 4),
+                Text(
+                  shortLabel,
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TextStyle(
+                    color: ink,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    height: 1,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+    return Builder(
+      builder: (buttonContext) => _ComposerWellCircleButton(
+        buttonKey: const ValueKey('permission-mode-chip'),
+        visualKey: const ValueKey('permission-mode-visual'),
+        tooltip: '访问权限：$label',
+        restFill: restFill,
+        pressedFill: pressedFill,
+        highContrastBorderColor: borderColor,
+        onPressed: enabled ? () => onPressed(buttonContext) : null,
+        child: SmartIcon(icon, size: 17, color: ink),
+      ),
     );
   }
 }
@@ -12651,13 +14073,17 @@ class _ComposerContextIndicator extends StatelessWidget {
   const _ComposerContextIndicator({
     required this.contextWindow,
     required this.remainingContext,
+    required this.showRing,
   });
 
   final int? contextWindow;
   final int remainingContext;
+  final bool showRing;
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppPalette.of(context);
+    final highContrast = MediaQuery.highContrastOf(context);
     final hasWindow = contextWindow != null && contextWindow! > 0;
     final fraction = hasWindow
         ? (remainingContext / contextWindow!).clamp(0.0, 1.0)
@@ -12670,9 +14096,36 @@ class _ComposerContextIndicator extends StatelessWidget {
         ? '上下文剩余 ${_formatTokenCount(remainingContext)} / ${_formatTokenCount(contextWindow!)}，$shortLabel'
         : '上下文剩余 ${_formatTokenCount(remainingContext)}';
     final lowRemaining = fraction != null && fraction <= 0.15;
-    final readoutColor = lowRemaining
-        ? AppPalette.of(context).warning
-        : AppPalette.of(context).muted;
+    final readoutColor = lowRemaining ? palette.warning : palette.muted;
+    final content = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (showRing) ...[
+          SizedBox.square(
+            dimension: 14.5,
+            child: CircularProgressIndicator(
+              value: usedFraction,
+              strokeWidth: 2,
+              strokeCap: StrokeCap.round,
+              backgroundColor: palette.line,
+              color: lowRemaining ? palette.warning : palette.inactive,
+            ),
+          ),
+          const SizedBox(width: 5),
+        ],
+        RollingNumber(
+          text: shortLabel,
+          value: fraction ?? remainingContext,
+          reserve: fraction == null ? null : '888%',
+          style: TextStyle(
+            color: readoutColor,
+            fontSize: 11.5,
+            fontWeight: FontWeight.w600,
+            height: 1,
+          ),
+        ),
+      ],
+    );
     return Tooltip(
       message: fullLabel,
       child: Semantics(
@@ -12681,34 +14134,22 @@ class _ComposerContextIndicator extends StatelessWidget {
           child: SizedBox(
             key: const ValueKey('composer-context-indicator'),
             height: AppSizes.touchTarget,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                SizedBox.square(
-                  dimension: 16,
-                  child: CircularProgressIndicator(
-                    value: usedFraction,
-                    strokeWidth: 2,
-                    strokeCap: StrokeCap.round,
-                    backgroundColor: AppPalette.of(context).line,
-                    color: lowRemaining
-                        ? AppPalette.of(context).warning
-                        : AppPalette.of(context).inactive,
-                  ),
+            child: Center(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: lowRemaining ? palette.statusWarnSoft : null,
+                  borderRadius: BorderRadius.circular(AppRadii.pill),
+                  border: lowRemaining && highContrast
+                      ? Border.all(color: palette.warning, width: 1)
+                      : null,
                 ),
-                const SizedBox(width: 6),
-                Text(
-                  shortLabel,
-                  maxLines: 1,
-                  style: TextStyle(
-                    color: readoutColor,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    height: 1,
-                    fontFeatures: const [FontFeature.tabularFigures()],
-                  ),
+                child: Padding(
+                  padding: lowRemaining
+                      ? const EdgeInsets.symmetric(horizontal: 8, vertical: 6)
+                      : const EdgeInsets.symmetric(horizontal: 2),
+                  child: content,
                 ),
-              ],
+              ),
             ),
           ),
         ),
@@ -12854,20 +14295,20 @@ extension PermissionModePresentation on PermissionMode {
   };
 
   IconData get icon => switch (this) {
-    PermissionMode.manual => LucideIcons.shield,
-    PermissionMode.acceptEdits => LucideIcons.pencil,
-    PermissionMode.auto => LucideIcons.sparkles,
-    PermissionMode.dontAsk => LucideIcons.ban,
-    PermissionMode.plan => LucideIcons.route,
-    PermissionMode.bypassPermissions => LucideIcons.triangleAlert,
+    PermissionMode.manual => PhosphorIconsRegular.shieldCheck,
+    PermissionMode.acceptEdits => PhosphorIconsRegular.pencilSimpleLine,
+    PermissionMode.auto => PhosphorIconsRegular.shield,
+    PermissionMode.dontAsk => PhosphorIconsRegular.prohibit,
+    PermissionMode.plan => PhosphorIconsRegular.compass,
+    PermissionMode.bypassPermissions => PhosphorIconsFill.shieldWarning,
   };
 }
 
 extension CodexSandboxModePresentation on CodexSandboxMode {
   IconData get icon => switch (this) {
-    CodexSandboxMode.readOnly => LucideIcons.eye,
-    CodexSandboxMode.workspaceWrite => LucideIcons.pencil,
-    CodexSandboxMode.dangerFullAccess => LucideIcons.triangleAlert,
+    CodexSandboxMode.readOnly => PhosphorIconsRegular.eye,
+    CodexSandboxMode.workspaceWrite => PhosphorIconsRegular.pencilSimpleLine,
+    CodexSandboxMode.dangerFullAccess => PhosphorIconsFill.shieldWarning,
   };
 }
 
@@ -12883,7 +14324,7 @@ Future<void> showPermissionModePicker(
     scrollContent: false,
     builder: (sheetContext) => ConversationOptionSheet<PermissionMode>(
       title: 'Claude Code 权限模式',
-      detail: '决定文件修改和命令执行是否需要确认。',
+      detail: '当前对话',
       selected: selected,
       options: [
         for (final item in PermissionMode.values)
@@ -12896,45 +14337,29 @@ Future<void> showPermissionModePicker(
                     !allowBypassPermissions
                 ? '电脑端尚未允许跳过权限检查'
                 : item.description,
-            group: item == PermissionMode.bypassPermissions ? '跳过检查' : '执行方式',
+            separate: item == PermissionMode.bypassPermissions,
             enabled:
                 item != PermissionMode.bypassPermissions ||
                 allowBypassPermissions,
             danger: item == PermissionMode.bypassPermissions,
-            leading: SmartIcon(item.icon, size: AppIconSizes.control),
+            plan: item == PermissionMode.plan,
+            icon: item.icon,
+            confirmation: item == PermissionMode.bypassPermissions &&
+                    allowBypassPermissions
+                ? const ConversationPickerConfirmation(
+                    title: '跳过当前对话的全部权限检查',
+                    description:
+                        'Claude Code 将能直接修改文件和执行命令。此设置仅作用于当前对话，切换或新建对话后不会沿用。',
+                    scope: '仅作用于当前对话',
+                    action: '按住开启',
+                  )
+                : null,
           ),
       ],
     ),
   );
 
   if (mode == null || !context.mounted) return;
-  if (mode == PermissionMode.bypassPermissions) {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      animationStyle: appOverlayAnimationStyle(context),
-      builder: (dialogContext) => AppDialog(
-        title: const Text('当前对话跳过权限检查'),
-        content: const Text(
-          'Claude Code 将能直接修改文件和执行命令。此设置仅作用于当前对话，切换或新建对话后不会沿用。',
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            style: FilledButton.styleFrom(
-              backgroundColor: AppPalette.of(context).stop,
-              foregroundColor: AppPalette.of(context).onStop,
-            ),
-            child: const Text('对当前对话开启'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true) return;
-  }
   onSelected(mode);
 }
 
@@ -12950,7 +14375,8 @@ Future<void> showCodexSandboxModePicker(
     scrollContent: false,
     builder: (sheetContext) => ConversationOptionSheet<CodexSandboxMode>(
       title: 'Codex 沙箱模式',
-      detail: '所选模式在当前对话沿用。Codex 执行中不会弹出权限审批。',
+      detail: '当前对话',
+      footer: 'Codex 执行时不会弹出权限审批',
       selected: selected,
       options: [
         for (final item in modes)
@@ -12959,42 +14385,26 @@ Future<void> showCodexSandboxModePicker(
             id: 'codex-sandbox-${item.wireName}',
             title: item.label,
             description: item.description,
-            group: item == CodexSandboxMode.dangerFullAccess
-                ? '不限制访问'
-                : '限制访问范围',
+            separate: item == CodexSandboxMode.dangerFullAccess,
             danger: item == CodexSandboxMode.dangerFullAccess,
-            leading: SmartIcon(item.icon, size: AppIconSizes.control),
+            plan: item == CodexSandboxMode.readOnly,
+            icon: item.icon,
+            confirmation: item == CodexSandboxMode.dangerFullAccess &&
+                    item != selected
+                ? const ConversationPickerConfirmation(
+                    title: '当前对话使用完全访问',
+                    description:
+                        'Codex 将能访问工作区外的文件和命令。之后的消息沿用此模式，可随时在沙箱模式中切换。',
+                    scope: '当前对话后续消息沿用',
+                    action: '按住使用完全访问',
+                  )
+                : null,
           ),
       ],
     ),
   );
 
   if (mode == null || !context.mounted) return;
-  if (mode == CodexSandboxMode.dangerFullAccess && mode != selected) {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      animationStyle: appOverlayAnimationStyle(context),
-      builder: (dialogContext) => AppDialog(
-        title: const Text('当前对话使用完全访问'),
-        content: const Text('Codex 将能访问工作区外的文件和命令。之后的消息沿用此模式，可随时在沙箱模式中切换。'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('取消'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            style: FilledButton.styleFrom(
-              backgroundColor: AppPalette.of(context).stop,
-              foregroundColor: AppPalette.of(context).onStop,
-            ),
-            child: const Text('使用完全访问'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true) return;
-  }
   onSelected(mode);
 }
 
@@ -13020,15 +14430,21 @@ class CommandSuggestions extends StatelessWidget {
   const CommandSuggestions({
     super.key,
     required this.commands,
+    this.commandEntries = const {},
+    this.engine = SessionEngine.claude,
     required this.loading,
+    this.query = '',
     this.failed = false,
     this.onRefresh,
-    this.maxHeight = 292,
+    this.maxHeight = 328,
     required this.onSelected,
   });
 
   final List<String> commands;
+  final Map<String, CommandCatalogEntry> commandEntries;
+  final SessionEngine engine;
   final bool loading;
+  final String query;
   final bool failed;
   final VoidCallback? onRefresh;
   final double maxHeight;
@@ -13037,102 +14453,377 @@ class CommandSuggestions extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    return Container(
+    final hasResults = commands.isNotEmpty;
+    final groups = <CommandSource, List<String>>{};
+    for (final source in CommandSource.values) {
+      final items = commands.where((name) {
+        return (commandEntries[name]?.source ?? CommandSource.unknown) == source;
+      }).toList();
+      if (items.isNotEmpty) groups[source] = items;
+    }
+    final statusTitle = loading
+        ? '正在获取指令'
+        : failed
+        ? '指令获取失败，请刷新重试'
+        : query.isEmpty
+        ? '暂无可用指令'
+        : '没有匹配的指令';
+    final statusDetail = loading
+        ? '正在同步当前会话的可用指令。'
+        : failed
+        ? '检查电脑端连接后重新获取。'
+        : query.isEmpty
+        ? '电脑端尚未提供指令，可以稍后刷新。'
+        : '换个关键词，或删除 / 后的内容查看全部。';
+    final statusColor = failed && !loading ? palette.danger : palette.muted;
+    return ConstrainedBox(
       key: const ValueKey('command-suggestions'),
-      padding: const EdgeInsets.symmetric(vertical: 6),
-      decoration: BoxDecoration(
-        color: palette.surfaceElevated,
-        borderRadius: BorderRadius.circular(AppRadii.control),
-        border: Border.all(color: palette.line),
-      ),
-      child: ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: maxHeight),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (onRefresh != null)
-              Padding(
-                padding: const EdgeInsets.only(left: 16, right: 4),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        failed ? '指令获取失败，请刷新重试' : '电脑端指令',
-                        style: TextStyle(
-                          color: failed ? palette.danger : palette.muted,
-                          fontSize: 12,
+      constraints: BoxConstraints(maxHeight: maxHeight),
+      child: ChatGlass(
+        translucent: false,
+        shape: const RoundedSuperellipseBorder(
+          borderRadius: BorderRadius.all(Radius.circular(AppRadii.overlay)),
+        ),
+        child: Material(
+          color: Colors.transparent,
+          child: LayoutBuilder(
+            builder: (context, constraints) => Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 2, 8, 2),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          '快捷指令',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: palette.ink,
+                            fontSize: 17,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      Icon(
+                        PhosphorIconsRegular.desktop,
+                        size: 15,
+                        color: palette.muted,
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        engine == SessionEngine.codex ? 'Codex' : 'Claude',
+                        style: TextStyle(color: palette.muted, fontSize: 11.5),
+                      ),
+                      if (onRefresh != null)
+                        IconButton(
+                          tooltip: '刷新指令',
+                          onPressed: loading ? null : onRefresh,
+                          constraints: const BoxConstraints.tightFor(
+                            width: AppSizes.touchTarget,
+                            height: AppSizes.touchTarget,
+                          ),
+                          icon: Icon(
+                            PhosphorIconsRegular.arrowsClockwise,
+                            size: 20,
+                            color: loading ? palette.inactive : palette.muted,
+                          ),
+                        )
+                      else
+                        const SizedBox(height: AppSizes.touchTarget, width: 12),
+                    ],
+                  ),
+                ),
+                Flexible(
+                  child: CustomScrollView(
+                    primary: false,
+                    shrinkWrap: true,
+                    slivers: [
+                      if (!hasResults)
+                        SliverToBoxAdapter(
+                          child: Semantics(
+                            liveRegion: true,
+                            child: Padding(
+                              padding: const EdgeInsets.all(AppSpacing.lg),
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  if (loading &&
+                                      !MediaQuery.disableAnimationsOf(context))
+                                    SizedBox.square(
+                                      dimension: AppIconSizes.control,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 1.8,
+                                        color: palette.muted,
+                                        semanticsLabel: '正在获取指令',
+                                      ),
+                                    )
+                                  else
+                                    Icon(
+                                      loading
+                                          ? PhosphorIconsRegular.arrowsClockwise
+                                          : failed
+                                          ? PhosphorIconsRegular.wifiSlash
+                                          : PhosphorIconsRegular
+                                                .magnifyingGlass,
+                                      size: AppIconSizes.control,
+                                      color: statusColor,
+                                    ),
+                                  const SizedBox(width: AppSpacing.sm),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          statusTitle,
+                                          style: TextStyle(
+                                            color: statusColor,
+                                            fontSize: 14,
+                                            fontWeight: FontWeight.w600,
+                                            height: 1.4,
+                                          ),
+                                        ),
+                                        const SizedBox(height: AppSpacing.xxs),
+                                        Text(
+                                          statusDetail,
+                                          style: TextStyle(
+                                            color: palette.muted,
+                                            fontSize: 12,
+                                            height: 1.5,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        )
+                      else
+                        for (final group in groups.entries) ...[
+                          SliverToBoxAdapter(
+                            child: _groupHeader(
+                              context,
+                              group.key,
+                              group.value.length,
+                              separated: group.key != groups.keys.first,
+                            ),
+                          ),
+                          SliverPadding(
+                            padding: const EdgeInsets.symmetric(horizontal: 12),
+                            sliver: SliverList.builder(
+                              itemCount: group.value.length,
+                              itemBuilder: (context, index) => _commandRow(
+                                context,
+                                group.value[index],
+                                group.key,
+                              ),
+                            ),
+                          ),
+                        ],
+                    ],
+                  ),
+                ),
+                if (hasResults && constraints.maxHeight >= 160)
+                  Container(
+                    width: double.infinity,
+                    decoration: BoxDecoration(
+                      color: palette.surface,
+                      border: Border(
+                        top: BorderSide(
+                          color: palette.line,
+                          width: MediaQuery.highContrastOf(context) ? 1 : 0.5,
                         ),
                       ),
                     ),
-                    IconButton(
-                      tooltip: '刷新指令',
-                      onPressed: loading ? null : onRefresh,
-                      icon: const SmartIcon(
-                        LucideIcons.refreshCw,
-                        size: AppIconSizes.control,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 20,
+                      vertical: 8,
+                    ),
+                    child: Semantics(
+                      liveRegion: failed,
+                      child: Text(
+                        failed
+                            ? '刷新失败，当前显示上次结果'
+                            : loading
+                            ? '正在刷新，当前列表仍可点选'
+                            : '点选填入，发送后执行',
+                        style: TextStyle(
+                          color: failed ? palette.danger : palette.muted,
+                          fontSize: 11,
+                          height: 1.4,
+                        ),
                       ),
                     ),
-                  ],
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _groupHeader(
+    BuildContext context,
+    CommandSource source,
+    int count, {
+    required bool separated,
+  }) {
+    final palette = AppPalette.of(context);
+    final title = switch (source) {
+      CommandSource.builtin => '内置工具',
+      CommandSource.skill => 'Skills',
+      CommandSource.unknown => '其他指令',
+    };
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 20),
+      constraints: const BoxConstraints(minHeight: 28),
+      decoration: separated
+          ? BoxDecoration(
+              border: Border(top: BorderSide(color: palette.line, width: 0.5)),
+            )
+          : null,
+      padding: EdgeInsets.only(top: separated ? 6 : 2, bottom: 2),
+      child: Semantics(
+        header: true,
+        child: Row(
+          children: [
+            Icon(
+              source == CommandSource.skill
+                  ? PhosphorIconsRegular.puzzlePiece
+                  : PhosphorIconsRegular.terminalWindow,
+              size: 14,
+              color: palette.muted,
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                title,
+                style: TextStyle(
+                  color: palette.muted,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
-            Flexible(
-              child: loading
-                  ? Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 12,
-                      ),
-                      child: Row(
-                        children: [
-                          SizedBox.square(
-                            dimension: 16,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 1.8,
-                              color: palette.accent,
-                            ),
-                          ),
-                          const SizedBox(width: 10),
-                          Text(
-                            '正在获取指令',
-                            style: TextStyle(color: palette.muted),
-                          ),
-                        ],
-                      ),
-                    )
-                  : commands.isEmpty
-                  ? Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 12,
-                      ),
-                      child: Text(
-                        failed ? '点击刷新重新获取电脑端指令' : '没有匹配的指令',
-                        style: TextStyle(color: palette.muted),
-                      ),
-                    )
-                  : ListView.builder(
-                      shrinkWrap: true,
-                      padding: EdgeInsets.zero,
-                      itemCount: commands.length,
-                      itemBuilder: (context, index) {
-                        final command = commands[index];
-                        return ListTile(
-                          dense: true,
-                          visualDensity: VisualDensity.compact,
-                          leading: Text(
-                            '/',
-                            style: TextStyle(
-                              color: palette.accent,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          title: Text(command),
-                          onTap: () => onSelected(command),
-                        );
-                      },
-                    ),
+            ),
+            Text(
+              '$count ${query.isEmpty ? '项' : '个匹配'}',
+              style: TextStyle(color: palette.muted, fontSize: 10),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _commandRow(
+    BuildContext context,
+    String command,
+    CommandSource source,
+  ) {
+    final palette = AppPalette.of(context);
+    final detail = commandEntries[command]?.description ?? '';
+    final description = detail.isNotEmpty
+        ? detail
+        : switch (source) {
+            CommandSource.builtin => '电脑端内置工具',
+            CommandSource.skill => '扩展技能',
+            CommandSource.unknown => '电脑端指令',
+          };
+    final icon = source == CommandSource.skill
+        ? PhosphorIconsRegular.puzzlePiece
+        : source == CommandSource.builtin && command == 'compact'
+        ? PhosphorIconsRegular.arrowsInLineVertical
+        : source == CommandSource.builtin && command == 'review'
+        ? PhosphorIconsRegular.gitDiff
+        : PhosphorIconsRegular.terminalWindow;
+    final nameStyle = TextStyle(
+      color: palette.ink,
+      fontFamily: AppTypography.codeFontFamily,
+      fontFamilyFallback: AppTypography.codeFontFamilyFallback,
+      fontSize: 13,
+      fontWeight: FontWeight.w500,
+      height: 1.3,
+    );
+    return Tooltip(
+      message: '/$command\n$description',
+      excludeFromSemantics: true,
+      child: Semantics(
+        button: true,
+        label: '填入 /$command，$description',
+        onTap: () => onSelected(command),
+        excludeSemantics: true,
+        child: InkWell(
+          key: ValueKey('command-option-$command'),
+          borderRadius: BorderRadius.circular(10),
+          canRequestFocus: false,
+          onTap: () => onSelected(command),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: AppSizes.touchTarget),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              child: Row(
+                children: [
+                  Container(
+                    width: 32,
+                    height: 32,
+                    decoration: BoxDecoration(
+                      color: palette.iconAccent.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(icon, size: 21, color: palette.iconAccent),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Text(
+                              '/',
+                              style: nameStyle.copyWith(
+                                color: palette.iconAccent,
+                              ),
+                            ),
+                            Flexible(
+                              child: Text(
+                                command,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: nameStyle,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          description,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: palette.muted,
+                            fontSize: 11,
+                            height: 1.4,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Icon(
+                    PhosphorIconsRegular.arrowElbowDownLeft,
+                    size: 17,
+                    color: palette.muted,
+                  ),
+                ],
+              ),
+            ),
+          ),
         ),
       ),
     );
@@ -13239,22 +14930,35 @@ class ScanCorner extends StatelessWidget {
 }
 
 class AppBackground extends StatelessWidget {
-  const AppBackground({super.key, required this.child});
+  const AppBackground({
+    super.key,
+    required this.child,
+    this.customWallpaper = false,
+  });
 
   final Widget child;
+  final bool customWallpaper;
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
+    final wallpaper = WallpaperScope.maybeOf(context);
+    final content = RepaintBoundary(
+      child: _KeyboardResizeBody(child: BackdropGroup(child: child)),
+    );
     return Scaffold(
       resizeToAvoidBottomInset: false,
       backgroundColor: palette.paper,
-      body: ChatBackdrop(
-        key: const ValueKey('chat-background-layer'),
-        child: RepaintBoundary(
-          child: _KeyboardResizeBody(child: BackdropGroup(child: child)),
-        ),
-      ),
+      body: wallpaper != null
+          ? WallpaperBackground(
+              wallpaper: customWallpaper ? wallpaper.value : null,
+              store: wallpaper.store,
+              child: content,
+            )
+          : ChatBackdrop(
+              key: const ValueKey('chat-background-layer'),
+              child: content,
+            ),
     );
   }
 }
@@ -13299,7 +15003,11 @@ Future<T?> showAppOptionPicker<T>(
       requestFocus: requestFocus,
       builder: (sheetContext) => AppSheetSurface(
         lens: true,
-        padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+        radius: AppRadii.pickerTray,
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppRadii.pickerTrayInset,
+          vertical: AppRadii.pickerTrayInset,
+        ),
         child: builder(sheetContext),
       ),
     );
@@ -13441,25 +15149,20 @@ class AppSheetSurface extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final effectiveBorderRadius = borderRadius ?? BorderRadius.circular(radius);
-    final content = Material(
+    return ChatGlass(
+      translucent: lens,
+      fillOpacity: lens ? AppPalette.pickerGlassOpacity : null,
+      material: lens
+          ? ChatGlassMaterial.staticClearRim
+          : ChatGlassMaterial.frosted,
+      shape: RoundedSuperellipseBorder(borderRadius: effectiveBorderRadius),
+      child: Material(
         type: MaterialType.transparency,
         child: Padding(
           padding: padding,
           child: SizedBox(width: double.infinity, child: child),
         ),
-    );
-    Widget surface(bool settled, Widget content) => ChatGlass(
-      translucent: lens && settled,
-      fillOpacity: 0.94,
-      shape: RoundedSuperellipseBorder(borderRadius: effectiveBorderRadius),
-      child: content,
-    );
-    final animation = ModalRoute.of(context)?.animation;
-    if (!lens || animation == null) return surface(true, content);
-    return AnimatedBuilder(
-      animation: animation,
-      child: content,
-      builder: (context, child) => surface(animation.isCompleted, child!),
+      ),
     );
   }
 }

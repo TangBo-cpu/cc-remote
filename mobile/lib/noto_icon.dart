@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import 'signal_console_theme.dart';
 
@@ -101,75 +100,7 @@ class NotoIcon extends StatelessWidget {
   }
 }
 
-/// 查表：Lucide 图标 → Noto 彩色字形。没有对应项时返回 null。
-NotoGlyph? notoGlyphFor(IconData? icon) => switch (icon) {
-  LucideIcons.archive => NotoGlyph.archive,
-  LucideIcons.arrowLeftRight => NotoGlyph.arrowLeftRight,
-  LucideIcons.arrowUpRight => NotoGlyph.arrowUpRight,
-  LucideIcons.ban => NotoGlyph.ban,
-  LucideIcons.bell => NotoGlyph.bell,
-  LucideIcons.blocks => NotoGlyph.blocks,
-  LucideIcons.brain => NotoGlyph.brain,
-  LucideIcons.calendarX => NotoGlyph.calendarX,
-  LucideIcons.camera => NotoGlyph.camera,
-  LucideIcons.check => NotoGlyph.check,
-  LucideIcons.circleAlert => NotoGlyph.circleAlert,
-  LucideIcons.circleCheck => NotoGlyph.circleCheck,
-  LucideIcons.circlePause => NotoGlyph.circlePause,
-  LucideIcons.cloudOff => NotoGlyph.cloudOff,
-  LucideIcons.copy => NotoGlyph.copy,
-  LucideIcons.cpu => NotoGlyph.cpu,
-  LucideIcons.diamond => NotoGlyph.diamond,
-  LucideIcons.eye => NotoGlyph.eye,
-  LucideIcons.feather => NotoGlyph.feather,
-  LucideIcons.file => NotoGlyph.file,
-  LucideIcons.fileText => NotoGlyph.fileText,
-  LucideIcons.folder => NotoGlyph.folder,
-  LucideIcons.folderOpen => NotoGlyph.folderOpen,
-  LucideIcons.globe => NotoGlyph.globe,
-  LucideIcons.image => NotoGlyph.image,
-  LucideIcons.link => NotoGlyph.link,
-  LucideIcons.lockKeyhole => NotoGlyph.lockKeyhole,
-  LucideIcons.monitor => NotoGlyph.monitor,
-  LucideIcons.monitorSmartphone => NotoGlyph.monitorSmartphone,
-  LucideIcons.moonStar => NotoGlyph.moonStar,
-  LucideIcons.package => NotoGlyph.packageBox,
-  LucideIcons.pause => NotoGlyph.pause,
-  LucideIcons.pencil => NotoGlyph.pencil,
-  LucideIcons.play => NotoGlyph.play,
-  LucideIcons.plus => NotoGlyph.plus,
-  LucideIcons.qrCode => NotoGlyph.qrCode,
-  LucideIcons.route => NotoGlyph.route,
-  LucideIcons.search => NotoGlyph.search,
-  LucideIcons.settings => NotoGlyph.settings,
-  LucideIcons.shield => NotoGlyph.shield,
-  LucideIcons.slidersHorizontal => NotoGlyph.slidersHorizontal,
-  LucideIcons.smartphone => NotoGlyph.smartphone,
-  LucideIcons.sparkle => NotoGlyph.sparkle,
-  LucideIcons.sparkles => NotoGlyph.sparkles,
-  LucideIcons.sun => NotoGlyph.sun,
-  LucideIcons.sunMoon => NotoGlyph.sunMoon,
-  LucideIcons.trash2 => NotoGlyph.trash2,
-  LucideIcons.triangleAlert => NotoGlyph.triangleAlert,
-  LucideIcons.type => NotoGlyph.type,
-  LucideIcons.uploadCloud => NotoGlyph.uploadCloud,
-  LucideIcons.user => NotoGlyph.user,
-  LucideIcons.wrench => NotoGlyph.wrench,
-  _ => null,
-};
-
-class ChatIconTheme extends InheritedTheme {
-  const ChatIconTheme({super.key, required super.child});
-
-  @override
-  Widget wrap(BuildContext context, Widget child) =>
-      ChatIconTheme(child: child);
-
-  @override
-  bool updateShouldNotify(ChatIconTheme oldWidget) => false;
-}
-
-/// 优先使用 Noto 彩色字形；聊天页的操作符号和状态保留清晰轮廓。
+/// 功能图标沿用调用方的字形和语义色，统一由 IconTheme 处理禁用态。
 class SmartIcon extends StatelessWidget {
   const SmartIcon(
     this.icon, {
@@ -186,44 +117,6 @@ class SmartIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final palette = AppPalette.of(context);
-    final iconTheme = IconTheme.of(context);
-    final requestedColor = color ?? iconTheme.color;
-    final chat =
-        context.dependOnInheritedWidgetOfExactType<ChatIconTheme>() != null;
-    final buttonForeground =
-        requestedColor == palette.onCta || requestedColor == palette.onStop;
-    final semanticColor =
-        requestedColor == palette.danger ||
-        requestedColor == palette.warning ||
-        requestedColor == palette.success;
-    final alpha = requestedColor == palette.inactive
-        ? 0.4
-        : requestedColor?.a ?? 1.0;
-    final glyph =
-        chat && (icon == LucideIcons.plus || buttonForeground || semanticColor)
-        ? null
-        : notoGlyphFor(icon);
-    if (glyph != null) {
-      return NotoIcon(
-        glyph,
-        size: size ?? iconTheme.size ?? AppIconSizes.control,
-        semanticLabel: semanticLabel,
-        opacity: alpha * (iconTheme.opacity ?? 1),
-      );
-    }
-    final neutral =
-        requestedColor == null ||
-        (requestedColor.r == requestedColor.g &&
-            requestedColor.g == requestedColor.b);
-    // 实心按钮仍用配对前景色，避免彩色线条在按钮底色上失去对比。
-    return Icon(
-      icon,
-      size: size,
-      color: neutral && !buttonForeground
-          ? palette.iconAccent.withValues(alpha: alpha)
-          : requestedColor,
-      semanticLabel: semanticLabel,
-    );
+    return Icon(icon, size: size, color: color, semanticLabel: semanticLabel);
   }
 }

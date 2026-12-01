@@ -2,7 +2,6 @@ import 'package:cc_remote/codex_model_picker.dart';
 import 'package:cc_remote/chat_surfaces.dart';
 import 'package:cc_remote/data/permission_mode.dart';
 import 'package:cc_remote/data/remote_models.dart';
-import 'package:cc_remote/effort_gauge.dart';
 import 'package:cc_remote/effort_preference.dart';
 import 'package:cc_remote/main.dart';
 import 'package:cc_remote/model_preference.dart';
@@ -11,6 +10,7 @@ import 'package:cc_remote/signal_console_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:phosphor_icons/phosphor_icons.dart';
 
 void main() {
   testWidgets('glass stays readable when scrolling or using high contrast', (
@@ -113,13 +113,15 @@ void main() {
       await tester.pumpAndSettle();
       final controls = [
         'composer-expand-button',
-        'composer-effort-button',
         'composer-model-button',
+        'composer-effort-button',
         'permission-mode-chip',
         'composer-primary-action',
       ].map((key) => find.byKey(ValueKey(key))).toList();
       for (var i = 0; i < controls.length; i++) {
-        expect(tester.getSize(controls[i]), const Size.square(48));
+        final size = tester.getSize(controls[i]);
+        expect(size.width, greaterThanOrEqualTo(44));
+        expect(size.height, AppSizes.touchTarget);
         if (i > 0) {
           expect(
             tester.getCenter(controls[i]).dx,
@@ -130,31 +132,45 @@ void main() {
       final plus = tester.widget<SmartIcon>(
         find.descendant(of: controls.first, matching: find.byType(SmartIcon)),
       );
-      expect(plus.size, 20);
-      final gauge = tester.widget<EffortGaugeIcon>(
+      expect(plus.icon, PhosphorIconsRegular.plus);
+      expect(plus.size, 18);
+      final effortSurface = tester.widget<SignalAnimatedSurface>(
         find.byKey(const ValueKey('composer-effort-visual')),
       );
-      expect(gauge.effort, ClaudeEffortPreference.xhigh);
+      final palette = AppPalette.of(tester.element(controls[2]));
+      expect(
+        (effortSurface.decoration as BoxDecoration).color,
+        palette.composerEffortActiveFill,
+      );
+      expect(
+        find.descendant(
+          of: find.byKey(const ValueKey('composer-effort-visual')),
+          matching: find.byIcon(PhosphorIconsFill.sparkle),
+        ),
+        findsOneWidget,
+      );
       expect(
         tester.widget<ChatGlass>(find.byKey(const ValueKey('composer'))).shape,
         isA<RoundedSuperellipseBorder>(),
       );
-      await tester.tap(controls[2]);
+      await tester.tap(controls[1]);
       await tester.pumpAndSettle();
       expect(find.text('选择 Codex 模型'), findsOneWidget);
       final card = tester.widget<DecoratedBox>(
         find
             .descendant(
-              of: find.byKey(const ValueKey('codex-model-option-follow')),
+              of: find.byKey(const ValueKey('codex-model-option-model-test')),
               matching: find.byType(DecoratedBox),
             )
             .first,
       );
-      final border = (card.decoration as BoxDecoration).border! as Border;
+      final decoration = card.decoration as ShapeDecoration;
+      expect(decoration.color, palette.pickerRaised);
       expect(
-        border.top.color.a,
-        lessThan(brightness == Brightness.dark ? 0.04 : 0.2),
+        (decoration.shape as RoundedSuperellipseBorder).side,
+        BorderSide.none,
       );
+      expect(decoration.shadows, hasLength(2));
       await tester.tap(find.byTooltip('关闭选择器'));
       await tester.pumpAndSettle();
       await tester.tap(controls[3]);
@@ -210,11 +226,38 @@ void main() {
       await tester.pump(const Duration(milliseconds: 10));
       final surface = find.byType(AppSheetSurface);
       final early = tester.getRect(surface);
-      final glass = find.descendant(of: surface, matching: find.byType(ChatGlass));
-      expect(tester.widget<ChatGlass>(glass).translucent, isFalse);
+      final glass = find.descendant(
+        of: surface,
+        matching: find.byType(ChatGlass),
+      );
+      final openingGlass = tester.widget<ChatGlass>(glass);
+      void expectStaticSurface() {
+        expect(tester.widget<ChatGlass>(glass), same(openingGlass));
+        final activeFilters = tester
+            .widgetList<BackdropFilter>(
+              find.descendant(of: glass, matching: find.byType(BackdropFilter)),
+            )
+            .where((filter) => filter.enabled);
+        expect(activeFilters, isEmpty);
+        final fill = tester
+            .widgetList<DecoratedBox>(
+              find.descendant(of: glass, matching: find.byType(DecoratedBox)),
+            )
+            .map((widget) => widget.decoration)
+            .whereType<ShapeDecoration>()
+            .first;
+        expect(fill.color!.a, closeTo(AppPalette.pickerGlassOpacity, 0.001));
+      }
+
+      expectStaticSurface();
+      for (var frame = 0; frame < 8; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(tester.widget<ChatGlass>(glass), same(openingGlass));
+      }
+      expect(tester.getRect(surface).width, greaterThan(early.width));
       await tester.pumpAndSettle();
       final settled = tester.getRect(surface);
-      expect(tester.widget<ChatGlass>(glass).translucent, isTrue);
+      expectStaticSurface();
       expect(early.width, lessThan(settled.width * 0.5));
       expect(
         (early.center - source.center).distance,
@@ -233,12 +276,21 @@ void main() {
       expect(scrim.color, AppPalette.light.scrim);
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pump();
-      expect(tester.widget<ChatGlass>(glass).translucent, isFalse);
+      expectStaticSurface();
+      for (var frame = 0; frame < 4; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(tester.widget<ChatGlass>(glass), same(openingGlass));
+      }
+      expect(tester.getRect(surface).width, lessThan(settled.width));
       await tester.pumpAndSettle();
       expect(surface, findsNothing);
       expect(focus.hasFocus, isTrue);
       expect(tester.takeException(), isNull);
     },
+    variant: const TargetPlatformVariant({
+      TargetPlatform.android,
+      TargetPlatform.iOS,
+    }),
   );
 
   testWidgets(

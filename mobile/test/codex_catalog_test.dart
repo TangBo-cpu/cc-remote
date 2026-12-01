@@ -7,8 +7,77 @@ import 'package:cc_remote/main.dart';
 import 'package:cc_remote/model_preference.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:phosphor_icons/phosphor_icons.dart';
 
 void main() {
+  test('command metadata tolerates legacy, malformed and unknown sources', () {
+    expect(CommandCatalogEntry.fromWire(null), isEmpty);
+    final entries = CommandCatalogEntry.fromWire([
+      null,
+      {'name': ''},
+      {
+        'name': 'design',
+        'source': 'skill',
+        'description': 'Design\n interfaces',
+      },
+      {'name': 'future', 'source': 'new-source', 'description': 1},
+    ]);
+    expect(entries.keys, ['design', 'future']);
+    expect(entries['design']!.source, CommandSource.skill);
+    expect(entries['design']!.description, 'Design interfaces');
+    expect(entries['future']!.source, CommandSource.unknown);
+    expect(entries['future']!.description, isEmpty);
+  });
+
+  testWidgets('commands use source groups and one icon for all skills', (
+    tester,
+  ) async {
+    String? selected;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: CommandSuggestions(
+            commands: const ['compact', 'design', 'writing', 'legacy'],
+            commandEntries: const {
+              'compact': CommandCatalogEntry(
+                name: 'compact',
+                source: CommandSource.builtin,
+                description: '压缩上下文',
+              ),
+              'design': CommandCatalogEntry(
+                name: 'design',
+                source: CommandSource.skill,
+                description: '界面设计',
+              ),
+              'writing': CommandCatalogEntry(
+                name: 'writing',
+                source: CommandSource.skill,
+              ),
+            },
+            loading: false,
+            maxHeight: 500,
+            onSelected: (value) => selected = value,
+          ),
+        ),
+      ),
+    );
+    expect(find.text('内置工具'), findsOneWidget);
+    expect(find.text('Skills'), findsOneWidget);
+    expect(find.text('其他指令'), findsOneWidget);
+    for (final name in ['design', 'writing']) {
+      expect(
+        find.descendant(
+          of: find.byKey(ValueKey('command-option-$name')),
+          matching: find.byIcon(PhosphorIconsRegular.puzzlePiece),
+        ),
+        findsOneWidget,
+      );
+    }
+    await tester.tap(find.byKey(const ValueKey('command-option-design')));
+    expect(selected, 'design');
+    expect(tester.takeException(), isNull);
+  });
+
   test('Codex catalog retains provider-qualified model IDs', () {
     final models = CodexModelOption.fromWire([
       {'model': 'gpt-test-codex'},
@@ -60,7 +129,7 @@ void main() {
 
   for (final brightness in Brightness.values) {
     testWidgets(
-      'Codex models load and current selection remains visible in $brightness',
+      'Codex models appear after entrance and keep selection visible in $brightness',
       (tester) async {
         tester.view.physicalSize = const Size(320, 480);
         tester.view.devicePixelRatio = 1;
@@ -94,8 +163,9 @@ void main() {
           ),
         );
         await tester.tap(find.text('打开'));
-        await tester.pumpAndSettle();
-        expect(find.text('正在获取电脑端模型'), findsOneWidget);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 48));
+        expect(find.text('正在同步'), findsOneWidget);
         catalog.complete(
           List.generate(
             20,
@@ -104,6 +174,12 @@ void main() {
               displayName: 'Model $index',
             ),
           ),
+        );
+        await tester.pump(const Duration(milliseconds: 48));
+        expect(find.text('正在同步'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('codex-model-option-model-0')),
+          findsNothing,
         );
         await tester.pumpAndSettle();
         final current = find.byKey(
@@ -135,13 +211,18 @@ void main() {
                 onPressed: () async {
                   result = await showCodexModelPicker(
                     context,
-                    selected: null,
+                    selected: 'vendor/saved-model',
                     loadModels: () async {
                       if (++attempts == 1) throw StateError('offline');
                       return const [
                         CodexModelOption(
                           model: 'gpt-test-codex',
-                          displayName: 'Test Codex',
+                          displayName: 'Daybreak Blue',
+                        ),
+                        CodexModelOption(
+                          model: 'gpt-6.2-sol',
+                          displayName: 'GPT-6.2-Sol',
+                          isDefault: true,
                         ),
                       ];
                     },
@@ -158,11 +239,14 @@ void main() {
       expect(find.text('模型获取失败，点击刷新重试'), findsOneWidget);
       await tester.tap(find.byTooltip('刷新模型'));
       await tester.pumpAndSettle();
+      expect(find.text('GPT-6.2 Sol'), findsOneWidget);
+      expect(find.text('默认'), findsOneWidget);
+      expect(find.text('Daybreak Blue'), findsOneWidget);
       await tester.tap(
-        find.byKey(const ValueKey('codex-model-option-gpt-test-codex')),
+        find.byKey(const ValueKey('codex-model-option-vendor/saved-model')),
       );
       await tester.pumpAndSettle();
-      expect(result, 'gpt-test-codex');
+      expect(result, 'vendor/saved-model');
       expect(attempts, 2);
     },
   );
@@ -205,12 +289,18 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('composer-model-button')));
       expect(opened, isTrue);
       expect(find.text('previous-model'), findsNothing);
+      await tester.tap(find.byType(TextField));
+      await tester.pump();
+      final input = tester.widget<EditableText>(find.byType(EditableText));
+      expect(input.focusNode.hasFocus, isTrue);
       await tester.tap(find.byTooltip('刷新指令'));
       expect(refreshed, isTrue);
+      expect(input.focusNode.hasFocus, isTrue);
       expect(find.text('review'), findsNothing);
       await tester.tap(find.text('compact'));
       await tester.pumpAndSettle();
       expect(controller.text, '/compact ');
+      expect(input.focusNode.hasFocus, isTrue);
       expect(find.byKey(const ValueKey('command-suggestions')), findsNothing);
       expect(tester.takeException(), isNull);
     },
@@ -237,5 +327,30 @@ void main() {
     expect(find.text('指令获取失败，请刷新重试'), findsOneWidget);
     await tester.tap(find.byTooltip('刷新指令'));
     expect(refreshed, isTrue);
+  });
+
+  testWidgets('command catalog distinguishes empty and unmatched results', (
+    tester,
+  ) async {
+    for (final query in ['', 'unknown']) {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 320,
+              child: CommandSuggestions(
+                commands: const [],
+                loading: false,
+                query: query,
+                maxHeight: 120,
+                onSelected: (_) {},
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(find.text(query.isEmpty ? '暂无可用指令' : '没有匹配的指令'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    }
   });
 }

@@ -10,6 +10,17 @@ import { createTranscriptState } from '../src/transcriptState.js';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jvGQAAAAASUVORK5CYII=', 'base64');
 
+test('finds visualize references without treating code examples as deliveries', () => {
+  const marker = (path: string) => `visualize${JSON.stringify({ path, mode: 'wide', title: '预览' })}`;
+  assert.deepEqual(replyFileSources([
+    marker('C:/workspace/signal.html'), marker('C:/workspace/signal.html'),
+    marker('/workspace/second.html'), marker('https://example.test/private.html'),
+    marker('/workspace/private.txt'), 'visualize{"path":null}',
+    'visualize{invalid}', '`' + marker('/workspace/example.html') + '`',
+    '```\n' + marker('/workspace/fenced.html') + '\n```',
+  ].join('\n')), ['C:/workspace/signal.html', '/workspace/second.html']);
+});
+
 test('finds local deliveries while ignoring examples, web links, and code files', () => {
   assert.deepEqual(replyFileSources([
     '![图](./output.png)',
@@ -123,6 +134,54 @@ test('imports Windows local links and URL-encoded paths without fetching remote 
   }
 });
 
+test('imports only valid images from the current Codex generated-images directory', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'cc-remote-codex-images-'));
+  const previousHome = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = join(root, '.codex');
+  try {
+    const workspaceDir = join(root, 'workspace');
+    const imagesDir = join(process.env.CODEX_HOME, 'generated_images');
+    const current = join(imagesDir, 'native-thread');
+    const other = join(imagesDir, 'other-thread');
+    const outside = join(root, 'private');
+    for (const directory of [workspaceDir, current, other, outside]) await mkdir(directory, { recursive: true });
+    await writeFile(join(current, 'preview.png'), png);
+    await writeFile(join(current, 'fake.png'), 'not an image');
+    await writeFile(join(current, 'private.pdf'), 'not a generated image');
+    await writeFile(join(other, 'private.png'), png);
+    await writeFile(join(outside, 'private.png'), png);
+    await symlink(outside, join(current, 'escape'), process.platform === 'win32' ? 'junction' : 'dir');
+    await symlink(outside, join(imagesDir, 'linked-thread'), process.platform === 'win32' ? 'junction' : 'dir');
+    const store = new AttachmentStore(join(root, 'uploads'));
+    const options = {
+      store, workspaceDir, projectId: 'project', sessionId: 'phone-session', codexSessionId: 'native-thread',
+      text: [
+        join(current, 'preview.png'), join(current, 'fake.png'), join(current, 'private.pdf'),
+        join(other, 'private.png'), join(current, 'escape', 'private.png'), join(outside, 'private.png'),
+      ].map(path => `![图片](<${pathToFileURL(path)}>)`).join('\n'),
+    };
+    const images = await collectReplyFiles(options);
+    assert.deepEqual(images.map(image => image.name), ['preview.png']);
+    const saved = await store.resolve('project', 'phone-session', images[0].id);
+    assert.ok(saved);
+    assert.deepEqual(await readFile(saved.path), png);
+    assert.equal(await store.resolve('project', 'other-session', images[0].id), undefined);
+    assert.deepEqual(await collectReplyFiles({ ...options, workspaceDir: process.env.CODEX_HOME,
+      existing: images }), images);
+    assert.deepEqual(await collectReplyFiles({ ...options, codexSessionId: undefined }), []);
+    assert.deepEqual(await collectReplyFiles({ ...options, codexSessionId: '../native-thread' }), []);
+    assert.deepEqual(await collectReplyFiles({ ...options, codexSessionId: 'linked-thread',
+      text: `![图片](<${pathToFileURL(join(imagesDir, 'linked-thread', 'private.png'))}>)` }), []);
+    await rm(join(current, 'preview.png'));
+    assert.deepEqual(await collectReplyFiles({ ...options, existing: images }), images);
+    assert.equal((await readdir(store.sessionDirectory('project', 'phone-session'))).length, 2);
+  } finally {
+    if (previousHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previousHome;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 test('delivers documents with session isolation, deduplicates aliases and preserves snapshots', async () => {
   const root = await mkdtemp(join(tmpdir(), 'cc-remote-delivery-'));
   try {
@@ -168,6 +227,62 @@ test('delivers documents with session isolation, deduplicates aliases and preser
     await rm(join(workspaceDir, 'report.pdf'));
     assert.deepEqual(await collectReplyFiles({ ...options, existing: files }), files);
   } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('delivers only the current Codex visualization, with literal paths and persisted snapshots', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'cc-remote-visualize-'));
+  const previousHome = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = join(root, '.codex');
+  try {
+    const workspaceDir = join(root, 'workspace');
+    const current = join(process.env.CODEX_HOME, 'visualizations', '2026', '11', '15', 'native-thread');
+    const other = join(current, '..', 'other-thread');
+    const outside = join(root, 'private');
+    for (const directory of [workspaceDir, current, other, outside]) await mkdir(directory, { recursive: true });
+    const source = join(current, 'signal #1 100%.html');
+    const fragment = '<button onclick="this.textContent=\'运行中\'">继续</button>';
+    await writeFile(source, fragment);
+    await writeFile(join(other, 'private.html'), 'other thread');
+    await writeFile(join(outside, 'private.html'), 'outside');
+    await writeFile(join(current, 'private.txt'), 'not HTML');
+    await symlink(outside, join(current, 'escape'), process.platform === 'win32' ? 'junction' : 'dir');
+    await symlink(other, join(current, 'other'), process.platform === 'win32' ? 'junction' : 'dir');
+    const large = await open(join(current, 'large.html'), 'w');
+    await large.truncate(1_000_001);
+    await large.close();
+    const reference = (path: string) => `visualize${JSON.stringify({ path })}`;
+    const store = new AttachmentStore(join(root, 'uploads'));
+    const options = {
+      store, workspaceDir, projectId: 'project', sessionId: 'phone-session', codexSessionId: 'native-thread',
+      text: [source, join(other, 'private.html'), join(current, 'escape', 'private.html'),
+        join(current, 'other', 'private.html'), join(outside, 'private.html'),
+        join(current, 'private.txt'), join(current, 'large.html'), join(current, 'missing.html')].map(reference).join('\n'),
+    };
+    const files = await collectReplyFiles(options);
+    assert.equal(files.length, 1);
+    assert.equal(files[0].source, source);
+    assert.equal(files[0].mimeType, 'text/html');
+    const saved = await store.resolve('project', 'phone-session', files[0].id);
+    assert.ok(saved);
+    assert.equal(await readFile(saved.path, 'utf8'), fragment);
+    assert.equal(await store.resolve('project', 'other-session', files[0].id), undefined);
+    assert.equal((await collectReplyFiles({ ...options,
+      text: `[download](<${source}>)\n${reference(source)}` })).length, 1);
+    const local = join(workspaceDir, 'local.html');
+    await writeFile(local, fragment);
+    const aliases = await collectReplyFiles({ ...options, text: `[download](local.html)\n${reference(local)}` });
+    assert.equal(aliases.length, 1);
+    assert.equal(aliases[0].source, local);
+    assert.deepEqual(await collectReplyFiles({ ...options, codexSessionId: undefined }), []);
+    assert.deepEqual(await collectReplyFiles({ ...options, codexSessionId: '../native-thread' }), []);
+    assert.deepEqual((await collectReplyFiles({ ...options, workspaceDir: process.env.CODEX_HOME })).map(file => file.source), [source]);
+    await rm(source);
+    assert.deepEqual(await collectReplyFiles({ ...options, existing: files }), files);
+  } finally {
+    if (previousHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previousHome;
     await rm(root, { recursive: true, force: true });
   }
 });

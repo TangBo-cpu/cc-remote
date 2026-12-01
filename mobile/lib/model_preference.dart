@@ -1,10 +1,13 @@
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
+import 'data/remote_models.dart';
+
 enum ClaudeModelPreference {
   followComputer(null, '跟随电脑配置'),
-  opus('opus', 'Opus'),
-  sonnet('sonnet', 'Sonnet'),
-  fable('fable', 'Fable');
+  fable('fable', 'Fable 5.2'),
+  opus('opus', 'Opus 5.5'),
+  sonnet('sonnet', 'Sonnet 5.5'),
+  haiku('haiku', 'Haiku 5.5');
 
   const ClaudeModelPreference(this.wireName, this.label);
 
@@ -49,16 +52,36 @@ String modelPreferenceDescription(
     return '后续消息使用 ${preference.label}';
   }
   final current = currentModel?.trim();
-  return current == null || current.isEmpty ? '使用电脑端默认模型' : '当前：$current';
+  return current == null || current.isEmpty
+      ? '使用电脑端默认模型'
+      : '当前：${formatModelName(current)}';
 }
 
-String modelPreferenceOptionDescription(ClaudeModelPreference preference) {
+String modelPreferenceOptionDescription(
+  ClaudeModelPreference preference, {
+  String? currentModel,
+}) {
   return switch (preference) {
-    ClaudeModelPreference.followComputer => '使用电脑端或 Claude Code 的默认配置',
-    ClaudeModelPreference.opus => '更强的复杂推理与大型任务能力',
-    ClaudeModelPreference.sonnet => '速度与能力均衡，适合日常开发',
-    ClaudeModelPreference.fable => '使用电脑端支持的 Fable 模型覆盖项',
+    ClaudeModelPreference.followComputer =>
+      currentModel?.trim().isNotEmpty == true
+          ? '${modelPreferenceDescription(preference, currentModel)} · 使用电脑端默认配置'
+          : '使用电脑端默认配置',
+    ClaudeModelPreference.fable => 'Mythos 级旗舰，适合深度推理和超长程任务',
+    ClaudeModelPreference.opus => '适合复杂架构推理、大型重构和重度编码',
+    ClaudeModelPreference.sonnet => '兼顾速度与智能，适合日常开发',
+    ClaudeModelPreference.haiku => '响应快、延迟低，适合常规处理',
   };
+}
+
+enum CodexSpeedPreference {
+  followComputer(null, '跟随电脑'),
+  standard('default', '标准'),
+  fast('priority', 'Fast');
+
+  const CodexSpeedPreference(this.wireName, this.label);
+
+  final String? wireName;
+  final String label;
 }
 
 class CodexModelPreferenceStore {
@@ -66,6 +89,7 @@ class CodexModelPreferenceStore {
     : storage = storage ?? const FlutterSecureStorage();
 
   static const key = 'cc_remote_codex_model_preference';
+  static const speedKey = 'cc_remote_codex_speed_preference';
   final FlutterSecureStorage storage;
 
   Future<String?> load() async {
@@ -80,6 +104,24 @@ class CodexModelPreferenceStore {
     final value = normalizeCodexModel(model);
     if (value == null) return storage.delete(key: key);
     return storage.write(key: key, value: value);
+  }
+
+  Future<CodexSpeedPreference> loadSpeed() async {
+    try {
+      final value = await storage.read(key: speedKey);
+      return CodexSpeedPreference.values.firstWhere(
+        (speed) => speed.wireName == value,
+        orElse: () => CodexSpeedPreference.followComputer,
+      );
+    } catch (_) {
+      return CodexSpeedPreference.followComputer;
+    }
+  }
+
+  Future<void> saveSpeed(CodexSpeedPreference speed) {
+    final value = speed.wireName;
+    if (value == null) return storage.delete(key: speedKey);
+    return storage.write(key: speedKey, value: value);
   }
 }
 

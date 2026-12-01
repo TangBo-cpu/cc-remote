@@ -7,6 +7,7 @@ import {
   ClaudeBridge,
   extractClaudeActivities,
   extractClaudeCommands,
+  extractClaudeCommandCatalog,
   extractClaudePermissionRequest,
   extractClaudeSessionInfo,
   isMissingConversationError,
@@ -353,6 +354,17 @@ test('extracts sorted invokable commands from Claude init events', () => {
     subtype: 'status',
     skills: ['review'],
   }), []);
+});
+
+test('keeps Claude skill sources separate without duplicating slash commands', () => {
+  assert.deepEqual(extractClaudeCommandCatalog({
+    type: 'system', subtype: 'init',
+    slash_commands: ['compact', 'design', null, ''],
+    skills: ['/design', ' design '],
+  }), [
+    { name: 'compact', source: 'builtin', description: '' },
+    { name: 'design', source: 'skill', description: '' },
+  ]);
 });
 
 test('extracts the active model without treating billed totals as context fill', () => {

@@ -249,7 +249,7 @@ void main() {
     'native_session_is_busy': '电脑端仍在处理这个会话，请等它完成后再发送',
     'native_history_sync_failed': '会话历史同步失败，已有记录已保留，请重试',
   }.entries) {
-    testWidgets(error.key + ' explains how to continue and preserves history', (
+    testWidgets('${error.key} explains how to continue and preserves history', (
       tester,
     ) async {
       final dynamic state = await boot(tester);
@@ -258,7 +258,7 @@ void main() {
         jsonEncode({'type': 'error', 'sessionId': 'a', 'message': error.key}),
       );
       expect(state.messages.length, 5);
-      expect(state.messages.last.text, '错误：' + error.value);
+      expect(state.messages.last.text, '错误：${error.value}');
       expect(state.messages.first.text, '手机问题');
       await disposeApp(tester, state);
     });

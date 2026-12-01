@@ -1,6 +1,6 @@
+import 'package:cc_remote/activity_disclosure.dart';
 import 'package:cc_remote/data/remote_models.dart';
 import 'package:cc_remote/main.dart';
-import 'package:cc_remote/noto_icon.dart';
 import 'package:cc_remote/signal_console_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -51,14 +51,16 @@ Widget host({
 
 void expectCompactProcess(WidgetTester tester, Finder toggle) {
   final reply = find.text('检查完成。');
-  final leading = find
-      .descendant(of: toggle, matching: find.byType(SmartIcon))
-      .first;
+  final leading = find.descendant(
+    of: toggle,
+    matching: find.byType(ActivityDuotoneGlyph),
+  );
   final targetRect = tester.getRect(toggle);
   final bodyRect = tester.getRect(reply);
-  expect(tester.getRect(leading).center.dx, closeTo(bodyRect.left + 12, 0.1));
+  expect(targetRect.left, closeTo(bodyRect.left, 0.1));
+  expect(tester.getRect(leading).center.dx, closeTo(targetRect.left + 19, 0.1));
   expect(targetRect.height, greaterThanOrEqualTo(32));
-  expect(bodyRect.top - targetRect.bottom, inInclusiveRange(0, 4));
+  expect(bodyRect.top - targetRect.bottom, closeTo(6, 0.1));
   expect(tester.takeException(), isNull);
 }
 
@@ -86,13 +88,7 @@ void main() {
               await tester.pumpAndSettle();
               expectCompactProcess(
                 tester,
-                find.byKey(
-                  ValueKey(
-                    thinking
-                        ? 'thinking-history-toggle'
-                        : 'activity-process-toggle',
-                  ),
-                ),
+                find.byKey(const ValueKey('activity-process-toggle')),
               );
             },
           );
@@ -122,16 +118,16 @@ void main() {
     expectCompactProcess(tester, toggle);
     await tester.tap(toggle);
     await tester.pumpAndSettle();
-    final detail = find.byKey(const ValueKey('activity-detail-command'));
+    final command = find.byKey(const ValueKey('activity-step-toggle-command'));
     final reply = find.text('检查完成。');
-    expect(detail, findsOneWidget);
+    expect(command, findsOneWidget);
     expect(
-      tester.getTopLeft(reply).dy - tester.getBottomLeft(detail).dy,
+      tester.getTopLeft(reply).dy - tester.getBottomLeft(command).dy,
       inInclusiveRange(0, 12),
     );
     expect(
       tester.getTopLeft(find.text('先检查项目。')).dx,
-      closeTo(tester.getTopLeft(reply).dx, 0.1),
+      closeTo(tester.getTopLeft(reply).dx + 30, 0.1),
     );
     await tester.tap(toggle);
     await tester.pumpAndSettle();

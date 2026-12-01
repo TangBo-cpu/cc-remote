@@ -13,7 +13,7 @@ class _RealHttp extends HttpOverrides {}
 
 void main() {
   testWidgets(
-    'assistant pictures download with auth inside the reply without cropping',
+    'synced assistant pictures download with auth inside the delivery card',
     (tester) async {
       late HttpServer server;
       late HttpClient client;
@@ -91,13 +91,23 @@ void main() {
           ),
         ),
       );
+      final replyImage = find.byWidgetPredicate(
+        (widget) =>
+            widget is Image &&
+            widget.image is ResizeImage &&
+            (widget.image as ResizeImage).imageProvider is NetworkImage,
+      );
+      final rawReplyImage = find.descendant(
+        of: replyImage,
+        matching: find.byType(RawImage),
+      );
       for (var attempt = 0; attempt < 30; attempt++) {
         await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 10)),
         );
         await tester.pump();
         if (tester
-            .widgetList<RawImage>(find.byType(RawImage))
+            .widgetList<RawImage>(rawReplyImage)
             .any((image) => image.image != null)) {
           break;
         }
@@ -105,18 +115,19 @@ void main() {
       expect(requests, [
         '/api/sessions/session-1/attachments/reply-image/content',
       ]);
-      final displayed = tester.widget<RawImage>(find.byType(RawImage));
+      final displayed = tester.widget<RawImage>(rawReplyImage);
       expect(displayed.image, isNotNull);
       expect(
         find.descendant(
           of: find.byKey(const ValueKey('assistant-message')),
-          matching: find.byType(Image),
+          matching: replyImage,
         ),
         findsOneWidget,
       );
-      expect(tester.widget<Image>(find.byType(Image)).fit, BoxFit.contain);
-      final bounds = tester.getSize(find.byType(Image));
-      expect(bounds.height / bounds.width, closeTo(2, 0.01));
+      expect(find.byKey(const ValueKey('delivery-file-card')), findsOneWidget);
+      expect(tester.widget<Image>(replyImage).fit, BoxFit.cover);
+      final bounds = tester.getSize(replyImage);
+      expect(bounds, const Size(40, 40));
       expect(tester.takeException(), isNull);
 
       await tester.pumpWidget(
@@ -138,9 +149,11 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.byType(Image), findsOneWidget);
+      expect(replyImage, findsOneWidget);
       expect(tester.takeException(), isNull);
       debugNetworkImageHttpClientProvider = null;
+      client.close(force: true);
+      await tester.pump();
     },
   );
 }

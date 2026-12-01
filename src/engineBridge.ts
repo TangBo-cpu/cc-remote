@@ -1,5 +1,11 @@
 export type AgentEngine = 'claude' | 'codex';
 
+export type EngineCommandOption = {
+  name: string;
+  source: 'builtin' | 'skill';
+  description: string;
+};
+
 export type ClaudePermissionMode =
   | 'manual'
   | 'acceptEdits'
@@ -63,11 +69,14 @@ export type EngineTextMetadata = {
   replace?: boolean;
 };
 
+export type CodexServiceTier = 'default' | 'priority';
+
 export type EngineRunOptions = {
   prompt: string;
   sessionId?: string;
   model?: string;
   effort?: EngineEffortLevel;
+  serviceTier?: CodexServiceTier;
   additionalDirectories?: string[];
   imagePaths?: string[];
   permissionMode: ClaudePermissionMode;

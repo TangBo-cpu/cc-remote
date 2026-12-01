@@ -6,6 +6,7 @@ import 'package:cc_remote/data/remote_models.dart';
 import 'package:cc_remote/main.dart';
 import 'package:cc_remote/message_code.dart';
 import 'package:cc_remote/message_markdown.dart';
+import 'package:cc_remote/session_memory.dart';
 import 'package:cc_remote/signal_console_theme.dart';
 import 'package:cc_remote/workspace_diff_view.dart';
 import 'package:flutter/material.dart';
@@ -13,9 +14,114 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  String renderedCode(WidgetTester tester) => tester
+      .widgetList<Text>(
+        find.descendant(
+          of: find.byType(MessageCodeText),
+          matching: find.byType(Text),
+        ),
+      )
+      .map((text) => text.textSpan!.toPlainText())
+      .join();
+
+  testWidgets('reading position is saved after motion, on pause or on switch', (
+    tester,
+  ) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    final store = SessionMemoryStore();
+    const sessionId = 'reading-session';
+    final messages = [
+      for (var i = 0; i < 160; i++) TranscriptMessage.user('Short message $i'),
+    ];
+    var activeSession = sessionId;
+    late StateSetter rebuild;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildSignalConsoleTheme(),
+        home: Scaffold(
+          body: StatefulBuilder(
+            builder: (context, setState) {
+              rebuild = setState;
+              return TranscriptView(
+                messages: messages,
+                activeSessionId: activeSession,
+                sessionMemoryStore: store,
+                running: false,
+                connected: true,
+                offline: false,
+                pendingPermissions: const [],
+                respondingPermissionIds: const {},
+                onFillPrompt: (_) {},
+                onReconnect: () {},
+                onPermissionAllow: (_) {},
+                onPermissionDeny: (_) {},
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final list = find.byKey(const ValueKey('transcript-list'));
+    final controller = tester.widget<ScrollView>(list).controller!;
+    final memory = store.forSession(sessionId);
+    final initial = memory.readingPosition!;
+    expect(initial.followingBottom, isTrue);
+
+    final gesture = await tester.startGesture(tester.getCenter(list));
+    await gesture.moveBy(const Offset(0, 180));
+    await gesture.moveBy(const Offset(0, 180));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(controller.offset, lessThan(initial.scrollOffset));
+    expect(memory.readingPosition, same(initial));
+    await gesture.up();
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 250));
+    final settled = memory.readingPosition!;
+    expect(settled.followingBottom, isFalse);
+    expect(settled.rawIndex, isNotNull);
+    expect(settled.scrollOffset, controller.offset);
+
+    await tester.fling(list, const Offset(0, 110), 1600);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(controller.position.isScrollingNotifier.value, isTrue);
+    expect(memory.readingPosition, same(settled));
+    final offsetOnPause = controller.offset;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    final restored = SessionMemoryStore();
+    await restored.load();
+    expect(
+      restored.forSession(sessionId).readingPosition?.scrollOffset,
+      offsetOnPause,
+    );
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+
+    final drag = await tester.startGesture(tester.getCenter(list));
+    await drag.moveBy(const Offset(0, 150));
+    await drag.moveBy(const Offset(0, 150));
+    await tester.pump();
+    final offsetOnSwitch = controller.offset;
+    expect(offsetOnSwitch, isNot(closeTo(offsetOnPause, 1)));
+    rebuild(() => activeSession = 'other-session');
+    await tester.pump();
+    expect(memory.readingPosition?.scrollOffset, offsetOnSwitch);
+    expect(memory.readingPosition?.rawIndex, isNotNull);
+    await drag.up();
+
+    rebuild(() => activeSession = sessionId);
+    await tester.pumpAndSettle();
+    expect(controller.offset, closeTo(offsetOnSwitch, 1));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('activity and session info keep the shell and rail mounted', (
     tester,
   ) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
     tester.view.physicalSize = const Size(1200, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(() {
@@ -116,19 +222,21 @@ void main() {
       ),
     );
     final dynamic state = tester.state(find.byType(MessageCodeText));
-    expect(state.nodes, isNull);
-    expect(
-      tester
-          .widget<Text>(
-            find.descendant(
-              of: find.byType(MessageCodeText),
-              matching: find.byType(Text),
-            ),
-          )
-          .textSpan!
-          .toPlainText(),
-      code,
-    );
+    int highlightedParagraphs() => tester
+        .widgetList<Text>(
+          find.descendant(
+            of: find.byType(MessageCodeText),
+            matching: find.byType(Text),
+          ),
+        )
+        .where(
+          (text) => (text.textSpan! as TextSpan).children!
+              .whereType<TextSpan>()
+              .any((span) => span.style?.color == AppPalette.light.codeKeyword),
+        )
+        .length;
+    expect(highlightedParagraphs(), 0);
+    expect(renderedCode(tester), code);
     update(
       () => code = List.generate(
         1000,
@@ -136,25 +244,19 @@ void main() {
       ).join('\n'),
     );
     await tester.pump();
+    var sawPartialHighlight = false;
     for (var i = 0; i < 200 && state.parsing == true; i++) {
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 10)),
       );
       await tester.pump();
+      final count = highlightedParagraphs();
+      if (count > 0 && count < 32) sawPartialHighlight = true;
     }
-    expect(state.nodes, isNotNull);
-    expect(
-      tester
-          .widget<Text>(
-            find.descendant(
-              of: find.byType(MessageCodeText),
-              matching: find.byType(Text),
-            ),
-          )
-          .textSpan!
-          .toPlainText(),
-      code,
-    );
+    await tester.pump();
+    expect(sawPartialHighlight, isTrue);
+    expect(highlightedParagraphs(), 32);
+    expect(renderedCode(tester), code);
     update(() => code = 'final pending = false;\n' * 1000);
     await tester.pump();
     update(() => code = 'final latest = true;');
@@ -209,6 +311,89 @@ void main() {
     expect(horizontal.position.maxScrollExtent, greaterThan(0));
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('long code preserves layout and selection across paragraphs', (
+    tester,
+  ) async {
+    for (final ending in ['', '\n', '\r\n']) {
+      final code =
+          '/*\n${'  comment ${'value ' * 40}\n' * 64}*/\n'
+          '\nfinal value = "${'wide ' * 100}";$ending';
+      Size? wholeSize;
+      String? selection;
+      for (final chunked in [false, true]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: buildSignalConsoleTheme(),
+            home: Scaffold(
+              body: SelectionArea(
+                onSelectionChanged: (content) => selection = content?.plainText,
+                child: SingleChildScrollView(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: MessageCodeText(
+                      key: ValueKey(chunked),
+                      softWrap: !chunked,
+                      code: code,
+                      language: 'dart',
+                      style: const TextStyle(fontSize: 13, height: 1.5),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        final dynamic state = tester.state(find.byType(MessageCodeText));
+        for (var i = 0; i < 200 && state.parsing == true; i++) {
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await tester.pump();
+        }
+        expect(state.parsing, isFalse);
+        expect(renderedCode(tester), code);
+        final size = tester.getSize(find.byType(MessageCodeText));
+        if (wholeSize == null) {
+          wholeSize = size;
+        } else {
+          expect(size.width, closeTo(wholeSize.width, 0.01));
+          expect(size.height, closeTo(wholeSize.height, 0.01));
+          final texts = tester.widgetList<Text>(
+            find.descendant(
+              of: find.byType(MessageCodeText),
+              matching: find.byType(Text),
+            ),
+          );
+          expect(texts.length, greaterThan(1));
+          expect(
+            texts.every(
+              (text) =>
+                  '\n'.allMatches(text.textSpan!.toPlainText()).length <= 32,
+            ),
+            isTrue,
+          );
+          final continuedComment = texts.elementAt(1).textSpan! as TextSpan;
+          expect(
+            continuedComment.children!
+                .whereType<TextSpan>()
+                .where((span) => span.text?.isNotEmpty == true)
+                .every(
+                  (span) => span.style?.color == AppPalette.light.codeComment,
+                ),
+            isTrue,
+          );
+        }
+        tester
+            .state<SelectableRegionState>(find.byType(SelectableRegion))
+            .selectAll();
+        await tester.pump();
+        expect(selection, code);
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+    }
   });
 
   testWidgets('diff replacement discards pending width measurements', (
@@ -326,6 +511,52 @@ void main() {
     },
   );
 
+  testWidgets(
+    'streaming Markdown reuses unchanged blocks and resolves references',
+    (tester) async {
+      var text = '**Stable paragraph**\n\n[Documentation][docs]\n\n**Draft**';
+      var streaming = true;
+      late StateSetter update;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildSignalConsoleTheme(),
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (_, setState) {
+                update = setState;
+                return MessageBlock(
+                  message: TranscriptMessage.assistant(text),
+                  isStreaming: streaming,
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      final stable = find.text('Stable paragraph', findRichText: true);
+      final stableWidget = tester.widget(stable);
+      expect(
+        find.text('[Documentation][docs]', findRichText: true),
+        findsOneWidget,
+      );
+
+      update(() => text += ' revised\n\n[docs]: https://example.com/docs');
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(tester.widget(stable), same(stableWidget));
+      expect(find.text('Documentation', findRichText: true), findsOneWidget);
+      expect(find.text('Draft revised', findRichText: true), findsOneWidget);
+
+      update(() {
+        text += '\n\n**Final paragraph**';
+        streaming = false;
+      });
+      await tester.pump();
+      expect(tester.widget(stable), same(stableWidget));
+      expect(find.text('Final paragraph', findRichText: true), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   testWidgets('plain streaming text is displayed without the Markdown delay', (
     tester,
   ) async {
@@ -353,9 +584,51 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('streaming prose reuses unchanged paragraph widgets', (
+    tester,
+  ) async {
+    final prefix = List.generate(180, (i) => 'Earlier paragraph $i');
+    var text = [...prefix, 'Current paragraph'].join('\n\n');
+    late StateSetter update;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildSignalConsoleTheme(),
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: StatefulBuilder(
+              builder: (context, setState) {
+                update = setState;
+                return MessageBlock(
+                  message: TranscriptMessage.assistant(text),
+                  isStreaming: true,
+                );
+              },
+            ),
+          ),
+        ),
+      ),
+    );
+    final first = find.text(prefix.first);
+    final firstWidget = tester.widget(first);
+    update(() => text += ' grows\n\nNew paragraph');
+    await tester.pump();
+    expect(tester.widget(first), same(firstWidget));
+    expect(find.text('Current paragraph grows'), findsOneWidget);
+    expect(find.text('New paragraph'), findsOneWidget);
+
+    update(() => text = text.replaceFirst(prefix.first, 'Updated first'));
+    await tester.pump();
+    expect(first, findsNothing);
+    expect(find.text('Updated first'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('streaming a reply does not rescan unchanged history', (
     tester,
   ) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
     final messages = CountingMessages([
       for (var i = 0; i < 400; i++) TranscriptMessage.user('history $i'),
       TranscriptMessage.assistant('first reply'),
@@ -406,6 +679,31 @@ void main() {
         ),
       ),
     );
+    await tester.pumpAndSettle();
+    final transcript = tester.widget<TranscriptView>(
+      find.byType(TranscriptView),
+    );
+    messages.reads = 0;
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byKey(const ValueKey('transcript-list'))),
+    );
+    await gesture.moveBy(const Offset(0, 80));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 16));
+    await gesture.moveBy(const Offset(0, 80));
+    await tester.pump(const Duration(milliseconds: 16));
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(
+      messages.reads,
+      lessThan(10),
+      reason: 'scrolling must not rescan history',
+    );
+    expect(tester.widget(find.byType(TranscriptView)), same(transcript));
+    final scroll = tester
+        .widget<CustomScrollView>(find.byKey(const ValueKey('transcript-list')))
+        .controller!;
+    scroll.jumpTo(scroll.position.maxScrollExtent);
     await tester.pumpAndSettle();
     messages[400] = TranscriptMessage.assistant('latest reply');
     messages.reads = 0;

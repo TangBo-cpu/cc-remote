@@ -622,18 +622,32 @@ test('daemon persists and resumes a Codex session without invoking the Claude br
     );
 
     const secondResultPromise = waitForPromptResult(socket, sessionId);
-    socket.send(JSON.stringify({
+    const fastPrompt = {
       type: 'prompt',
       promptId: 'codex-e2e-second',
       sessionId,
       engine: 'codex',
       sandboxMode: 'read-only',
       permissionMode: 'manual',
+      serviceTier: 'priority',
       text: 'second Codex prompt',
-    }));
+    };
+    socket.send(JSON.stringify(fastPrompt));
     const secondResult = await secondResultPromise;
     assert.equal(secondResult.text, 'fake codex reply');
     assert.equal(secondResult.engineSessionId, 'fake-thread-id');
+
+    const conflict = waitForWsMessage(socket, message =>
+      message.type === 'error' && message.promptId === fastPrompt.promptId);
+    socket.send(JSON.stringify({ ...fastPrompt, serviceTier: 'default' }));
+    assert.equal((await conflict).message, 'prompt_id_conflict');
+
+    const invalidTier = waitForWsMessage(socket, message =>
+      message.type === 'error' && message.promptId === 'codex-e2e-invalid-tier');
+    socket.send(JSON.stringify({
+      ...fastPrompt, promptId: 'codex-e2e-invalid-tier', serviceTier: 'unknown',
+    }));
+    assert.equal((await invalidTier).message, 'invalid_codex_service_tier');
 
     const form = new FormData();
     form.append('files', new Blob(['not an image'], { type: 'text/plain' }), 'notes.txt');
@@ -671,6 +685,7 @@ test('daemon persists and resumes a Codex session without invoking the Claude br
       sessionId,
       engine: 'codex',
       sandboxMode: 'danger-full-access',
+      serviceTier: 'default',
       permissionMode: 'manual',
       text: 'danger mode prompt',
     }));
@@ -700,6 +715,7 @@ test('daemon persists and resumes a Codex session without invoking the Claude br
         params?: {
           input?: Array<{ type: string; text?: string }>;
           sandbox?: string;
+          serviceTierForTurn?: string;
         };
       });
     assert.deepEqual(records.filter(record => record.kind === 'process'), [selectedDirectory, codexDaemon.root].map(cwd => ({
@@ -721,8 +737,15 @@ test('daemon persists and resumes a Codex session without invoking the Claude br
     assert.deepEqual(
       requests
         .filter(record => record.method === 'turn/start')
-        .map(record => record.params?.input?.find(item => item.type === 'text')?.text),
-      ['first Codex prompt', 'second Codex prompt', 'danger mode prompt'],
+        .map(record => [
+          record.params?.input?.find(item => item.type === 'text')?.text,
+          record.params?.serviceTierForTurn,
+        ]),
+      [
+        ['first Codex prompt', undefined],
+        ['second Codex prompt', 'priority'],
+        ['danger mode prompt', 'default'],
+      ],
     );
     assert.equal(requests.find(record => record.method === 'thread/resume')?.params?.sandbox,
       'danger-full-access');
@@ -793,9 +816,19 @@ test('Codex catalogs are authenticated, scoped to the session, and usable by pro
     assert.equal(models.sessionId, sessionId);
     assert.equal(models.engine, 'codex');
     assert.deepEqual(models.models.map(item => item.model), ['gpt-test-codex', 'gpt-test-fast']);
-    const commands = await commandsResponse.json() as { commands: string[] };
+    const commands = await commandsResponse.json() as {
+      commands: string[];
+      commandEntries: Array<{ name: string; source: string; description: string }>;
+    };
     assert.deepEqual(commands.commands, ['compact', 'review', 'inspect']);
-    await commandsPushed;
+    assert.deepEqual(commands.commandEntries.map(({ name, source }) => ({ name, source })), [
+      { name: 'compact', source: 'builtin' },
+      { name: 'review', source: 'builtin' },
+      { name: 'inspect', source: 'skill' },
+    ]);
+    assert.ok(commands.commandEntries.every(entry => !('path' in entry)));
+    const pushedCommands = await commandsPushed;
+    assert.deepEqual(pushedCommands.commandEntries, commands.commandEntries);
     const resultPromise = waitForPromptResult(socket, sessionId);
     socket.send(JSON.stringify({
       type: 'prompt', promptId: 'catalog-skill', sessionId, engine: 'codex',
@@ -1308,7 +1341,9 @@ for (const engine of ['claude', 'codex'] as const) {
 }
 
 test('reply images are pushed with their message, require session auth, and survive native refresh', async () => {
+  const codexHome = await mkdtemp(join(tmpdir(), 'cc-remote-generated-images-'));
   const instance = await startDaemon({
+    codexHome,
     codexBin: process.execPath,
     codexArgs: root => [resolve('tests/fixtures/fakeCodex.mjs'),
       '--fake-reply-file=' + join(root, 'reply.md'),
@@ -1364,17 +1399,32 @@ test('reply images are pushed with their message, require session auth, and surv
     assert.deepEqual(saved.transcript.messages.find(item => item.role === 'assistant')?.attachments, reply.attachments);
     assert.equal((await fetch(contentUrl, { headers })).status, 200);
 
-    await writeFile(join(instance.root, 'desktop.png'), imageBytes);
+    const generatedDirectory = join(codexHome, 'generated_images', 'fake-thread-id');
+    await mkdir(generatedDirectory, { recursive: true });
+    const generatedImage = join(generatedDirectory, 'desktop.png');
+    await writeFile(generatedImage, imageBytes);
     const native = JSON.parse(await readFile(join(instance.root, 'native.json'), 'utf8'));
     native.turns.push({ id: 'desktop-turn', status: 'completed', itemsView: 'full', items: [
       { id: 'desktop-user', type: 'userMessage', content: [{ type: 'text', text: '电脑端生成图片' }] },
-      { id: 'desktop-reply', type: 'agentMessage', text: '[图片](desktop.png)' },
+      { id: 'desktop-reply', type: 'agentMessage', text: `![图片](<${generatedImage}>)` },
     ] });
+    const importedSnapshot = waitForWsMessage(socket, message => message.type === 'transcript_snapshot'
+      && (message.messages as Array<any>)?.some(item => item.attachments?.some((file: any) => file.name === 'desktop.png')));
     await writeFile(join(instance.root, 'native.json'), JSON.stringify(native));
     assert.equal((await fetch(instance.baseUrl + `/api/sessions/${sessionId}/select`, { method: 'POST', headers })).status, 200);
     const importedResponse = await fetch(instance.baseUrl + `/api/sessions/${sessionId}`, { headers });
     const imported = await importedResponse.json() as { transcript: { messages: Array<any> } };
     assert.equal(imported.transcript.messages.at(-1)?.attachments?.[0].name, 'desktop.png');
+    const importedImageId = imported.transcript.messages.at(-1)?.attachments?.[0].id;
+    assert.equal((await importedSnapshot).sessionId, sessionId);
+    const generatedContent = await fetch(instance.baseUrl + `/api/sessions/${sessionId}/attachments/${importedImageId}/content`, { headers });
+    assert.equal(generatedContent.status, 200);
+    assert.deepEqual(Buffer.from(await generatedContent.arrayBuffer()), imageBytes);
+    await rm(generatedImage);
+    assert.equal((await fetch(instance.baseUrl + `/api/sessions/${sessionId}/select`, { method: 'POST', headers })).status, 200);
+    const afterReconnect = await fetch(instance.baseUrl + `/api/sessions/${sessionId}`, { headers });
+    const restored = await afterReconnect.json() as { transcript: { messages: Array<any> } };
+    assert.deepEqual(restored.transcript.messages.at(-1)?.attachments, imported.transcript.messages.at(-1)?.attachments);
   } finally {
     socket?.terminate();
     instance.child.kill();
@@ -1383,6 +1433,7 @@ test('reply images are pushed with their message, require session auth, and surv
       new Promise(resolveTimeout => setTimeout(resolveTimeout, 2_000)),
     ]);
     await rm(instance.root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+    await rm(codexHome, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
   }
 });
 
@@ -1580,6 +1631,7 @@ async function startDaemon(options: {
   claudeBin?: string;
   claudeArgs?: (root: string) => string[];
   codexBin?: string;
+  codexHome?: string;
   codexArgs?: (root: string) => string[];
   staleSessionId?: string;
   nativeHistory?: boolean;
@@ -1626,6 +1678,7 @@ async function startDaemon(options: {
       CLAUDE_CONFIG_DIR: join(root, '.claude'),
       ...(options.claudeArgs ? { CLAUDE_ARGS: options.claudeArgs(root).join('|') } : {}),
       CODEX_BIN: options.codexBin ?? join(root, 'missing-codex-executable'),
+      CODEX_HOME: options.codexHome ?? join(root, '.codex'),
       ...(options.codexArgs ? { CODEX_ARGS: options.codexArgs(root).join('|') } : {}),
       DEVICE_NAME: 'e2e-host',
     },

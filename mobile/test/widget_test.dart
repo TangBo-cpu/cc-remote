@@ -13,6 +13,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 
 import 'package:cc_remote/main.dart';
+import 'package:cc_remote/activity_disclosure.dart';
 import 'package:cc_remote/app_icon.dart';
 import 'package:cc_remote/attachments.dart';
 import 'package:cc_remote/camera_permission.dart';
@@ -22,7 +23,6 @@ import 'package:cc_remote/data/websocket_client.dart';
 import 'package:cc_remote/effort_preference.dart';
 import 'package:cc_remote/notification_service.dart';
 import 'package:cc_remote/model_preference.dart';
-import 'package:cc_remote/noto_icon.dart';
 import 'package:cc_remote/reading_font_size.dart';
 import 'package:cc_remote/signal_console_theme.dart';
 import 'package:cc_remote/workspace_drawer.dart';
@@ -664,9 +664,7 @@ void main() {
     expect(pairDecoration.color, AppColors.surface);
     expect(pairDecoration.boxShadow, isNull);
     expect(
-      find.byWidgetPredicate(
-        (widget) => widget is NotoIcon && widget.glyph == NotoGlyph.monitor,
-      ),
+      find.byIcon(LucideIcons.monitor),
       findsOneWidget,
     );
     expect(find.text('相机已就绪'), findsOneWidget);
@@ -888,25 +886,24 @@ void main() {
     await tester.pumpAndSettle();
 
     final modelButton = find.byKey(const ValueKey('composer-model-button'));
+    final modelButtonSize = tester.getSize(modelButton);
+    expect(modelButtonSize.width, greaterThanOrEqualTo(44));
+    expect(modelButtonSize.height, AppSizes.touchTarget);
     expect(
-      tester.getSize(modelButton),
-      const Size.square(AppSizes.touchTarget),
+      find.descendant(of: modelButton, matching: find.byType(Image)),
+      findsNothing,
     );
     expect(
       find.descendant(of: modelButton, matching: find.byType(Text)),
-      findsNothing,
-    );
-    final modelIcon = tester.widget<Image>(
-      find.descendant(of: modelButton, matching: find.byType(Image)),
-    );
-    expect(
-      (modelIcon.image as AssetImage).assetName,
-      'assets/brands/claude-mark.png',
+      findsOneWidget,
     );
     final modelSurface = tester.widget<SignalAnimatedSurface>(
       find.byKey(const ValueKey('composer-model-visual')),
     );
-    expect((modelSurface.decoration as BoxDecoration).shape, BoxShape.circle);
+    expect(
+      (modelSurface.decoration as BoxDecoration).borderRadius,
+      BorderRadius.circular(AppRadii.pill),
+    );
 
     await tester.tap(find.byKey(const ValueKey('composer-model-button')));
     await tester.pumpAndSettle();
@@ -916,7 +913,11 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('model-option-sonnet')));
     await tester.pumpAndSettle();
 
-    expect(find.byTooltip('选择模型：Sonnet'), findsOneWidget);
+    expect(find.byTooltip('选择模型：Sonnet 5.5'), findsOneWidget);
+    expect(
+      find.descendant(of: modelButton, matching: find.text('Sonnet 5.5')),
+      findsOneWidget,
+    );
     expect(
       await ClaudeModelPreferenceStore().load(),
       ClaudeModelPreference.sonnet,
@@ -971,14 +972,16 @@ void main() {
     );
     expect(selectedOption.color, Colors.transparent);
     final selectedCard = tester.widget<DecoratedBox>(
-      find.descendant(
-        of: find.byKey(const ValueKey('model-option-opus')),
-        matching: find.byType(DecoratedBox),
-      ).first,
+      find
+          .descendant(
+            of: find.byKey(const ValueKey('model-option-opus')),
+            matching: find.byType(DecoratedBox),
+          )
+          .first,
     );
     expect(
-      (selectedCard.decoration as BoxDecoration).color,
-      AppPalette.light.control,
+      (selectedCard.decoration as ShapeDecoration).color,
+      AppPalette.light.pickerRaised,
     );
 
     final unselectedOption = tester.widget<Material>(
@@ -990,18 +993,15 @@ void main() {
           .first,
     );
     expect(unselectedOption.color, Colors.transparent);
-    // The Cherry Studio recipe drops the 40pt icon seat for a bare 32pt avatar,
-    // so the row no longer paints a control-filled container behind the icon.
-    expect(
-      find.descendant(
-        of: find.byKey(const ValueKey('model-option-follow')),
-        matching: find.byWidgetPredicate(
-          (widget) =>
-              widget is SizedBox && widget.width == 32 && widget.height == 32,
-        ),
-      ),
-      findsOneWidget,
+    final unselectedCard = tester.widget<DecoratedBox>(
+      find
+          .descendant(
+            of: find.byKey(const ValueKey('model-option-follow')),
+            matching: find.byType(DecoratedBox),
+          )
+          .first,
     );
+    expect((unselectedCard.decoration as ShapeDecoration).color, isNull);
 
     expect(tester.takeException(), isNull);
 
@@ -1020,7 +1020,7 @@ void main() {
     await tester.tap(find.byTooltip('项目与会话'));
     await tester.pumpAndSettle();
     expect(find.byType(SessionNavigatorPage), findsOneWidget);
-    expect(find.text('CC Remote'), findsOneWidget);
+    expect(find.byKey(const ValueKey('open-project-browser')), findsOneWidget);
     expect(find.byKey(const ValueKey('session-search-open')), findsOneWidget);
   });
 
@@ -2119,7 +2119,7 @@ void main() {
     expect(contextRing.color, AppColors.inactive);
     expect(
       tester.getSize(find.byKey(const ValueKey('permission-mode-chip'))),
-      const Size.square(AppSizes.touchTarget),
+      const Size(44, AppSizes.touchTarget),
     );
     expect(
       tester.getSize(find.byKey(const ValueKey('permission-mode-visual'))),
@@ -2140,9 +2140,13 @@ void main() {
       find.byKey(const ValueKey('permission-mode-bypassPermissions')),
     );
     await tester.pumpAndSettle();
-    expect(find.text('当前对话跳过权限检查'), findsOneWidget);
+    expect(find.text('跳过当前对话的全部权限检查'), findsOneWidget);
 
-    await tester.tap(find.text('对当前对话开启'));
+    final hold = await tester.startGesture(
+      tester.getCenter(find.byKey(const ValueKey('conversation-picker-hold'))),
+    );
+    await tester.pump(const Duration(milliseconds: 900));
+    await hold.up();
     await tester.pumpAndSettle();
     expect(selected, PermissionMode.bypassPermissions);
   });
@@ -2833,7 +2837,13 @@ void main() {
     expect(find.byTooltip('再次停止'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('recovery-state-stopTimedOut')));
     await tester.pumpAndSettle();
-    expect(find.text('停止尚未确认'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text('停止尚未确认'),
+      ),
+      findsOneWidget,
+    );
 
     await tester.tap(find.text('再次停止'));
     await tester.pumpAndSettle();
@@ -2966,7 +2976,7 @@ void main() {
     expect(newConversation.onPressed, isNull);
     expect(find.byType(LinearProgressIndicator), findsNothing);
     expect(find.byType(BackdropGroup), findsOneWidget);
-    expect(find.byKey(const ValueKey('chat-top-frost-mask')), findsOneWidget);
+    expect(find.byKey(const ValueKey('chat-top-fade')), findsOneWidget);
     expect(
       find.descendant(
         of: find.byKey(const ValueKey('transcript-list')),
@@ -3150,11 +3160,11 @@ void main() {
     expect(stopDecoration.color, AppColors.stop);
     expect(stopDecoration.border, isNotNull);
     expect(stopDecoration.boxShadow, isNotEmpty);
-    final stopIcon = tester.widget<SmartIcon>(
+    final stopIcon = tester.widget<CustomPaint>(
       find.byKey(const ValueKey('composer-primary-stop')),
     );
-    expect(stopIcon.icon, PhosphorIconsFill.square);
-    expect(stopIcon.size, 14);
+    expect(stopIcon.painter, isNotNull);
+    expect(stopIcon.size, const Size.square(18));
 
     rebuild(() => stopping = true);
     await tester.pump(AppMotion.fast);
@@ -3205,11 +3215,6 @@ void main() {
       ),
     );
 
-    final switcher = tester.widget<AnimatedSwitcher>(
-      find.byKey(const ValueKey('composer-primary-icon-switcher')),
-    );
-    expect(switcher.duration, Duration.zero);
-    expect(switcher.reverseDuration, Duration.zero);
     expect(
       find.descendant(
         of: find.byKey(const ValueKey('composer-primary-waiting')),
@@ -3298,7 +3303,7 @@ void main() {
     expect(find.byTooltip('停止'), findsOneWidget);
     expect(
       tester.getSize(find.byKey(const ValueKey('composer-primary-action'))),
-      const Size.square(AppSizes.touchTarget),
+      const Size(44, AppSizes.touchTarget),
     );
     expect(tester.takeException(), isNull);
   });
@@ -3606,9 +3611,8 @@ void main() {
       AppTypography.assistantBodySize,
     );
     expect(markdown.styleSheet!.h1!.fontFamily, isNot('NotoSerifSC'));
-    expect(markdown.styleSheet!.blockSpacing, 12);
+    expect(markdown.styleSheet!.blockSpacing, 14);
     expect(markdown.styleSheet!.listIndent, 24);
-    expect(markdown.styleSheet!.h1Padding, const EdgeInsets.only(bottom: 10));
     expect(markdown.builders.containsKey('pre'), isTrue);
     final bubble = tester.widget<DecoratedBox>(assistant.first);
     final decoration = bubble.decoration as BoxDecoration;
@@ -3820,7 +3824,7 @@ void main() {
 
     expect(
       tester.getSize(find.byKey(const ValueKey('composer-expand-button'))),
-      const Size.square(AppSizes.touchTarget),
+      const Size(44, AppSizes.touchTarget),
     );
     expect(
       tester.getSize(find.byKey(const ValueKey('composer-expand-visual'))),
@@ -3828,11 +3832,11 @@ void main() {
     );
     expect(
       tester.getSize(find.byKey(const ValueKey('composer-primary-action'))),
-      const Size.square(AppSizes.touchTarget),
+      const Size(44, AppSizes.touchTarget),
     );
     expect(
       tester.getSize(find.byKey(const ValueKey('composer-primary-visual'))),
-      const Size.square(40),
+      const Size.square(AppSizes.iconControl),
     );
     final sendVisual = tester.widget<Container>(
       find.byKey(const ValueKey('composer-primary-visual')),
@@ -3840,13 +3844,11 @@ void main() {
     final sendDecoration = sendVisual.decoration! as BoxDecoration;
     expect(sendDecoration.color, AppColors.cta);
     expect(sendDecoration.boxShadow, isNotEmpty);
-    final sendIcon = tester.widget<Icon>(
-      find.descendant(
-        of: find.byKey(const ValueKey('composer-primary-visual')),
-        matching: find.byType(Icon),
-      ),
+    final sendIcon = tester.widget<CustomPaint>(
+      find.byKey(const ValueKey('composer-primary-send')),
     );
-    expect(sendIcon.size, 20);
+    expect(sendIcon.painter, isNotNull);
+    expect(sendIcon.size, const Size.square(18));
 
     controller.clear();
     await tester.pump();
@@ -3873,14 +3875,14 @@ void main() {
       find.byKey(const ValueKey('composer-expand-visual')),
     );
     final expandDecoration = expandSurface.decoration as BoxDecoration;
-    expect(expandDecoration.color, Colors.transparent);
+    expect(expandDecoration.color, AppColors.composerWellFill);
     expect(expandDecoration.boxShadow, isNull);
 
     final modelSurface = tester.widget<SignalAnimatedSurface>(
       find.byKey(const ValueKey('composer-model-visual')),
     );
     final modelDecoration = modelSurface.decoration as BoxDecoration;
-    expect(modelDecoration.color, Colors.transparent);
+    expect(modelDecoration.color, AppColors.composerWellFill);
     expect(modelDecoration.boxShadow, isNull);
 
     final press = await tester.startGesture(
@@ -3895,7 +3897,7 @@ void main() {
                   .decoration
               as BoxDecoration)
           .color,
-      isNot(Colors.transparent),
+      AppColors.composerWellPressed,
     );
     await press.up();
     await tester.pump();
@@ -4199,7 +4201,7 @@ void main() {
     );
 
     expect(find.byType(ActivityTimelineCard), findsOneWidget);
-    expect(find.text('使用技能 · agent-reach'), findsOneWidget);
+    expect(find.text('查看过程'), findsOneWidget);
     expect(
       find.byKey(const ValueKey('activity-step-toggle-skill-1')),
       findsNothing,
@@ -4212,7 +4214,9 @@ void main() {
       find.descendant(
         of: find.byKey(const ValueKey('activity-step-toggle-skill-1')),
         matching: find.byWidgetPredicate(
-          (widget) => widget is SmartIcon && widget.icon == LucideIcons.sparkles,
+          (widget) =>
+              widget is ActivityDuotoneGlyph &&
+              widget.icon == PhosphorIconsDuotone.puzzlePiece,
         ),
       ),
       findsOneWidget,
@@ -4274,7 +4278,10 @@ void main() {
       find.byKey(const ValueKey('code-block-card')),
     );
     final cardDecoration = card.decoration as BoxDecoration;
-    expect(cardDecoration.border, isNull);
+    expect(
+      cardDecoration.border,
+      Border.all(color: AppPalette.light.messageBorder, width: 0.5),
+    );
     expect(cardDecoration.color, AppPalette.light.codeBlockBackground);
 
     await tester.tap(find.byKey(const ValueKey('code-copy-button')));

@@ -1,11 +1,22 @@
 import 'package:cc_remote/data/remote_models.dart';
 import 'package:cc_remote/main.dart';
+import 'package:cc_remote/message_code.dart';
 import 'package:cc_remote/signal_console_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  List<Text> codeTexts(WidgetTester tester) => tester
+      .widgetList<Text>(
+        find.descendant(
+          of: find.byType(MessageCodeText),
+          matching: find.byType(Text),
+        ),
+      )
+      .toList();
+  String codeText(WidgetTester tester) =>
+      codeTexts(tester).map((text) => text.textSpan!.toPlainText()).join();
   for (final brightness in Brightness.values) {
     testWidgets(
       'code reader supports reading and copying on a narrow phone in ${brightness.name}',
@@ -69,11 +80,11 @@ void main() {
         expect(find.byKey(const ValueKey('code-reader-page')), findsOneWidget);
         expect(find.byType(SelectionArea), findsOneWidget);
         expect(tester.takeException(), isNull);
-        final text = tester.widget<Text>(
-          find.byKey(const ValueKey('code-reader-text')),
+        expect(codeText(tester), code);
+        expect(
+          codeTexts(tester).every((text) => text.softWrap == false),
+          isTrue,
         );
-        expect(text.textSpan!.toPlainText(), code);
-        expect(text.softWrap, isFalse);
         final horizontal = tester
             .widget<SingleChildScrollView>(
               find.byKey(const ValueKey('code-reader-horizontal-scroll')),
@@ -98,9 +109,7 @@ void main() {
           findsNothing,
         );
         expect(
-          tester
-              .widget<Text>(find.byKey(const ValueKey('code-reader-text')))
-              .softWrap,
+          codeTexts(tester).every((text) => text.softWrap == true),
           isTrue,
         );
         expect(
@@ -115,13 +124,7 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const ValueKey('code-reader-font-18')));
         await tester.pumpAndSettle();
-        expect(
-          tester
-              .widget<Text>(find.byKey(const ValueKey('code-reader-text')))
-              .style!
-              .fontSize,
-          18,
-        );
+        expect(codeTexts(tester).first.style!.fontSize, 18);
         await tester.tap(find.byKey(const ValueKey('code-reader-copy')));
         await tester.pump();
         expect(copiedText, code);
@@ -133,12 +136,7 @@ void main() {
           find.byKey(const ValueKey('code-reader-horizontal-scroll')),
           findsOneWidget,
         );
-        expect(
-          tester
-              .widget<Text>(find.byKey(const ValueKey('code-reader-text')))
-              .textSpan!.toPlainText(),
-          code,
-        );
+        expect(codeText(tester), code);
         await tester.tap(find.byKey(const ValueKey('code-reader-back')));
         await tester.pumpAndSettle();
         expect(find.byKey(const ValueKey('code-reader-page')), findsNothing);
@@ -170,12 +168,7 @@ void main() {
       );
       await tester.tap(find.byKey(const ValueKey('code-expand-button')).last);
       await tester.pumpAndSettle();
-      expect(
-        tester
-            .widget<Text>(find.byKey(const ValueKey('code-reader-text')))
-            .textSpan!.toPlainText(),
-        '  second();',
-      );
+      expect(codeText(tester), '  second();');
       expect(find.text('代码'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('code-reader-wrap')));
       await tester.pumpAndSettle();
@@ -183,12 +176,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('code-expand-button')).first);
       await tester.pumpAndSettle();
-      expect(
-        tester
-            .widget<Text>(find.byKey(const ValueKey('code-reader-text')))
-            .textSpan!.toPlainText(),
-        'first();',
-      );
+      expect(codeText(tester), 'first();');
       expect(
         tester
             .widget<IconButton>(find.byKey(const ValueKey('code-reader-wrap')))

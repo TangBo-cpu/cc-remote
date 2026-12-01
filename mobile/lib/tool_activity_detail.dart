@@ -37,8 +37,11 @@ class ToolActivityDetail extends StatefulWidget {
 }
 
 class _ToolActivityDetailState extends State<ToolActivityDetail> {
-  bool expanded = true;
+  late bool expanded;
   bool fullDetail = false;
+
+  bool get shell =>
+      const {'Bash', 'Shell'}.contains(widget.activity.activityTool);
 
   @override
   void initState() {
@@ -49,7 +52,7 @@ class _ToolActivityDetailState extends State<ToolActivityDetail> {
               identifier: ('tool-expanded', widget.activity.activityId),
             )
             as bool? ??
-        true;
+        !shell;
     fullDetail =
         PageStorage.maybeOf(context)?.readState(
               context,
@@ -63,7 +66,7 @@ class _ToolActivityDetailState extends State<ToolActivityDetail> {
   void didUpdateWidget(covariant ToolActivityDetail oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.activity.activityId != widget.activity.activityId) {
-      expanded = true;
+      expanded = !shell;
       fullDetail = false;
     }
   }
@@ -96,12 +99,42 @@ class _ToolActivityDetailState extends State<ToolActivityDetail> {
       ActivityState.stopped => palette.warning,
       _ => palette.muted,
     };
+    final command = shell && detail.isNotEmpty
+        ? detail.replaceAll(RegExp(r'\s+'), ' ')
+        : null;
+    final title =
+        fileName ??
+        (command == null ? widget.title : '${widget.title} · $command');
+    final titleWidget = command == null
+        ? widget.titleWidget
+        : Text.rich(
+            TextSpan(
+              children: [
+                const TextSpan(text: '运行 · '),
+                TextSpan(
+                  text: command,
+                  style: const TextStyle(
+                    fontFamily: AppTypography.codeFontFamily,
+                    fontFamilyFallback: AppTypography.codeFontFamilyFallback,
+                  ),
+                ),
+              ],
+            ),
+            key: ValueKey('activity-command-${message.activityId}'),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: tone,
+              fontSize: AppTypography.activityBodySize,
+              height: 1.4,
+            ),
+          );
     return ActivityDisclosure(
       toggleKey: ValueKey('activity-step-toggle-${message.activityId}'),
       contentRevision: (fullDetail, widget.reveal),
-      title: fileName ?? widget.title,
+      title: title,
       titleWidget: fileName == null
-          ? widget.titleWidget
+          ? titleWidget
           : Tooltip(
               message: filePath!,
               child: Row(
@@ -124,20 +157,24 @@ class _ToolActivityDetailState extends State<ToolActivityDetail> {
                   const SizedBox(width: AppSpacing.xs),
                   DecoratedBox(
                     decoration: BoxDecoration(
-                      color: palette.control,
-                      borderRadius: BorderRadius.circular(AppRadii.compact),
+                      color: palette.messageSecondary,
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(
+                        color: palette.messageBorder,
+                        width: 0.6,
+                      ),
                     ),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(
                         horizontal: 6,
-                        vertical: 2,
+                        vertical: 1.5,
                       ),
                       child: Text(
                         fileAction!,
                         style: TextStyle(
                           color: palette.muted,
-                          fontSize: 12,
-                          height: 1.4,
+                          fontSize: 11.5,
+                          height: 1.35,
                         ),
                       ),
                     ),
@@ -152,7 +189,7 @@ class _ToolActivityDetailState extends State<ToolActivityDetail> {
       statusText: '$status${duration.isEmpty ? '' : ' · $duration'}',
       tone: tone,
       semanticLabel:
-          '${filePath == null ? widget.title : '$fileAction $filePath'}，$status'
+          '${filePath == null ? title : '$fileAction $filePath'}，$status'
           '${duration.isEmpty ? '' : '，$duration'}',
       onToggle: detail.isEmpty
           ? null
@@ -165,7 +202,12 @@ class _ToolActivityDetailState extends State<ToolActivityDetail> {
               );
             },
       child: Padding(
-        padding: const EdgeInsetsDirectional.fromSTEB(32, 0, 8, 2),
+        padding: const EdgeInsetsDirectional.fromSTEB(
+          ActivityIconBadge.size + 6,
+          0,
+          8,
+          0,
+        ),
         child: LayoutBuilder(
           builder: (context, constraints) {
             final text = filePath ?? detail;
@@ -174,14 +216,10 @@ class _ToolActivityDetailState extends State<ToolActivityDetail> {
                 color: palette.muted,
                 fontSize: AppTypography.activityBodySize,
                 height: 1.4,
-                fontFamily:
-                    filePath != null ||
-                        const {'Bash', 'Shell'}.contains(message.activityTool)
+                fontFamily: filePath != null || shell
                     ? AppTypography.codeFontFamily
                     : null,
-                fontFamilyFallback:
-                    filePath != null ||
-                        const {'Bash', 'Shell'}.contains(message.activityTool)
+                fontFamilyFallback: filePath != null || shell
                     ? AppTypography.codeFontFamilyFallback
                     : null,
               ),

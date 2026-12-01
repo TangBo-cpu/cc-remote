@@ -78,6 +78,8 @@ Widget transcript(
   onReconnect: () {},
 );
 
+Finder command(String text) => find.text('运行 · $text', findRichText: true);
+
 void main() {
   testWidgets('completed thinking uses the shared process entry', (
     tester,
@@ -124,6 +126,11 @@ void main() {
         TranscriptMessage.assistant('补充结果。', phase: 'final_answer'),
       ];
       await tester.pumpWidget(host(transcript(messages), reduceMotion: true));
+      await tester.pumpAndSettle();
+      final list = tester.widget<CustomScrollView>(
+        find.byKey(const ValueKey('transcript-list')),
+      );
+      list.controller!.jumpTo(list.controller!.position.minScrollExtent);
       await tester.pumpAndSettle();
       expect(find.text('查看过程'), findsOneWidget);
       expect(
@@ -349,6 +356,100 @@ void main() {
     }
   });
 
+  testWidgets(
+    'long thinking previews bound layout without losing full detail',
+    (tester) async {
+      const tail = '最后检查：连接正常，保留完整结果 👩‍💻。';
+      final detail = '${'开' * 5000}🙂${'尾' * (2047 - tail.length)}$tail';
+      for (final scale in [1.0, 2.0]) {
+        Widget reasoning(String text) => host(
+          SingleChildScrollView(
+            child: ThinkingHistoryBlock(
+              message: thought(ActivityState.running, detail: text),
+            ),
+          ),
+          scale: scale,
+          reduceMotion: true,
+        );
+        String previewText() => tester
+            .widget<Text>(
+              find.descendant(
+                of: find.byKey(const ValueKey('thinking-preview')),
+                matching: find.byType(Text),
+              ),
+            )
+            .data!;
+
+        await tester.pumpWidget(reasoning(detail));
+        final size = tester.getSize(
+          find.byKey(const ValueKey('thinking-preview')),
+        );
+        for (final text in [detail, '$detail${' 追加检查' * 600}', '替换后的简短思考。']) {
+          await tester.pumpWidget(reasoning(text));
+          await tester.pumpAndSettle();
+          final shown = previewText();
+          expect(shown.length, lessThanOrEqualTo(4096));
+          expect(
+            shown,
+            endsWith(text.endsWith(tail) ? tail : text.split(' ').last),
+          );
+          expect(
+            shown.runes.where((rune) => rune >= 0xd800 && rune <= 0xdfff),
+            isEmpty,
+          );
+          expect(
+            tester.getSize(find.byKey(const ValueKey('thinking-preview'))),
+            size,
+          );
+        }
+
+        await tester.pumpWidget(reasoning(detail));
+        await tester.tap(find.byKey(const ValueKey('thinking-history-toggle')));
+        await tester.pumpAndSettle();
+        expect(
+          tester.widget<MarkdownBody>(find.byType(MarkdownBody)).data,
+          detail,
+        );
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+    },
+  );
+
+  testWidgets('thinking preview trims its buffer without animating backwards', (
+    tester,
+  ) async {
+    final detail = '检查连接。 ' * 600;
+    Widget reasoning(String text) => host(
+      ThinkingHistoryBlock(
+        message: thought(ActivityState.running, detail: text),
+      ),
+    );
+    final preview = find.byKey(const ValueKey('thinking-preview'));
+    final tween = find.descendant(
+      of: preview,
+      matching: find.byType(TweenAnimationBuilder<double>),
+    );
+    final text = find.descendant(of: preview, matching: find.byType(Text));
+    await tester.pumpWidget(reasoning(detail));
+    final initialKey = tester.widget(tween).key;
+    await tester.pumpWidget(reasoning('$detail${'继续检查。 ' * 30}'));
+    expect(tester.widget(tween).key, initialKey);
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(
+      tester.getBottomLeft(text).dy,
+      closeTo(tester.getBottomLeft(preview).dy, 1),
+    );
+    await tester.pumpWidget(reasoning('$detail${'继续检查。 ' * 600}'));
+    expect(tester.widget(tween).key, isNot(initialKey));
+    expect(
+      tester.getBottomLeft(text).dy,
+      closeTo(tester.getBottomLeft(preview).dy, 1),
+    );
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('compact process rows stay dense and have separate tap targets', (
     tester,
   ) async {
@@ -467,7 +568,7 @@ void main() {
       find.descendant(of: readDetail, matching: find.byType(SelectableText)),
       findsOneWidget,
     );
-    expect(find.text('flutter test'), findsOneWidget);
+    expect(command('flutter test'), findsOneWidget);
     expect(find.byKey(const ValueKey('tool-activity-sheet')), findsNothing);
     final row = find.byKey(const ValueKey('activity-step-toggle-read'));
     expect(tester.getSize(row).height, greaterThanOrEqualTo(32));
@@ -475,7 +576,7 @@ void main() {
     await tester.tap(row);
     await tester.pumpAndSettle();
     expect(readDetail, findsNothing);
-    expect(find.text('flutter test'), findsOneWidget);
+    expect(command('flutter test'), findsOneWidget);
     expect(
       tester.getSize(find.byType(ActivityTimelineCard)).height,
       lessThan(before),
@@ -552,20 +653,25 @@ void main() {
     );
     await tester.pumpWidget(buildTurn(true));
     await tester.pumpAndSettle();
-    expect(find.text('flutter test'), findsOneWidget);
+    expect(command('flutter test'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('activity-step-toggle-tool')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('activity-detail-tool')), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('activity-step-toggle-tool')));
     await tester.pumpAndSettle();
     await tester.pumpWidget(buildTurn(false, anotherTool: true));
     await tester.pumpAndSettle();
-    expect(find.text('flutter test'), findsNothing);
-    expect(find.text('dart analyze'), findsNothing);
+    expect(command('flutter test'), findsNothing);
+    expect(command('dart analyze'), findsNothing);
     await tester.tap(find.byKey(const ValueKey('activity-process-toggle')));
     await tester.pumpAndSettle();
-    expect(find.text('dart analyze'), findsOneWidget);
+    expect(command('dart analyze'), findsOneWidget);
+    expect(command('flutter test'), findsOneWidget);
+    expect(find.byKey(const ValueKey('activity-detail-tool')), findsNothing);
     expect(find.text('检查完成。'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('activity-step-toggle-tool')));
     await tester.pumpAndSettle();
-    expect(find.text('flutter test'), findsOneWidget);
+    expect(command('flutter test'), findsOneWidget);
   });
 
   for (final target in ['reasoning', 'tool detail', 'tool group']) {
@@ -606,6 +712,14 @@ void main() {
           find.descendant(
             of: process,
             matching: find.byKey(const ValueKey('thinking-history-toggle')),
+          ),
+        );
+        await tester.pumpAndSettle();
+      } else {
+        await tester.tap(
+          find.descendant(
+            of: process,
+            matching: find.byKey(const ValueKey('activity-step-toggle-tool-0')),
           ),
         );
         await tester.pumpAndSettle();
@@ -678,7 +792,7 @@ void main() {
       find.byKey(const ValueKey('thinking-history-content')),
       findsNothing,
     );
-    expect(find.byKey(const ValueKey('activity-detail-tool')), findsNothing);
+    expect(find.byKey(const ValueKey('activity-detail-tool')), findsOneWidget);
     expect(
       find.byKey(const ValueKey('thinking-history-toggle')),
       findsOneWidget,
@@ -719,7 +833,7 @@ void main() {
         find.byKey(const ValueKey('thinking-history-content')),
         findsNothing,
       );
-      expect(find.text('flutter test'), findsOneWidget);
+      expect(command('flutter test'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );
@@ -757,6 +871,9 @@ void main() {
       find.byKey(const ValueKey('thinking-history-content')),
       findsNothing,
     );
+    expect(find.byKey(const ValueKey('activity-detail-tool')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('activity-step-toggle-tool')));
+    await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('activity-detail-tool')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -779,14 +896,14 @@ void main() {
     await tester.pumpWidget(buildTurn(true));
     await tester.pumpAndSettle();
     expect(find.text('运行中'), findsOneWidget);
-    expect(find.text('flutter test'), findsOneWidget);
+    expect(command('flutter test'), findsOneWidget);
     await tester.pumpWidget(buildTurn(false));
     await tester.pumpAndSettle();
-    expect(find.text('flutter test --no-pub'), findsNothing);
+    expect(command('flutter test --no-pub'), findsNothing);
     await tester.tap(find.byKey(const ValueKey('activity-process-toggle')));
     await tester.pumpAndSettle();
     expect(find.text('已完成 · 4 秒'), findsOneWidget);
-    expect(find.text('flutter test --no-pub'), findsOneWidget);
+    expect(command('flutter test --no-pub'), findsOneWidget);
     expect(find.byKey(const ValueKey('tool-activity-sheet')), findsNothing);
     expect(tester.takeException(), isNull);
   });
@@ -803,7 +920,7 @@ void main() {
     await tester.pumpWidget(buildTurn(ActivityState.done));
     await tester.pump(const Duration(milliseconds: 1300));
     expect(find.byKey(const ValueKey('process-history-toggle')), findsNothing);
-    expect(find.text('flutter test'), findsOneWidget);
+    expect(command('flutter test'), findsOneWidget);
     expect(find.text('正在使用工具'), findsOneWidget);
   });
 
@@ -881,7 +998,7 @@ void main() {
           host(ActivityTimelineCard(activities: [tool(state)])),
         );
         expect(find.text(status), findsNothing);
-        expect(find.text('flutter test'), findsNothing);
+        expect(command('flutter test'), findsNothing);
         final semantics = tester
             .getSemantics(find.byKey(const ValueKey('activity-process-toggle')))
             .getSemanticsData();
@@ -890,7 +1007,7 @@ void main() {
         expect(semantics.flagsCollection.isExpanded, Tristate.isFalse);
         await tester.tap(find.byKey(const ValueKey('activity-process-toggle')));
         await tester.pumpAndSettle();
-        expect(find.text('flutter test'), findsOneWidget);
+        expect(command('flutter test'), findsOneWidget);
         await tester.pumpWidget(const SizedBox());
       }
     },
@@ -949,11 +1066,12 @@ void main() {
         reduceMotion: true,
       ),
     );
-    expect(find.text('flutter test'), findsOneWidget);
+    expect(command('flutter test'), findsOneWidget);
     expect(find.byType(ShaderMask), findsNothing);
     await tester.tap(find.byKey(const ValueKey('activity-step-toggle-tool')));
     await tester.pumpAndSettle();
-    expect(find.text('flutter test'), findsNothing);
+    expect(command('flutter test'), findsOneWidget);
+    expect(find.byKey(const ValueKey('activity-detail-tool')), findsOneWidget);
     for (final rotation in tester.widgetList<AnimatedRotation>(
       find.byType(AnimatedRotation),
     )) {
@@ -983,6 +1101,9 @@ void main() {
         ),
       );
       await tester.tap(find.byKey(const ValueKey('activity-process-toggle')));
+      await tester.pumpAndSettle();
+      expect(find.text('展开全部'), findsNothing);
+      await tester.tap(find.byKey(const ValueKey('activity-step-toggle-tool')));
       await tester.pumpAndSettle();
       expect(find.text('展开全部'), findsOneWidget);
       await tester.tap(find.text('展开全部'));
