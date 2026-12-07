@@ -533,10 +533,13 @@ class _ActivityMicroGlassPill extends StatefulWidget {
 
 class _ActivityMicroGlassPillState extends State<_ActivityMicroGlassPill>
     with SingleTickerProviderStateMixin {
-  late final AnimationController rimController = AnimationController(
-    vsync: this,
-    duration: ActivityMotion.rimOrbit,
-  );
+  AnimationController? _rimController;
+
+  AnimationController _ensureRimController() =>
+      _rimController ??= AnimationController(
+        vsync: this,
+        duration: ActivityMotion.rimOrbit,
+      );
 
   void _syncRim() {
     final enabled =
@@ -545,9 +548,10 @@ class _ActivityMicroGlassPillState extends State<_ActivityMicroGlassPill>
         !MediaQuery.highContrastOf(context) &&
         TickerMode.of(context);
     if (enabled) {
-      if (!rimController.isAnimating) rimController.repeat();
+      final controller = _ensureRimController();
+      if (!controller.isAnimating) controller.repeat();
     } else {
-      rimController.stop();
+      _rimController?.stop();
     }
   }
 
@@ -565,7 +569,7 @@ class _ActivityMicroGlassPillState extends State<_ActivityMicroGlassPill>
 
   @override
   void dispose() {
-    rimController.dispose();
+    _rimController?.dispose();
     super.dispose();
   }
 
@@ -647,100 +651,104 @@ class _ActivityMicroGlassPillState extends State<_ActivityMicroGlassPill>
             excludeFromSemantics: true,
             onTap: widget.onTap,
             borderRadius: pillRadius,
-            child: DecoratedBox(
-              key: const ValueKey('activity-micro-glass-pill'),
-              decoration: BoxDecoration(
-                color: fill,
-                borderRadius: pillRadius,
-                border: Border.all(
-                  color: borderColor,
-                  width: highContrast ? 1.0 : 0.6,
-                ),
-                boxShadow: shadows,
-              ),
-              child: CustomPaint(
-                foregroundPainter: _MicroGlassPillEdgePainter(
-                  topHighlight: topHighlight,
-                  rimAnimation: showRim ? rimController : null,
-                  rimAccent: palette.activityThinking.withValues(
-                    alpha: isDark ? 0.68 : 0.56,
+            child: RepaintBoundary(
+              child: DecoratedBox(
+                key: const ValueKey('activity-micro-glass-pill'),
+                decoration: BoxDecoration(
+                  color: fill,
+                  borderRadius: pillRadius,
+                  border: Border.all(
+                    color: borderColor,
+                    width: highContrast ? 1.0 : 0.6,
                   ),
-                  rimSpecular: Colors.white.withValues(
-                    alpha: isDark ? 0.54 : 0.92,
-                  ),
+                  boxShadow: shadows,
                 ),
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(minHeight: 34),
-                  child: Padding(
-                    padding: const EdgeInsetsDirectional.fromSTEB(
-                      10,
-                      5.5,
-                      11,
-                      5.5,
+                child: CustomPaint(
+                  foregroundPainter: _MicroGlassPillEdgePainter(
+                    topHighlight: topHighlight,
+                    rimAnimation: showRim ? _ensureRimController() : null,
+                    rimAccent: palette.activityThinking.withValues(
+                      alpha: isDark ? 0.68 : 0.56,
                     ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (widget.leading != null) ...[
-                          SizedBox.square(
-                            dimension: 18,
-                            child: Center(child: widget.leading),
+                    rimSpecular: Colors.white.withValues(
+                      alpha: isDark ? 0.54 : 0.92,
+                    ),
+                  ),
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 34),
+                    child: Padding(
+                      padding: const EdgeInsetsDirectional.fromSTEB(
+                        10,
+                        5.5,
+                        11,
+                        5.5,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (widget.leading != null) ...[
+                            SizedBox.square(
+                              dimension: 18,
+                              child: Center(child: widget.leading),
+                            ),
+                            const SizedBox(width: 7),
+                          ],
+                          Flexible(
+                            child:
+                                widget.titleWidget ??
+                                ActivityShimmerText(
+                                  widget.title,
+                                  key: widget.titleKey,
+                                  active: widget.running,
+                                  color: color,
+                                  fontWeight: FontWeight.w500,
+                                ),
                           ),
-                          const SizedBox(width: 7),
-                        ],
-                        Flexible(
-                          child:
-                              widget.titleWidget ??
-                              ActivityShimmerText(
-                                widget.title,
-                                key: widget.titleKey,
-                                active: widget.running,
-                                color: color,
-                                fontWeight: FontWeight.w500,
+                          if (widget.statusText != null &&
+                              widget.statusText!.isNotEmpty) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              width: 2.5,
+                              height: 2.5,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: palette.inactive.withValues(alpha: 0.7),
                               ),
-                        ),
-                        if (widget.statusText != null &&
-                            widget.statusText!.isNotEmpty) ...[
-                          const SizedBox(width: 6),
-                          Container(
-                            width: 2.5,
-                            height: 2.5,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: palette.inactive.withValues(alpha: 0.7),
                             ),
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            widget.statusText!,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: palette.muted,
-                              fontSize: 11.5,
-                              height: 1.35,
-                              fontFeatures: const [
-                                FontFeature.tabularFigures(),
-                              ],
+                            const SizedBox(width: 6),
+                            Text(
+                              widget.statusText!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: palette.muted,
+                                fontSize: 11.5,
+                                height: 1.35,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
                             ),
-                          ),
+                          ],
+                          if (widget.onTap != null) ...[
+                            const SizedBox(width: 5),
+                            AnimatedRotation(
+                              turns: widget.expanded ? 0.25 : 0,
+                              duration: MediaQuery.disableAnimationsOf(context)
+                                  ? Duration.zero
+                                  : ActivityMotion.fast,
+                              curve: ActivityMotion.settle,
+                              child: Icon(
+                                PhosphorIconsRegular.caretRight,
+                                size: 13,
+                                color: isError
+                                    ? palette.danger
+                                    : palette.inactive,
+                              ),
+                            ),
+                          ],
                         ],
-                        if (widget.onTap != null) ...[
-                          const SizedBox(width: 5),
-                          AnimatedRotation(
-                            turns: widget.expanded ? 0.25 : 0,
-                            duration: MediaQuery.disableAnimationsOf(context)
-                                ? Duration.zero
-                                : ActivityMotion.fast,
-                            curve: ActivityMotion.settle,
-                            child: Icon(
-                              PhosphorIconsRegular.caretRight,
-                              size: 13,
-                              color: isError ? palette.danger : palette.inactive,
-                            ),
-                          ),
-                        ],
-                      ],
+                      ),
                     ),
                   ),
                 ),

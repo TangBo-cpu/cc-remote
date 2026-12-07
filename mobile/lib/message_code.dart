@@ -7,14 +7,33 @@ import 'package:highlight/highlight.dart' as hl;
 
 import 'signal_console_theme.dart';
 
-const _backgroundThreshold = 8000;
+const _backgroundThreshold = 4000;
 const _paragraphLines = 32;
+const _maxCachedHighlights = 48;
+const _maxCachedCodeLength = 65536;
 
 typedef _HighlightRequest = ({
   String code,
   String language,
   AppPalette palette,
 });
+
+final _highlightCache = <_HighlightRequest, List<TextSpan>>{};
+
+List<TextSpan>? _readCachedHighlight(_HighlightRequest request) {
+  final cached = _highlightCache.remove(request);
+  if (cached != null) _highlightCache[request] = cached;
+  return cached;
+}
+
+void _writeCachedHighlight(_HighlightRequest request, List<TextSpan> spans) {
+  if (request.code.length > _maxCachedCodeLength) return;
+  _highlightCache.remove(request);
+  _highlightCache[request] = spans;
+  while (_highlightCache.length > _maxCachedHighlights) {
+    _highlightCache.remove(_highlightCache.keys.first);
+  }
+}
 
 Color? _tokenColor(
   String? kind,
@@ -132,8 +151,16 @@ class _MessageCodeTextState extends State<MessageCodeText> {
     if (next == request) return;
     request = next;
     generation++;
+    final cached = next.language.isEmpty ? null : _readCachedHighlight(next);
+    if (cached != null) {
+      paragraphs = List<TextSpan>.of(cached);
+      return;
+    }
     if (next.code.length < _backgroundThreshold) {
       final highlighted = next.language.isEmpty ? null : _highlight(next);
+      if (highlighted != null) {
+        _writeCachedHighlight(next, highlighted);
+      }
       paragraphs = highlighted ?? [TextSpan(text: next.code)];
       return;
     }
@@ -151,12 +178,22 @@ class _MessageCodeTextState extends State<MessageCodeText> {
         if (input.code.length < _backgroundThreshold || input.language.isEmpty) {
           return;
         }
+        final cached = _readCachedHighlight(input);
+        if (cached != null) {
+          if (cached.length == paragraphs.length) {
+            setState(() => paragraphs = List<TextSpan>.of(cached));
+          }
+          return;
+        }
         final revision = generation;
         final result = await compute(
           _highlight,
           input,
           debugLabel: 'code highlighting',
         );
+        if (result != null) {
+          _writeCachedHighlight(input, result);
+        }
         if (!mounted) return;
         if (revision != generation) continue;
         if (result == null || result.length != paragraphs.length) return;

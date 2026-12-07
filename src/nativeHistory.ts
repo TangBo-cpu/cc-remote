@@ -40,7 +40,15 @@ function turns<T extends { role: string }>(messages: T[]): { leading: T[]; turns
 }
 
 function normalize(text: string): string {
-  return text.replace(/\r\n/g, '\n').trim();
+  return text.includes('\r') ? text.replace(/\r\n/g, '\n').trim() : text.trim();
+}
+
+function sameBinding(a: NativeBinding | undefined, b: NativeBinding): boolean {
+  if (!a || a.hash !== b.hash || a.ids.length !== b.ids.length) return false;
+  for (let i = 0; i < a.ids.length; i += 1) {
+    if (a.ids[i] !== b.ids[i]) return false;
+  }
+  return true;
 }
 
 function assistantText(turn: Turn<{ role: string; text: string }>): string {
@@ -93,11 +101,20 @@ export function mergeNativeMessages(
   incoming: NativeMessage[],
   start = 0,
 ): { messages: TranscriptMessage[]; external: boolean } {
+  const { messages: merged, external } = mergeNativeMessagesWithDiff(messages, incoming, start);
+  return { messages: merged, external };
+}
+
+export function mergeNativeMessagesWithDiff(
+  messages: TranscriptMessage[],
+  incoming: NativeMessage[],
+  start = 0,
+): { messages: TranscriptMessage[]; external: boolean; changed: boolean } {
   const local = turns(messages.slice(start));
   const native = turns(incoming).turns;
   if (native.length === 0) {
     if (local.turns.some(turn => turn.messages[0].native)) throw new Error('native_history_conflict');
-    return { messages, external: false };
+    return { messages, external: false, changed: false };
   }
   const ids = new Set<string>();
   for (const message of incoming) {
@@ -109,9 +126,9 @@ export function mergeNativeMessages(
   native.forEach((turn, index) => {
     byId.set(turn.messages[0].id, index);
     const key = normalize(turn.messages[0].text);
-    const indexes = byPrompt.get(key) ?? [];
-    indexes.push(index);
-    byPrompt.set(key, indexes);
+    const indexes = byPrompt.get(key);
+    if (indexes) indexes.push(index);
+    else byPrompt.set(key, [index]);
   });
 
   const candidates = local.turns.map(turn => {
@@ -143,7 +160,10 @@ export function mergeNativeMessages(
   for (let index = candidates.length - 1; index >= 0; index--) {
     const indexes = candidates[index];
     if (!indexes) continue;
-    const match = [...indexes].reverse().find(candidate => candidate < nextIndex);
+    let match: number | undefined;
+    for (let i = indexes.length - 1; i >= 0; i -= 1) {
+      if (indexes[i] < nextIndex) { match = indexes[i]; break; }
+    }
     if (match !== earliest[index]) throw new Error('native_history_conflict');
     nextIndex = match;
   }
@@ -152,6 +172,7 @@ export function mergeNativeMessages(
   earliest.forEach((index, localIndex) => { if (index >= 0) matched.set(index, localIndex); });
   const result: TranscriptMessage[] = [...messages.slice(0, start), ...local.leading];
   let external = false;
+  let changed = false;
   let localIndex = 0;
   const appendDiagnostics = () => {
     while (localIndex < local.turns.length && candidates[localIndex] === null) {
@@ -164,6 +185,7 @@ export function mergeNativeMessages(
     const existingIndex = matched.get(index);
     if (existingIndex === undefined) {
       external = true;
+      changed = true;
       result.push(...turn.messages.map((message, messageIndex): TranscriptMessage => ({
         role: message.role,
         text: message.text,
@@ -175,51 +197,83 @@ export function mergeNativeMessages(
     const existing = local.turns[existingIndex].messages;
     const existingReplies = existing.filter(message => message.role === 'assistant');
     const nativeReplies = turn.messages.filter(message => message.role === 'assistant');
-    const phasesChanged = nativeReplies.some((message, index) => message.phase
-      && (message.phase !== existingReplies[index]?.phase || message.id !== existingReplies[index]?.messageId));
+    const phasesChanged = nativeReplies.some((message, replyIndex) => message.phase
+      && (message.phase !== existingReplies[replyIndex]?.phase || message.id !== existingReplies[replyIndex]?.messageId));
     const previous = existing[0].native;
-    if (previous && previous.ids.some(id => !nextBinding.ids.includes(id))) {
-      throw new Error('native_history_conflict');
+    if (previous) {
+      const nextIdSet = new Set(nextBinding.ids);
+      if (previous.ids.some(id => !nextIdSet.has(id))) {
+        throw new Error('native_history_conflict');
+      }
     }
     if (phasesChanged || (previous ? previous.hash !== nextBinding.hash
       : assistantText(local.turns[existingIndex]) !== assistantText(turn))) {
       external = true;
+      changed = true;
       result.push({ ...existing[0], native: nextBinding });
       const replies = turn.messages.slice(1);
+      let replyCursor = 0;
       const updatedReplies: TranscriptMessage[] = [];
-      for (const message of existing.slice(1)) {
+      const updatedByMessageId = new Map<string, TranscriptMessage>();
+      const updatedByText = new Map<string, TranscriptMessage>();
+      let lastNonCommentaryReply: TranscriptMessage | undefined;
+      const trackUpdated = (updated: TranscriptMessage) => {
+        updatedReplies.push(updated);
+        if (updated.messageId && !updatedByMessageId.has(updated.messageId)) {
+          updatedByMessageId.set(updated.messageId, updated);
+        }
+        if (!updatedByText.has(updated.text)) {
+          updatedByText.set(updated.text, updated);
+        }
+        if (updated.phase !== 'commentary') {
+          lastNonCommentaryReply = updated;
+        }
+      };
+      for (let i = 1; i < existing.length; i += 1) {
+        const message = existing[i];
         if (message.role !== 'assistant') result.push(message);
-        else {
-          const reply = replies.shift();
-          if (reply) {
-            const { attachments: _attachments, ...rest } = message;
-            const updated = { ...rest, text: reply.text, messageId: reply.id, phase: reply.phase };
-            result.push(updated);
-            updatedReplies.push(updated);
-          }
+        else if (replyCursor < replies.length) {
+          const reply = replies[replyCursor++];
+          const { attachments: _attachments, ...rest } = message;
+          const updated: TranscriptMessage = { ...rest, text: reply.text, messageId: reply.id, phase: reply.phase };
+          result.push(updated);
+          trackUpdated(updated);
         }
       }
-      for (const message of replies) {
-        const updated = { role: message.role, text: message.text,
-          ...(message.phase ? { messageId: message.id, phase: message.phase } : {}) };
+      while (replyCursor < replies.length) {
+        const message = replies[replyCursor++];
+        const updated: TranscriptMessage = {
+          role: message.role,
+          text: message.text,
+          ...(message.phase ? { messageId: message.id, phase: message.phase } : {}),
+        };
         result.push(updated);
-        updatedReplies.push(updated);
+        trackUpdated(updated);
       }
       // Keep files when resync splits or combines legacy reply blocks.
       for (const message of existingReplies) {
         if (!message.attachments?.length) continue;
-        const target = updatedReplies.find(reply => message.messageId && reply.messageId === message.messageId)
-          ?? updatedReplies.find(reply => reply.text === message.text)
-          ?? [...updatedReplies].reverse().find(reply => reply.phase !== 'commentary') ?? updatedReplies.at(-1);
-        if (target) target.attachments = [...new Map(
-          [...(target.attachments ?? []), ...message.attachments].map(attachment => [attachment.id, attachment]),
-        ).values()];
+        const target = (message.messageId ? updatedByMessageId.get(message.messageId) : undefined)
+          ?? updatedByText.get(message.text)
+          ?? lastNonCommentaryReply
+          ?? updatedReplies.at(-1);
+        if (target) {
+          target.attachments = [...new Map(
+            [...(target.attachments ?? []), ...message.attachments].map(attachment => [attachment.id, attachment]),
+          ).values()];
+        }
       }
     } else {
-      result.push({ ...existing[0], native: nextBinding }, ...existing.slice(1));
+      if (!sameBinding(previous, nextBinding)) {
+        changed = true;
+        result.push({ ...existing[0], native: nextBinding }, ...existing.slice(1));
+      } else {
+        result.push(...existing);
+      }
     }
     localIndex = existingIndex + 1;
     appendDiagnostics();
   });
-  return { messages: result, external };
+  if (result.length !== messages.length) changed = true;
+  return { messages: result, external, changed };
 }

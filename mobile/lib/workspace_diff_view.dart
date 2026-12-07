@@ -217,15 +217,42 @@ class _WorkspaceDiffViewState extends State<WorkspaceDiffView> {
               : SelectionArea(
                   child: LayoutBuilder(
                     builder: (context, constraints) {
+                      final mutedStyle = style.copyWith(color: palette.muted);
+                      final hunkStyle = style.copyWith(color: palette.accent);
+                      final addedBg = palette.success.withValues(alpha: 0.08);
+                      final removedBg = palette.danger.withValues(alpha: 0.07);
+                      final hunkBg = palette.accent.withValues(alpha: 0.06);
+                      final gutterDecoration = BoxDecoration(
+                        border: Border(
+                          right: BorderSide(color: palette.line, width: 0.5),
+                        ),
+                      );
                       final list = ListView.builder(
                         key: const ValueKey('workspace-diff'),
                         controller: verticalController,
                         padding: const EdgeInsets.only(top: 8, bottom: 32),
                         itemCount: lines.length,
+                        prototypeItem: wrapLines
+                            ? null
+                            : buildLine(
+                                const _DiffLine(' ', _DiffLineKind.context),
+                                style: style,
+                                mutedStyle: mutedStyle,
+                                hunkStyle: hunkStyle,
+                                addedBg: addedBg,
+                                removedBg: removedBg,
+                                hunkBg: hunkBg,
+                                gutterDecoration: gutterDecoration,
+                              ),
                         itemBuilder: (context, index) => buildLine(
                           lines[index],
-                          palette: palette,
                           style: style,
+                          mutedStyle: mutedStyle,
+                          hunkStyle: hunkStyle,
+                          addedBg: addedBg,
+                          removedBg: removedBg,
+                          hunkBg: hunkBg,
+                          gutterDecoration: gutterDecoration,
                         ),
                       );
                       if (wrapLines) {
@@ -271,13 +298,18 @@ class _WorkspaceDiffViewState extends State<WorkspaceDiffView> {
 
   Widget buildLine(
     _DiffLine line, {
-    required AppPalette palette,
     required TextStyle style,
+    required TextStyle mutedStyle,
+    required TextStyle hunkStyle,
+    required Color addedBg,
+    required Color removedBg,
+    required Color hunkBg,
+    required BoxDecoration gutterDecoration,
   }) {
     final background = switch (line.kind) {
-      _DiffLineKind.added => palette.success.withValues(alpha: 0.08),
-      _DiffLineKind.removed => palette.danger.withValues(alpha: 0.07),
-      _DiffLineKind.hunk => palette.accent.withValues(alpha: 0.06),
+      _DiffLineKind.added => addedBg,
+      _DiffLineKind.removed => removedBg,
+      _DiffLineKind.hunk => hunkBg,
       _ => Colors.transparent,
     };
     Widget number(int? value) => SizedBox(
@@ -288,7 +320,7 @@ class _WorkspaceDiffViewState extends State<WorkspaceDiffView> {
           value?.toString() ?? '',
           textAlign: TextAlign.right,
           textDirection: TextDirection.ltr,
-          style: style.copyWith(color: palette.muted),
+          style: mutedStyle,
         ),
       ),
     );
@@ -302,11 +334,7 @@ class _WorkspaceDiffViewState extends State<WorkspaceDiffView> {
           children: [
             SelectionContainer.disabled(
               child: DecoratedBox(
-                decoration: BoxDecoration(
-                  border: Border(
-                    right: BorderSide(color: palette.line, width: 0.5),
-                  ),
-                ),
+                decoration: gutterDecoration,
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   textDirection: TextDirection.ltr,
@@ -321,9 +349,7 @@ class _WorkspaceDiffViewState extends State<WorkspaceDiffView> {
                   line.text.isEmpty ? ' ' : line.text,
                   softWrap: wrapLines,
                   textDirection: TextDirection.ltr,
-                  style: line.kind == _DiffLineKind.hunk
-                      ? style.copyWith(color: palette.accent)
-                      : style,
+                  style: line.kind == _DiffLineKind.hunk ? hunkStyle : style,
                 ),
               ),
             ),

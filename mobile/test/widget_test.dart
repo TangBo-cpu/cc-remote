@@ -2949,7 +2949,7 @@ void main() {
             onReconnect: () {},
             onOpenSettings: () {},
             onOpenModelPicker: (_) {},
-            onNewConversation: () {},
+            onNewConversation: null,
             onOpenSessions: () {},
             onOpenWorkspace: () {},
             onPermissionModeSelected: (_) {},

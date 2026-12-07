@@ -4,6 +4,42 @@ import 'package:cc_remote/attachments.dart';
 
 import 'permission_mode.dart';
 
+final _commandDescWhitespace = RegExp(r'\s+');
+final _anthropicNamespacePrefix = RegExp(
+  r'^(?:(?:global|us|eu|apac)\.)?anthropic\.',
+  caseSensitive: false,
+);
+final _snapshotDateSuffix = RegExp(r'-(?:\d{4}-\d{2}-\d{2}|\d{8})$');
+final _snapshotVersionSuffix = RegExp(
+  r'-v\d+(?::\d+)?$',
+  caseSensitive: false,
+);
+final _snapshotLatestSuffix = RegExp(r'-latest$', caseSensitive: false);
+final _paramSizeToken = RegExp(r'^\d+[bm]$', caseSensitive: false);
+final _claudeModelPattern = RegExp(
+  r'^claude-([a-z]+)-(\d+)(?:-(\d+))?$',
+  caseSensitive: false,
+);
+final _gptModelPattern = RegExp(
+  r'^gpt-(\d+(?:\.\d+)?)(?:-([a-z0-9.]+(?:-[a-z0-9.]+)*))?$',
+  caseSensitive: false,
+);
+final _gptOssPattern = RegExp(
+  r'^gpt-oss(?:-([a-z0-9.]+))?$',
+  caseSensitive: false,
+);
+final _codexMiniPattern = RegExp(
+  r'^codex-([a-z0-9]+)$',
+  caseSensitive: false,
+);
+final _oSeriesPattern = RegExp(
+  r'^(o\d+)(?:-(pro|mini|high))?$',
+  caseSensitive: false,
+);
+
+Map<String, dynamic> _asStringMap(Map raw) =>
+    raw is Map<String, dynamic> ? raw : Map<String, dynamic>.from(raw);
+
 enum CommandSource { builtin, skill, unknown }
 
 class CommandCatalogEntry {
@@ -33,7 +69,7 @@ class CommandCatalogEntry {
           _ => CommandSource.unknown,
         },
         description: description is String
-            ? description.replaceAll(RegExp(r'\s+'), ' ').trim()
+            ? description.replaceAll(_commandDescWhitespace, ' ').trim()
             : '',
       );
     }
@@ -207,18 +243,12 @@ class RemoteProjectCatalog {
       activeSessionId: activeSessionId,
       projects: rawProjects
           .whereType<Map>()
-          .map(
-            (item) =>
-                RemoteProjectSummary.tryParse(Map<String, dynamic>.from(item)),
-          )
+          .map((item) => RemoteProjectSummary.tryParse(_asStringMap(item)))
           .whereType<RemoteProjectSummary>()
           .toList(),
       sessions: rawSessions
           .whereType<Map>()
-          .map(
-            (item) =>
-                RemoteSessionSummary.tryParse(Map<String, dynamic>.from(item)),
-          )
+          .map((item) => RemoteSessionSummary.tryParse(_asStringMap(item)))
           .whereType<RemoteSessionSummary>()
           .toList(),
     );
@@ -448,24 +478,21 @@ String _stripModelNamespace(String raw) {
   final afterSlash = slashIndex >= 0 && slashIndex + 1 < raw.length
       ? raw.substring(slashIndex + 1)
       : raw;
-  return afterSlash.replaceFirst(
-    RegExp(r'^(?:(?:global|us|eu|apac)\.)?anthropic\.', caseSensitive: false),
-    '',
-  );
+  return afterSlash.replaceFirst(_anthropicNamespacePrefix, '');
 }
 
 String _stripModelSnapshotSuffix(String raw) {
   return raw
-      .replaceFirst(RegExp(r'-(?:\d{4}-\d{2}-\d{2}|\d{8})$'), '')
-      .replaceFirst(RegExp(r'-v\d+(?::\d+)?$', caseSensitive: false), '')
-      .replaceFirst(RegExp(r'-latest$', caseSensitive: false), '');
+      .replaceFirst(_snapshotDateSuffix, '')
+      .replaceFirst(_snapshotVersionSuffix, '')
+      .replaceFirst(_snapshotLatestSuffix, '');
 }
 
 String _titleCaseToken(String token) {
   if (token.isEmpty) return token;
   final lower = token.toLowerCase();
   if (lower == 'gpt' || lower == 'oss') return lower.toUpperCase();
-  if (RegExp(r'^\d+[bm]$', caseSensitive: false).hasMatch(token)) {
+  if (_paramSizeToken.hasMatch(token)) {
     return token.toUpperCase();
   }
   return '${lower[0].toUpperCase()}${lower.substring(1)}';
@@ -478,10 +505,7 @@ String? _formatRecognizedModel(String input, {required bool compact}) {
   final normalized = _stripModelSnapshotSuffix(_stripModelNamespace(input));
 
   // Claude 4 / 4.5 / 4.6 / 4.8 / 5 / 5.2 / 5.5 (Opus, Sonnet, Haiku, Fable, Mythos...)
-  final claude = RegExp(
-    r'^claude-([a-z]+)-(\d+)(?:-(\d+))?$',
-    caseSensitive: false,
-  ).firstMatch(normalized);
+  final claude = _claudeModelPattern.firstMatch(normalized);
   if (claude != null) {
     final family = _titleCaseToken(claude.group(1)!);
     final major = claude.group(2)!;
@@ -492,10 +516,7 @@ String? _formatRecognizedModel(String input, {required bool compact}) {
 
   // OpenAI GPT-6 planetary tiers (gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-terra, gpt-6-luna)
   // and GPT-5 / GPT-4 / Codex variants (gpt-5.4, gpt-5.3-codex, gpt-5.1-codex-max, gpt-5-thinking).
-  final gpt = RegExp(
-    r'^gpt-(\d+(?:\.\d+)?)(?:-([a-z0-9.]+(?:-[a-z0-9.]+)*))?$',
-    caseSensitive: false,
-  ).firstMatch(normalized);
+  final gpt = _gptModelPattern.firstMatch(normalized);
   if (gpt != null) {
     final version = gpt.group(1)!;
     final rest = gpt.group(2);
@@ -523,10 +544,7 @@ String? _formatRecognizedModel(String input, {required bool compact}) {
   }
 
   // OpenAI GPT-OSS open-weight models (e.g. gpt-oss-120b, gpt-oss-20b).
-  final gptOss = RegExp(
-    r'^gpt-oss(?:-([a-z0-9.]+))?$',
-    caseSensitive: false,
-  ).firstMatch(normalized);
+  final gptOss = _gptOssPattern.firstMatch(normalized);
   if (gptOss != null) {
     final size = gptOss.group(1);
     if (size == null) return compact ? 'OSS' : 'GPT-OSS';
@@ -535,19 +553,13 @@ String? _formatRecognizedModel(String input, {required bool compact}) {
   }
 
   // Legacy codex-mini(-latest).
-  final codexMini = RegExp(
-    r'^codex-([a-z0-9]+)$',
-    caseSensitive: false,
-  ).firstMatch(normalized);
+  final codexMini = _codexMiniPattern.firstMatch(normalized);
   if (codexMini != null) {
     return 'Codex ${_titleCaseToken(codexMini.group(1)!)}';
   }
 
   // OpenAI o-series reasoning models (o3, o3-pro, o4-mini).
-  final oSeries = RegExp(
-    r'^(o\d+)(?:-(pro|mini|high))?$',
-    caseSensitive: false,
-  ).firstMatch(normalized);
+  final oSeries = _oSeriesPattern.firstMatch(normalized);
   if (oSeries != null) {
     final base = oSeries.group(1)!.toLowerCase();
     final tier = oSeries.group(2)?.toLowerCase();
@@ -803,17 +815,22 @@ class RemoteTranscriptSnapshot {
     );
   }
 
-  static RemoteTranscriptSnapshot? tryParse(Map<String, dynamic> json) {
+  static RemoteTranscriptSnapshot? tryParse(
+    Map<String, dynamic> json, {
+    List<TranscriptMessage>? cachedMessages,
+  }) {
     if (json['version'] != 1 || json['revision'] is! num) return null;
-    final rawMessages = json['messages'];
-    if (rawMessages is! List) return null;
+    final rawMessages = cachedMessages == null ? json['messages'] : null;
+    if (cachedMessages == null && rawMessages is! List) return null;
+    final messageCount =
+        cachedMessages?.length ?? (rawMessages as List).length;
     final history = json['history'];
     if (history != null &&
         (history is! Map ||
             history['start'] is! int ||
             history['total'] is! int ||
             history['start'] < 0 ||
-            history['start'] + rawMessages.length > history['total'] ||
+            history['start'] + messageCount > history['total'] ||
             history['token'] is! String ||
             (history['before'] != null && history['before'] is! String))) {
       return null;
@@ -826,13 +843,14 @@ class RemoteTranscriptSnapshot {
       return RemoteTranscriptSnapshot(
         revision: (json['revision'] as num).toInt(),
         running: json['running'] == true,
-        messages: rawMessages
-            .map(
-              (message) => TranscriptMessage.fromJson(
-                Map<String, dynamic>.from(message as Map),
-              ),
-            )
-            .toList(),
+        messages:
+            cachedMessages ??
+            (rawMessages as List)
+                .map(
+                  (message) =>
+                      TranscriptMessage.fromJson(_asStringMap(message as Map)),
+                )
+                .toList(),
         permissionMode: PermissionMode.fromWire(json['permissionMode']),
         codexSandboxMode: CodexSandboxMode.fromWire(json['sandboxMode']),
         stopping: json['stopping'] == true,
@@ -840,9 +858,8 @@ class RemoteTranscriptSnapshot {
         startedAt: _dateTimeFromMilliseconds(json['startedAt']),
         pendingPermissions: (json['pendingPermissions'] as List? ?? const [])
             .map(
-              (item) => RemotePermissionRequest.tryParse(
-                Map<String, dynamic>.from(item as Map),
-              ),
+              (item) =>
+                  RemotePermissionRequest.tryParse(_asStringMap(item as Map)),
             )
             .whereType<RemotePermissionRequest>()
             .toList(),
@@ -850,7 +867,7 @@ class RemoteTranscriptSnapshot {
         contextWindow: (sessionInfo['contextWindow'] as num?)?.toInt(),
         remainingContext: (sessionInfo['remainingTokens'] as num?)?.toInt(),
         messageStart: history?['start'] as int? ?? 0,
-        totalMessages: history?['total'] as int? ?? rawMessages.length,
+        totalMessages: history?['total'] as int? ?? messageCount,
         olderCursor: history?['before'] as String?,
         windowToken: history?['token'] as String?,
       );
@@ -1023,9 +1040,8 @@ class TranscriptMessage {
     final attachments = rawAttachments is List
         ? rawAttachments
               .map(
-                (attachment) => RemoteAttachment.fromJson(
-                  Map<String, dynamic>.from(attachment as Map),
-                ),
+                (attachment) =>
+                    RemoteAttachment.fromJson(_asStringMap(attachment as Map)),
               )
               .toList()
         : const <RemoteAttachment>[];
@@ -1044,20 +1060,27 @@ class TranscriptMessage {
     }
 
     final id = json['activityId'];
-    final kind = ActivityKind.values.where(
-      (value) => value.name == json['activityKind'],
-    );
-    final state = ActivityState.values.where(
-      (value) => value.name == json['activityState'],
-    );
-    if (id is! String || kind.isEmpty || state.isEmpty) {
+    final kind = switch (json['activityKind']) {
+      'thinking' => ActivityKind.thinking,
+      'tool' => ActivityKind.tool,
+      'summary' => ActivityKind.summary,
+      _ => null,
+    };
+    final state = switch (json['activityState']) {
+      'running' => ActivityState.running,
+      'done' => ActivityState.done,
+      'error' => ActivityState.error,
+      'stopped' => ActivityState.stopped,
+      _ => null,
+    };
+    if (id is! String || kind == null || state == null) {
       throw const FormatException('bad_transcript_message');
     }
     return TranscriptMessage.activity(
       text,
       id: id,
-      kind: kind.first,
-      state: state.first,
+      kind: kind,
+      state: state,
       tool: json['activityTool'] as String?,
       detail: json['activityDetail'] as String?,
       durationMs: (json['activityDurationMs'] as num?)?.toInt(),

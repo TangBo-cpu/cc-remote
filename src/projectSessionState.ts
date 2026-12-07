@@ -119,20 +119,51 @@ export async function createProjectSessionState(options: {
   const sessionsDir = join(dataDir, 'sessions');
   const legacyTranscriptPath = join(dataDir, 'transcript.json');
   let catalog = await loadCatalog(catalogPath);
+  const projectsById = new Map<string, StoredProject>();
+  const sessionsById = new Map<string, StoredSession>();
+  const rebuildIndexes = () => {
+    projectsById.clear();
+    for (const project of catalog.projects) projectsById.set(project.id, project);
+    sessionsById.clear();
+    for (const session of catalog.sessions) sessionsById.set(session.id, session);
+  };
+  const setCatalog = (next: StoredCatalog) => {
+    catalog = next;
+    rebuildIndexes();
+  };
+  rebuildIndexes();
+  let mutationQueue = Promise.resolve();
   let saveQueue = Promise.resolve();
+  let dirEnsured = false;
   let tmpCounter = 0;
   const transcripts = new Map<string, TranscriptState>();
 
+  function mutate<Args extends unknown[], Result>(apply: (...args: Args) => Promise<Result>) {
+    return (...args: Args): Promise<Result> => {
+      const result = mutationQueue.then(() => apply(...args));
+      mutationQueue = result.then(() => undefined, () => undefined);
+      return result;
+    };
+  }
+
   async function saveCatalog(value: StoredCatalog = catalog): Promise<void> {
-    const snapshot = structuredClone(value);
+    const serialized = JSON.stringify(value) + '\n';
     const write = saveQueue.catch(() => undefined).then(async () => {
-      await mkdir(dirname(catalogPath), { recursive: true });
       const tmp = `${catalogPath}.${process.pid}.${tmpCounter += 1}.tmp`;
+      let renamed = false;
       try {
-        await writeFile(tmp, JSON.stringify(snapshot, null, 2) + '\n', 'utf8');
+        if (!dirEnsured) {
+          await mkdir(dirname(catalogPath), { recursive: true });
+          dirEnsured = true;
+        }
+        await writeFile(tmp, serialized, 'utf8');
         await rename(tmp, catalogPath);
+        renamed = true;
+      } catch (error) {
+        dirEnsured = false;
+        throw error;
       } finally {
-        await rm(tmp, { force: true }).catch(() => undefined);
+        if (!renamed) await rm(tmp, { force: true }).catch(() => undefined);
       }
     });
     saveQueue = write;
@@ -176,7 +207,7 @@ export async function createProjectSessionState(options: {
       throw error;
     }
     transcripts.set(session.id, transcript);
-    catalog = next;
+    setCatalog(next);
     return { project, session, transcript };
   }
 
@@ -195,6 +226,7 @@ export async function createProjectSessionState(options: {
     catalog.sessions.push(session);
     catalog.activeProjectId = project.id;
     catalog.activeSessionId = session.id;
+    rebuildIndexes();
     await mkdir(sessionsDir, { recursive: true });
     if (await exists(legacyTranscriptPath)) {
       await copyFile(legacyTranscriptPath, join(sessionsDir, `${session.id}.json`));
@@ -202,21 +234,26 @@ export async function createProjectSessionState(options: {
     await saveCatalog();
   }
 
-  if (!catalog.activeProjectId || !catalog.projects.some(item => item.id === catalog.activeProjectId)) {
+  if (!catalog.activeProjectId || !projectsById.has(catalog.activeProjectId)) {
     catalog.activeProjectId = catalog.projects[0].id;
   }
-  if (!catalog.activeSessionId || !catalog.sessions.some(item => item.id === catalog.activeSessionId)) {
+  if (!catalog.activeSessionId || !sessionsById.has(catalog.activeSessionId)) {
     const first = catalog.sessions.find(item => item.projectId === catalog.activeProjectId);
     if (first) catalog.activeSessionId = first.id;
     else catalog.activeSessionId = (await createSessionRecord(catalog.activeProjectId)).session.id;
   }
 
-  for (const session of catalog.sessions) await loadTranscript(session.id);
+  const STARTUP_CONCURRENCY = 12;
+  for (let i = 0; i < catalog.sessions.length; i += STARTUP_CONCURRENCY) {
+    await Promise.all(
+      catalog.sessions.slice(i, i + STARTUP_CONCURRENCY).map(session => loadTranscript(session.id)),
+    );
+  }
 
   function getSessionContext(sessionId: string): SessionContext | undefined {
-    const session = catalog.sessions.find(item => item.id === sessionId);
+    const session = sessionsById.get(sessionId);
     if (!session) return undefined;
-    const project = catalog.projects.find(item => item.id === session.projectId);
+    const project = projectsById.get(session.projectId);
     const transcript = transcripts.get(session.id);
     if (!project || !transcript) return undefined;
     return { project, session, transcript };
@@ -229,20 +266,34 @@ export async function createProjectSessionState(options: {
   }
 
   function snapshotCatalog(): ProjectSessionCatalog {
+    const projectStats = new Map<string, { sessionCount: number; running: boolean }>();
     const sessions = catalog.sessions
-      .map(session => sessionSummary(session, transcripts.get(session.id)?.summary()))
+      .map(session => {
+        const summary = sessionSummary(session, transcripts.get(session.id)?.summary());
+        if (!summary.archived) {
+          const stat = projectStats.get(summary.projectId);
+          if (stat) {
+            stat.sessionCount += 1;
+            if (summary.running) stat.running = true;
+          } else {
+            projectStats.set(summary.projectId, { sessionCount: 1, running: summary.running });
+          }
+        }
+        return summary;
+      })
       .sort((a, b) => {
         if (a.archived !== b.archived) return a.archived ? 1 : -1;
         return b.updatedAt - a.updatedAt;
       });
     const projects = catalog.projects
-      .map(project => ({
-        ...project,
-        sessionCount: sessions.filter(session =>
-          session.projectId === project.id && !session.archived).length,
-        running: sessions.some(session =>
-          session.projectId === project.id && session.running && !session.archived),
-      }))
+      .map(project => {
+        const stat = projectStats.get(project.id);
+        return {
+          ...project,
+          sessionCount: stat?.sessionCount ?? 0,
+          running: stat?.running ?? false,
+        };
+      })
       .sort((a, b) => b.updatedAt - a.updatedAt);
     return {
       version: SCHEMA_VERSION,
@@ -262,52 +313,58 @@ export async function createProjectSessionState(options: {
       const needle = query.trim();
       if (!needle) return [];
       const maxResults = Math.max(1, Math.min(Math.trunc(limit), 50));
-      return catalog.sessions
-        .filter(session => (!filters.projectId || session.projectId === filters.projectId)
-          && (!filters.engine || session.engine === filters.engine)
-          && (filters.archived === undefined || Boolean(session.archivedAt) === filters.archived))
-        .map(session => {
-          const snapshot = transcripts.get(session.id)?.snapshot();
-          if (!snapshot) return undefined;
-          let matchCount = 0;
-          let bestMatch: ReturnType<typeof createSearchSnippet> | undefined;
-          let bestRole: SessionSearchResult['role'] = 'title';
-          let bestMessageIndex = -1;
-          for (let index = snapshot.messages.length - 1; index >= 0; index -= 1) {
-            const message = snapshot.messages[index];
-            if (message.role !== 'user' && message.role !== 'assistant') continue;
-            const match = createSearchSnippet(message.text, needle);
-            if (!match) continue;
-            matchCount += 1;
-            if (!bestMatch) {
-              bestMatch = match;
-              bestRole = message.role;
-              bestMessageIndex = index;
-            }
+      const matcher = compileSearchMatcher(needle);
+      const results: SessionSearchResult[] = [];
+      for (const session of catalog.sessions) {
+        if ((filters.projectId && session.projectId !== filters.projectId)
+          || (filters.engine && session.engine !== filters.engine)
+          || (filters.archived !== undefined && Boolean(session.archivedAt) !== filters.archived)) {
+          continue;
+        }
+        const transcript = transcripts.get(session.id);
+        if (!transcript) continue;
+        const messages = transcript.messagesView();
+        let matchCount = 0;
+        let bestText: string | undefined;
+        let bestRole: SessionSearchResult['role'] = 'title';
+        let bestMessageIndex = -1;
+        for (let index = messages.length - 1; index >= 0; index -= 1) {
+          const message = messages[index];
+          if (message.role !== 'user' && message.role !== 'assistant') continue;
+          if (!matcher.rawPattern.test(message.text)) continue;
+          matchCount += 1;
+          if (bestText === undefined) {
+            bestText = message.text;
+            bestRole = message.role;
+            bestMessageIndex = index;
           }
-          const titleMatch = createSearchSnippet(session.title, needle);
-          if (titleMatch) matchCount += 1;
-          const chosen = bestMatch ?? titleMatch;
-          if (!chosen) return undefined;
-          return {
-            sessionId: session.id,
-            projectId: session.projectId,
-            title: session.title,
-            engine: session.engine,
-            updatedAt: Math.max(session.updatedAt, snapshot.updatedAt),
-            archived: typeof session.archivedAt === 'number',
-            role: bestMatch ? bestRole : 'title',
-            messageIndex: bestMatch ? bestMessageIndex : -1,
-            ...chosen,
-            matchCount,
-          } satisfies SessionSearchResult;
-        })
-        .filter((result): result is SessionSearchResult => result !== undefined)
+        }
+        const titleMatched = matcher.rawPattern.test(session.title);
+        if (titleMatched) matchCount += 1;
+        if (matchCount === 0) continue;
+        const chosen = bestText !== undefined
+          ? createSearchSnippet(bestText, matcher.normalizedPattern)
+          : createSearchSnippet(session.title, matcher.normalizedPattern);
+        if (!chosen) continue;
+        results.push({
+          sessionId: session.id,
+          projectId: session.projectId,
+          title: session.title,
+          engine: session.engine,
+          updatedAt: Math.max(session.updatedAt, transcript.meta().updatedAt),
+          archived: typeof session.archivedAt === 'number',
+          role: bestText !== undefined ? bestRole : 'title',
+          messageIndex: bestText !== undefined ? bestMessageIndex : -1,
+          ...chosen,
+          matchCount,
+        });
+      }
+      return results
         .sort((a, b) => b.updatedAt - a.updatedAt)
         .slice(0, maxResults);
     },
 
-    async registerProject(path: string, name?: string): Promise<ProjectSessionCatalog> {
+    registerProject: mutate(async (path: string, name?: string): Promise<ProjectSessionCatalog> => {
       const canonicalPath = resolve(path);
       if (!(await stat(canonicalPath)).isDirectory()) throw new Error('workspace_not_directory');
       const next = structuredClone(catalog);
@@ -325,18 +382,17 @@ export async function createProjectSessionState(options: {
       if (latest) {
         next.activeSessionId = latest.id;
         await saveCatalog(next);
-        catalog = next;
+        setCatalog(next);
       } else {
         await createSessionRecord(project.id, undefined, undefined, next);
       }
       return snapshotCatalog();
-    },
+    }),
 
-    createSession: createSessionRecord,
+    createSession: mutate(createSessionRecord),
 
-    async createSessionAtDirectory(path: unknown, engine: AgentEngine): Promise<SessionContext> {
+    createSessionAtDirectory: mutate(async (path: unknown, engine: AgentEngine): Promise<SessionContext> => {
       if (!isAgentEngine(engine)) throw new Error('invalid_engine');
-      if (current().transcript.snapshot().running) throw new Error('claude_is_busy');
       const canonicalPath = await canonicalDirectory(path);
       let existing = catalog.projects.find(item => samePath(item.path, canonicalPath));
       if (!existing) {
@@ -365,16 +421,16 @@ export async function createProjectSessionState(options: {
         await transcript.flush();
         await saveCatalog(next);
         transcripts.set(session.id, transcript);
-        catalog = next;
+        setCatalog(next);
         return { project, session, transcript };
       } catch (error) {
         saveQueue = saveQueue.catch(() => undefined);
         await rm(transcriptPath, { force: true }).catch(() => undefined);
         throw error;
       }
-    },
+    }),
 
-    async importNativeSession(native, history): Promise<SessionContext> {
+    importNativeSession: mutate(async (native: NativeSessionSummary, history: NativeHistory): Promise<SessionContext> => {
       if (!isAgentEngine(native.engine) || !native.sessionId || native.sessionId !== history.sessionId) {
         throw new Error('native_history_invalid');
       }
@@ -390,7 +446,7 @@ export async function createProjectSessionState(options: {
         next.activeProjectId = existing.projectId;
         next.activeSessionId = existing.id;
         await saveCatalog(next);
-        catalog = next;
+        setCatalog(next);
         return getSessionContext(existing.id)!;
       }
       const path = await canonicalDirectory(native.workspaceDir);
@@ -421,16 +477,16 @@ export async function createProjectSessionState(options: {
         await transcript.flush();
         await saveCatalog(next);
         transcripts.set(session.id, transcript);
-        catalog = next;
+        setCatalog(next);
         return { project, session, transcript };
       } catch (error) {
         saveQueue = saveQueue.catch(() => undefined);
         await rm(transcriptPath, { force: true }).catch(() => undefined);
         throw error;
       }
-    },
+    }),
 
-    async selectSession(sessionId: string): Promise<SessionContext> {
+    selectSession: mutate(async (sessionId: string): Promise<SessionContext> => {
       const context = getSessionContext(sessionId);
       if (!context) throw new Error('session_not_found');
       if (context.session.archivedAt) throw new Error('session_archived');
@@ -439,11 +495,11 @@ export async function createProjectSessionState(options: {
       next.activeSessionId = sessionId;
       next.projects.find(item => item.id === context.project.id)!.updatedAt = Date.now();
       await saveCatalog(next);
-      catalog = next;
+      setCatalog(next);
       return getSessionContext(sessionId)!;
-    },
+    }),
 
-    async setSessionTitleFromPrompt(sessionId: string, prompt: string): Promise<void> {
+    setSessionTitleFromPrompt: mutate(async (sessionId: string, prompt: string): Promise<void> => {
       const context = getSessionContext(sessionId);
       if (!context) return;
       const now = Date.now();
@@ -455,10 +511,10 @@ export async function createProjectSessionState(options: {
       session.updatedAt = now;
       next.projects.find(item => item.id === context.project.id)!.updatedAt = now;
       await saveCatalog(next);
-      catalog = next;
-    },
+      setCatalog(next);
+    }),
 
-    async setSessionTitle(sessionId: string, title: string): Promise<SessionContext> {
+    setSessionTitle: mutate(async (sessionId: string, title: string): Promise<SessionContext> => {
       const context = getSessionContext(sessionId);
       if (!context) throw new Error('session_not_found');
       const cleaned = cleanName(title).slice(0, 48);
@@ -470,14 +526,14 @@ export async function createProjectSessionState(options: {
       session.updatedAt = now;
       next.projects.find(item => item.id === context.project.id)!.updatedAt = now;
       await saveCatalog(next);
-      catalog = next;
+      setCatalog(next);
       return getSessionContext(sessionId)!;
-    },
+    }),
 
-    async archiveSession(sessionId: string): Promise<SessionContext> {
+    archiveSession: mutate(async (sessionId: string): Promise<SessionContext> => {
       const context = getSessionContext(sessionId);
       if (!context) throw new Error('session_not_found');
-      if (context.transcript.snapshot().running) throw new Error('claude_is_busy');
+      if (context.transcript.meta().running) throw new Error('claude_is_busy');
       if (context.session.archivedAt) return current();
       const projectSessions = catalog.sessions.filter(item =>
         item.projectId === context.project.id && !item.archivedAt);
@@ -496,30 +552,30 @@ export async function createProjectSessionState(options: {
         nextCatalog.activeSessionId = next.id;
       }
       await saveCatalog(nextCatalog);
-      catalog = nextCatalog;
+      setCatalog(nextCatalog);
       return getSessionContext(catalog.activeSessionId!)!;
-    },
+    }),
 
-    async restoreSession(sessionId: string): Promise<void> {
+    restoreSession: mutate(async (sessionId: string): Promise<void> => {
       if (!getSessionContext(sessionId)) throw new Error('session_not_found');
       const next = structuredClone(catalog);
       delete next.sessions.find(item => item.id === sessionId)!.archivedAt;
       await saveCatalog(next);
-      catalog = next;
-    },
+      setCatalog(next);
+    }),
 
-    async setSessionPinned(sessionId: string, pinned: boolean): Promise<void> {
+    setSessionPinned: mutate(async (sessionId: string, pinned: boolean): Promise<void> => {
       if (!getSessionContext(sessionId)) throw new Error('session_not_found');
       const next = structuredClone(catalog);
       next.sessions.find(item => item.id === sessionId)!.pinned = pinned;
       await saveCatalog(next);
-      catalog = next;
-    },
+      setCatalog(next);
+    }),
 
-    async deleteSession(sessionId: string): Promise<{ catalog: ProjectSessionCatalog; deletedSessionId: string }> {
+    deleteSession: mutate(async (sessionId: string): Promise<{ catalog: ProjectSessionCatalog; deletedSessionId: string }> => {
       const context = getSessionContext(sessionId);
       if (!context) throw new Error('session_not_found');
-      if (context.transcript.snapshot().running) throw new Error('claude_is_busy');
+      if (context.transcript.meta().running) throw new Error('claude_is_busy');
       const projectId = context.project.id;
       const now = Date.now();
       const next: StoredCatalog = {
@@ -551,13 +607,14 @@ export async function createProjectSessionState(options: {
         throw error;
       }
       if (replacement && replacementTranscript) transcripts.set(replacement.id, replacementTranscript);
-      catalog = next;
+      setCatalog(next);
       transcripts.delete(sessionId);
       await rm(join(sessionsDir, `${sessionId}.json`), { force: true }).catch(() => undefined);
       return { catalog: snapshotCatalog(), deletedSessionId: sessionId };
-    },
+    }),
 
     async flush(): Promise<void> {
+      await mutationQueue;
       await Promise.all([...transcripts.values()].map(item => item.flush()));
       await saveQueue;
     },
@@ -591,12 +648,22 @@ function sessionSummary(session: StoredSession, summary?: TranscriptSummary): Se
   };
 }
 
+function compileSearchMatcher(needle: string): { rawPattern: RegExp; normalizedPattern: RegExp } {
+  const normalizedNeedle = needle.replace(/\s+/g, ' ').trim();
+  const normalizedPattern = new RegExp(escapeSearchPattern(normalizedNeedle), 'iu');
+  const tokens = normalizedNeedle.split(' ').map(escapeSearchPattern);
+  const rawPattern = tokens.length > 1
+    ? new RegExp(tokens.join('\\s+'), 'iu')
+    : normalizedPattern;
+  return { rawPattern, normalizedPattern };
+}
+
 function createSearchSnippet(
   text: string,
-  needle: string,
+  pattern: RegExp,
 ): Pick<SessionSearchResult, 'snippet' | 'matchStart' | 'matchEnd'> | undefined {
   const normalized = text.replace(/\s+/g, ' ').trim();
-  const match = new RegExp(escapeSearchPattern(needle), 'iu').exec(normalized);
+  const match = pattern.exec(normalized);
   if (!match) return undefined;
   const matchIndex = match.index;
   const matchLength = match[0].length;

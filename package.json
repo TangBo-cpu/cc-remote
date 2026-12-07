@@ -1,6 +1,6 @@
 {
   "name": "cc-remote",
-  "version": "4.2.0",
+  "version": "4.3.0",
   "description": "Phone-friendly remote console for local Claude Code via Cloudflare Tunnel.",
   "type": "module",
   "scripts": {

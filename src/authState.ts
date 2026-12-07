@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { createHash, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { dirname, join } from 'node:path';
 
@@ -89,23 +89,51 @@ export async function createAuthState(
 ): Promise<AuthState> {
   let state = await loadOrCreateState(statePath);
   let pairing: PairingCode | undefined;
-  let saveQueue: Promise<void> = Promise.resolve();
+  let activeWrite: Promise<void> | undefined;
+  let dirty = false;
+  let dirEnsured = false;
   let tmpCounter = 0;
 
   async function save(next = state): Promise<void> {
     state = next;
-    const snapshot: StoredState = {
-      ...state,
-      tokenHash: state.devices[0]?.tokenHash,
-    };
-    const write = saveQueue.catch(() => undefined).then(async () => {
-      await mkdir(dirname(statePath), { recursive: true });
+    dirty = true;
+    while (true) {
+      if (activeWrite) {
+        await activeWrite.catch(() => undefined);
+      }
+      if (!dirty) return;
+      dirty = false;
+      const snapshot: StoredState = {
+        ...state,
+        tokenHash: state.devices[0]?.tokenHash,
+      };
+      const serialized = JSON.stringify(snapshot, null, 2) + '\n';
       const tmp = `${statePath}.${process.pid}.${tmpCounter += 1}.tmp`;
-      await writeFile(tmp, JSON.stringify(snapshot, null, 2) + '\n', 'utf8');
-      await rename(tmp, statePath);
-    });
-    saveQueue = write;
-    await write;
+      const run = (async () => {
+        let renamed = false;
+        try {
+          if (!dirEnsured) {
+            await mkdir(dirname(statePath), { recursive: true });
+            dirEnsured = true;
+          }
+          await writeFile(tmp, serialized, 'utf8');
+          await rename(tmp, statePath);
+          renamed = true;
+        } catch (error) {
+          dirEnsured = false;
+          dirty = true;
+          throw error;
+        } finally {
+          if (!renamed) await rm(tmp, { force: true }).catch(() => undefined);
+        }
+      })();
+      activeWrite = run;
+      try {
+        await run;
+      } finally {
+        if (activeWrite === run) activeWrite = undefined;
+      }
+    }
   }
 
   function verifyToken(token: string | undefined): string | null {
@@ -228,7 +256,13 @@ export async function createAuthState(
     },
 
     async setClaudeSessionId(sessionId: string | undefined): Promise<void> {
-      state.claudeSessionId = sessionId || undefined;
+      const normalized = sessionId || undefined;
+      if (state.claudeSessionId === normalized) {
+        if (activeWrite) await activeWrite.catch(() => undefined);
+        if (!dirty) return;
+      } else {
+        state.claudeSessionId = normalized;
+      }
       await save();
     },
   };

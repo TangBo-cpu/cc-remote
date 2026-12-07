@@ -95,10 +95,11 @@ class _RollingNumberState extends State<RollingNumber>
               label(shown),
             ],
           );
-    final readout = AnimatedBuilder(
-      animation: _roll,
-      child: still,
-      builder: (context, still) {
+    final readout = RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _roll,
+        child: still,
+        builder: (context, still) {
         if (_roll.isCompleted) return still!;
         final progress = AppMotion.enter.transform(_roll.value);
         final previous = _digits.allMatches(_previous).iterator;
@@ -163,6 +164,7 @@ class _RollingNumberState extends State<RollingNumber>
           ],
         );
       },
+      ),
     );
     return Semantics(label: shown, excludeSemantics: true, child: readout);
   }
@@ -177,6 +179,18 @@ class _RollingDigit extends StatelessWidget {
     required this.progress,
   });
 
+  static const _maskGradient = LinearGradient(
+    begin: Alignment.topCenter,
+    end: Alignment.bottomCenter,
+    colors: [
+      Colors.transparent,
+      Colors.white,
+      Colors.white,
+      Colors.transparent,
+    ],
+    stops: [0, 0.17, 0.83, 1],
+  );
+
   final String previous;
   final String next;
   final TextStyle style;
@@ -187,17 +201,7 @@ class _RollingDigit extends StatelessWidget {
   Widget build(BuildContext context) => ClipRect(
     child: ShaderMask(
       blendMode: BlendMode.dstIn,
-      shaderCallback: (bounds) => const LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [
-          Colors.transparent,
-          Colors.white,
-          Colors.white,
-          Colors.transparent,
-        ],
-        stops: [0, 0.17, 0.83, 1],
-      ).createShader(bounds),
+      shaderCallback: _maskGradient.createShader,
       child: Stack(
         children: [
           FractionalTranslation(

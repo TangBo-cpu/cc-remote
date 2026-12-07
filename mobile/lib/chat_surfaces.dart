@@ -105,7 +105,13 @@ class _ChatGlassState extends State<ChatGlass> {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final highContrast = MediaQuery.highContrastOf(context);
-    final scrolling = SignalScrollBlurState.isScrolling(context);
+    final isAndroid = defaultTargetPlatform == TargetPlatform.android;
+    final needsScrollState =
+        !widget.blurWhileScrolling ||
+        (isAndroid && widget.material == ChatGlassMaterial.clearRim);
+    final scrolling = needsScrollState
+        ? SignalScrollBlurState.isScrolling(context)
+        : false;
     final opaque =
         !widget.translucent ||
         highContrast ||
@@ -114,7 +120,6 @@ class _ChatGlassState extends State<ChatGlass> {
     final shader = !filterBackdrop || MediaQuery.disableAnimationsOf(context)
         ? null
         : _shader;
-    final isAndroid = defaultTargetPlatform == TargetPlatform.android;
     final material =
         isAndroid && scrolling && widget.material == ChatGlassMaterial.clearRim
         ? ChatGlassMaterial.clearRimReducedBlur
@@ -206,15 +211,27 @@ class _GlassFilter extends SingleChildRenderObjectWidget {
     BuildContext context,
     _RenderGlassFilter renderObject,
   ) {
+    final hadShader = renderObject.shader != null;
+    final hasShader = shader != null;
+    final changed =
+        renderObject.shader != shader ||
+        renderObject.shape != shape ||
+        renderObject.tint != tint ||
+        renderObject.textDirection != textDirection ||
+        renderObject.viewSize != viewSize ||
+        renderObject.material != material;
+    if (!changed) return;
     renderObject
       ..shader = shader
       ..shape = shape
       ..tint = tint
       ..textDirection = textDirection
       ..viewSize = viewSize
-      ..material = material
-      ..markNeedsCompositingBitsUpdate()
-      ..markNeedsPaint();
+      ..material = material;
+    if (hadShader != hasShader) {
+      renderObject.markNeedsCompositingBitsUpdate();
+    }
+    renderObject.markNeedsPaint();
   }
 }
 
@@ -568,6 +585,8 @@ class ChatBackdrop extends SingleChildRenderObjectWidget {
     AppPalette.of(context),
     veil,
     picture ?? ChatWallpaperScope.of(context),
+    veil ? MediaQuery.viewInsetsOf(context).bottom : 0,
+    veil ? MediaQuery.sizeOf(context) : Size.zero,
   );
 
   @override
@@ -579,18 +598,30 @@ class ChatBackdrop extends SingleChildRenderObjectWidget {
       AppPalette.of(context),
       veil,
       picture ?? ChatWallpaperScope.of(context),
+      veil ? MediaQuery.viewInsetsOf(context).bottom : 0,
+      veil ? MediaQuery.sizeOf(context) : Size.zero,
     );
   }
 }
 
 class _RenderChatBackdrop extends RenderProxyBox {
-  _RenderChatBackdrop(this.palette, this.veil, this.picture);
+  _RenderChatBackdrop(
+    this.palette,
+    this.veil,
+    this.picture,
+    this.viewportInsetBottom,
+    this.viewportSize,
+  );
+  static final _imagePaint = Paint()..filterQuality = FilterQuality.medium;
+  static final _saveLayerPaint = Paint();
   static final _veilMask = _veilGradient(Colors.black);
   static final _lightVeil = _veilGradient(AppPalette.light.paper);
   static final _darkVeil = _veilGradient(AppPalette.dark.paper);
   AppPalette palette;
   bool veil;
   ui.Image? picture;
+  double viewportInsetBottom;
+  Size viewportSize;
 
   static LinearGradient _veilGradient(Color color) => LinearGradient(
     begin: Alignment.topCenter,
@@ -599,13 +630,25 @@ class _RenderChatBackdrop extends RenderProxyBox {
     stops: const [0, 0.78, 1],
   );
 
-  void update(AppPalette nextPalette, bool nextVeil, ui.Image? nextPicture) {
-    if (palette == nextPalette && veil == nextVeil && picture == nextPicture) {
+  void update(
+    AppPalette nextPalette,
+    bool nextVeil,
+    ui.Image? nextPicture,
+    double nextViewportInsetBottom,
+    Size nextViewportSize,
+  ) {
+    if (palette == nextPalette &&
+        veil == nextVeil &&
+        picture == nextPicture &&
+        viewportInsetBottom == nextViewportInsetBottom &&
+        viewportSize == nextViewportSize) {
       return;
     }
     palette = nextPalette;
     veil = nextVeil;
     picture = nextPicture;
+    viewportInsetBottom = nextViewportInsetBottom;
+    viewportSize = nextViewportSize;
     markNeedsPaint();
   }
 
@@ -617,7 +660,7 @@ class _RenderChatBackdrop extends RenderProxyBox {
         image,
         Rect.fromLTWH(0, 0, image.width.toDouble(), image.height.toDouble()),
         rect,
-        Paint()..filterQuality = FilterQuality.medium,
+        _imagePaint,
       );
       return;
     }
@@ -649,7 +692,7 @@ class _RenderChatBackdrop extends RenderProxyBox {
     } else {
       canvas.save();
       canvas.clipRect(rect);
-      if (veil) canvas.saveLayer(rect, Paint());
+      if (veil) canvas.saveLayer(rect, _saveLayerPaint);
       canvas.translate(offset.dx - origin.dx, offset.dy - origin.dy);
       background._background(canvas, background.size);
       if (veil) {

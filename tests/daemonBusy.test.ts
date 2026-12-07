@@ -16,6 +16,7 @@ type RunningDaemon = {
 };
 
 let daemon: RunningDaemon;
+let pairedToken: string | undefined;
 
 before(async () => {
   daemon = await startBusyDaemon();
@@ -155,22 +156,101 @@ test('running task recovers across reconnect and stops after the process exits',
   }
 });
 
+test('two Codex sessions stream independently and can be selected, resumed and stopped', async () => {
+  const { token, socket, inbox } = await pairAndConnect();
+  const { activeProjectId, activeSessionId: claude } = await statusBody(token);
+  const headers = { Authorization: `Bearer ${token}`, Origin: daemon.baseUrl, 'Content-Type': 'application/json' };
+  let reconnected: Awaited<ReturnType<typeof connectWithToken>> | undefined;
+  const request = (path: string, options?: RequestInit) => fetch(`${daemon.baseUrl}${path}`, { headers, ...options });
+  const create = async () => {
+    const response = await request(`/api/projects/${activeProjectId}/sessions`, {
+      method: 'POST', body: JSON.stringify({ engine: 'codex' }),
+    });
+    assert.equal(response.status, 201);
+    return (await response.json() as { sessionId: string }).sessionId;
+  };
+  const send = (message: Record<string, unknown>) => (reconnected?.socket ?? socket).send(JSON.stringify(message));
+  const prompt = (sessionId: string, text: string) => send({ type: 'prompt', engine: 'codex', sessionId, text, promptId: text });
+  const event = (sessionId: string, type: string, extra: (message: Record<string, unknown>) => boolean = () => true) =>
+    (reconnected?.inbox ?? inbox).next(message => message.sessionId === sessionId && message.type === type && extra(message), `${type} ${sessionId}`);
+  try {
+    const a = await create();
+    prompt(a, 'A');
+    const startedA = await event(a, 'text', message => message.text === 'A started');
+    const b = await create();
+    prompt(b, 'B');
+    const startedB = await event(b, 'text', message => message.text === 'B started');
+    assert.notEqual(startedA.runId, startedB.runId);
+    prompt(a, 'repeated-A');
+    assert.equal((await event(a, 'error')).message, 'claude_is_busy');
+    send({ type: 'prompt', engine: 'claude', sessionId: claude, text: 'exclusive' });
+    assert.equal((await event(claude, 'error')).message, 'claude_is_busy');
+
+    const c = await create();
+    prompt(c, 'C');
+    assert.equal((await event(c, 'error')).message, 'codex_concurrency_limit');
+    const idle = await statusBody(token);
+    assert.equal(idle.activeSessionId, c);
+    assert.equal(idle.running, false);
+    assert.equal((await request('/api/stop', { method: 'POST' })).status, 400);
+    assert.equal((await request(`/api/sessions/${a}/archive`, { method: 'POST' })).status, 409);
+    assert.equal((await request(`/api/sessions/${b}`, { method: 'DELETE' })).status, 409);
+
+    send({ type: 'select_session', sessionId: a });
+    await event(a, 'status', message => message.selection === true && message.runId === startedA.runId);
+    socket.close();
+    await once(socket, 'close');
+    reconnected = await connectWithToken(token);
+    const snapshotA = await event(a, 'transcript_snapshot');
+    assert.equal(snapshotA.runId, startedA.runId);
+    assert.equal(snapshotA.running, true);
+    send({ type: 'get_transcript', sessionId: b });
+    const snapshotB = await event(b, 'transcript_snapshot');
+    assert.equal(snapshotB.runId, startedB.runId);
+    assert.equal(snapshotB.running, true);
+    assert.match(JSON.stringify(snapshotA.messages), /A started/);
+    assert.doesNotMatch(JSON.stringify(snapshotA.messages), /B started/);
+    assert.match(JSON.stringify(snapshotB.messages), /B started/);
+    assert.doesNotMatch(JSON.stringify(snapshotB.messages), /A started/);
+
+    const staleStop = await request(`/api/stop?sessionId=${a}&runId=${startedB.runId}`, { method: 'POST' });
+    assert.deepEqual(await staleStop.json(), { stopped: false });
+    send({ type: 'select_session', sessionId: b });
+    await event(b, 'status', message => message.selection === true && message.runId === startedB.runId);
+    send({ type: 'stop', sessionId: a, runId: startedA.runId });
+    assert.equal((await event(a, 'stopped')).runId, startedA.runId);
+    await writeFile(join(daemon.root, 'B.finish'), '', 'utf8');
+    assert.equal((await event(b, 'text', message => message.text === ' B finished')).runId, startedB.runId);
+    assert.equal((await event(b, 'done')).exitCode, 0);
+    const catalog = await (await request('/api/projects')).json() as { sessions: Array<{ id: string; title: string; running: boolean }> };
+    assert.equal(catalog.sessions.find(session => session.id === a)?.title, 'A');
+    assert.equal(catalog.sessions.find(session => session.id === b)?.title, 'B');
+    assert.equal(catalog.sessions.some(session => session.running), false);
+  } finally {
+    reconnected?.socket.close();
+    socket.close();
+  }
+});
+
 async function pairAndConnect(): Promise<{
   token: string;
   sessionId: string;
   socket: WebSocket;
   inbox: WsInbox;
 }> {
-  const pairResponse = await fetch(`${daemon.baseUrl}/api/pair`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Origin: daemon.baseUrl,
-    },
-    body: JSON.stringify({ nonce: daemon.nonce }),
-  });
-  assert.equal(pairResponse.status, 200);
-  const { token } = await pairResponse.json() as { token: string };
+  if (!pairedToken) {
+    const pairResponse = await fetch(`${daemon.baseUrl}/api/pair`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: daemon.baseUrl,
+      },
+      body: JSON.stringify({ nonce: daemon.nonce }),
+    });
+    assert.equal(pairResponse.status, 200);
+    pairedToken = (await pairResponse.json() as { token: string }).token;
+  }
+  const token = pairedToken;
   const status = await statusBody(token);
   const { socket, inbox } = await connectWithToken(token);
   return { token, sessionId: status.activeSessionId, socket, inbox };
@@ -214,6 +294,7 @@ async function startBusyDaemon(): Promise<RunningDaemon> {
   const baseUrl = `http://127.0.0.1:${port}`;
   const daemonPath = resolve('src/daemon.ts');
   const fixture = resolve('tests/fixtures/fakeClaude.mjs');
+  const codexFixture = resolve('tests/fixtures/fakeCodex.mjs');
   const tsxImport = import.meta.resolve('tsx');
   const child = spawn(process.execPath, ['--import', tsxImport, daemonPath], {
     cwd: root,
@@ -225,6 +306,8 @@ async function startBusyDaemon(): Promise<RunningDaemon> {
       WORKSPACE_DIR: root,
       CLAUDE_BIN: process.execPath,
       CLAUDE_ARGS: `${fixture}|--fake-mode=hang-tree`,
+      CODEX_BIN: process.execPath,
+      CODEX_ARGS: `${codexFixture}|--fake-mode=parallel`,
       DEVICE_NAME: 'busy-host',
     },
     stdio: ['pipe', 'pipe', 'pipe'],

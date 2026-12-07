@@ -2,10 +2,11 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { request, type ClientRequest } from 'node:http';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import wrtc from '@roamhq/wrtc';
 
 const CHUNK_BYTES = 16 * 1024;
+const HIGH_WATER_BYTES = 512 * 1024;
+const LOW_WATER_BYTES = 256 * 1024;
 const MAX_BODY_BYTES = 128 * 1024 * 1024;
 const MAX_MESSAGE_BYTES = 32 * 1024 * 1024;
 const MAX_PENDING_BYTES = 40 * 1024 * 1024;
@@ -71,7 +72,10 @@ export class PeerTransport {
   private accepting?: Promise<void>;
   private messageId = 0x80000000;
   private pendingBytes = 0;
-  private sending = Promise.resolve();
+  private readonly sendQueue: Buffer[] = [];
+  private sendQueueHead = 0;
+  private drainingSendQueue = false;
+  private writableWaiters = new Set<() => void>();
   private readonly uploads = new Map<number, Upload>();
   private readonly messages = new Map<number, Message>();
   private readonly setupTimer: NodeJS.Timeout;
@@ -132,20 +136,52 @@ export class PeerTransport {
       return true;
     }
     this.pendingBytes += bytes.length;
-    this.sending = this.sending.then(async () => {
-      const id = this.messageId++;
-      if (this.messageId > 0xffffffff) this.messageId = 0x80000000;
-      await this.control({ type: 'message', id, length: bytes.length });
-      await this.binary(id, bytes);
-      await this.control({ type: 'end', id });
-    }).catch(() => this.fail()).finally(() => { this.pendingBytes -= bytes.length; });
+    this.sendQueue.push(bytes);
+    if (!this.drainingSendQueue) void this.drainSendQueue();
     return true;
+  }
+
+  private async drainSendQueue(): Promise<void> {
+    this.drainingSendQueue = true;
+    try {
+      while (!this.closed && this.sendQueueHead < this.sendQueue.length) {
+        const bytes = this.sendQueue[this.sendQueueHead];
+        this.sendQueue[this.sendQueueHead] = undefined as unknown as Buffer;
+        this.sendQueueHead += 1;
+        if (this.sendQueueHead >= 64 && this.sendQueueHead * 2 >= this.sendQueue.length) {
+          this.sendQueue.splice(0, this.sendQueueHead);
+          this.sendQueueHead = 0;
+        }
+        try {
+          const id = this.messageId++;
+          if (this.messageId > 0xffffffff) this.messageId = 0x80000000;
+          await this.control({ type: 'message', id, length: bytes.length });
+          await this.binary(id, bytes);
+          await this.control({ type: 'end', id });
+        } finally {
+          this.pendingBytes = Math.max(0, this.pendingBytes - bytes.length);
+        }
+      }
+      if (this.sendQueueHead >= this.sendQueue.length) {
+        this.sendQueue.length = 0;
+        this.sendQueueHead = 0;
+      }
+    } catch {
+      this.fail();
+    } finally {
+      this.drainingSendQueue = false;
+    }
   }
 
   close(): void {
     if (this.closed) return;
     this.closed = true;
     this.ready = false;
+    this.sendQueue.length = 0;
+    this.sendQueueHead = 0;
+    this.pendingBytes = 0;
+    for (const wake of this.writableWaiters) wake();
+    this.writableWaiters.clear();
     clearTimeout(this.setupTimer);
     for (const message of this.messages.values()) clearTimeout(message.timer);
     this.messages.clear();
@@ -172,6 +208,11 @@ export class PeerTransport {
     }
     this.channel = channel;
     channel.binaryType = 'arraybuffer';
+    channel.bufferedAmountLowThreshold = LOW_WATER_BYTES;
+    channel.onbufferedamountlow = () => {
+      for (const wake of this.writableWaiters) wake();
+      this.writableWaiters.clear();
+    };
     channel.onclose = () => this.fail();
     channel.onerror = () => this.fail();
     channel.onmessage = event => {
@@ -305,13 +346,21 @@ export class PeerTransport {
   }
 
   private async control(value: unknown): Promise<void> {
-    await this.writable();
+    const channel = this.channel;
+    if (this.closed || channel?.readyState !== 'open' || !this.options.authorized()) {
+      throw new Error('peer_channel_unavailable');
+    }
+    if (channel.bufferedAmount >= HIGH_WATER_BYTES) await this.waitWritable();
     this.channel!.send(JSON.stringify(value));
   }
 
   private async binary(id: number, data: Buffer): Promise<void> {
     for (let offset = 0; offset < data.length; offset += CHUNK_BYTES) {
-      await this.writable();
+      const channel = this.channel;
+      if (this.closed || channel?.readyState !== 'open' || !this.options.authorized()) {
+        throw new Error('peer_channel_unavailable');
+      }
+      if (channel.bufferedAmount >= HIGH_WATER_BYTES) await this.waitWritable();
       const frame = Buffer.allocUnsafe(4 + Math.min(CHUNK_BYTES, data.length - offset));
       frame.writeUInt32BE(id, 0);
       data.copy(frame, 4, offset, offset + CHUNK_BYTES);
@@ -319,13 +368,23 @@ export class PeerTransport {
     }
   }
 
-  private async writable(): Promise<void> {
+  private async waitWritable(): Promise<void> {
     const deadline = Date.now() + 15_000;
     while (!this.closed && this.channel?.readyState === 'open') {
       if (!this.options.authorized()) break;
-      if (this.channel.bufferedAmount < 512 * 1024) return;
-      if (Date.now() >= deadline) break;
-      await delay(10);
+      if (this.channel.bufferedAmount < HIGH_WATER_BYTES) return;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) break;
+      await new Promise<void>(resolve => {
+        const done = () => {
+          clearTimeout(timer);
+          this.writableWaiters.delete(done);
+          resolve();
+        };
+        const timer = setTimeout(done, Math.min(remaining, 25));
+        timer.unref();
+        this.writableWaiters.add(done);
+      });
     }
     throw new Error('peer_channel_unavailable');
   }

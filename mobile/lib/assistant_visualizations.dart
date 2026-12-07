@@ -14,13 +14,20 @@ import 'data/remote_models.dart';
 import 'delivery_files.dart';
 import 'signal_console_theme.dart';
 
+final _visualizationPathSeparator = RegExp(r'[/\\]');
+final _visualizationHtmlExtension = RegExp(r'\.html?$', caseSensitive: false);
+final _visualizationUnsafeScheme = RegExp(
+  r'^(?:https?:|data:|//|\\\\)',
+  caseSensitive: false,
+);
+
 class AssistantVisualization {
   const AssistantVisualization(this.path, {this.title, this.wide = false});
   final String path;
   final String? title;
   final bool wide;
 
-  String get label => title ?? path.split(RegExp(r'[/\\]')).last;
+  String get label => title ?? path.split(_visualizationPathSeparator).last;
 }
 
 final _visualizeMarker = RegExp('visualize([^]*)');
@@ -43,14 +50,8 @@ List<Object> splitAssistantVisualizations(
         final data = jsonDecode(match[1]!);
         if (data is! Map ||
             data['path'] is! String ||
-            !RegExp(
-              r'\.html?$',
-              caseSensitive: false,
-            ).hasMatch(data['path'] as String) ||
-            RegExp(
-              r'^(?:https?:|data:|//|\\\\)',
-              caseSensitive: false,
-            ).hasMatch(data['path'] as String)) {
+            !_visualizationHtmlExtension.hasMatch(data['path'] as String) ||
+            _visualizationUnsafeScheme.hasMatch(data['path'] as String)) {
           throw const FormatException();
         }
         final title = data['title'];
@@ -91,8 +92,8 @@ List<Object> splitAssistantVisualizations(
         '^ {0,3}${RegExp.escape(fence[0])}{${fence.length},}'
         r'[ \t]*\r?$',
         multiLine: true,
-      ).firstMatch(text.substring(end));
-      end = closing == null ? text.length : end + closing.end;
+      ).allMatches(text, end).firstOrNull;
+      end = closing == null ? text.length : closing.end;
     }
     parts.add(text.substring(code.start, end));
     cursor = end;
@@ -121,14 +122,11 @@ const _frameCsp =
     "font-src $_resourceSources; media-src $_resourceSources; worker-src blob:; connect-src blob: data:; "
     "frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
-Future<String> visualizationDocument(
-  String fragment, {
-  required bool dark,
-  required bool reduceMotion,
-  required double textScale,
-}) async {
-  final assets = await Future.wait([
-    for (final name in [
+Future<List<String>>? _visualizationAssetsFuture;
+
+Future<List<String>> _loadVisualizationAssets() {
+  final pending = _visualizationAssetsFuture ??= Future.wait([
+    for (final name in const [
       'visualize.css',
       'visualize.html',
       'standalone-host-bridge.js',
@@ -136,6 +134,21 @@ Future<String> visualizationDocument(
     ])
       rootBundle.loadString('assets/visualize/$name'),
   ]);
+  return pending.catchError((Object error, StackTrace stackTrace) {
+    if (identical(_visualizationAssetsFuture, pending)) {
+      _visualizationAssetsFuture = null;
+    }
+    Error.throwWithStackTrace(error, stackTrace);
+  });
+}
+
+Future<String> visualizationDocument(
+  String fragment, {
+  required bool dark,
+  required bool reduceMotion,
+  required double textScale,
+}) async {
+  final assets = await _loadVisualizationAssets();
   const escape = HtmlEscape(HtmlEscapeMode.attribute);
   final theme = dark ? 'dark' : 'light';
   final styles =

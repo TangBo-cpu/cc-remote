@@ -36,9 +36,13 @@ class ToolActivityDetail extends StatefulWidget {
   State<ToolActivityDetail> createState() => _ToolActivityDetailState();
 }
 
+final _toolDetailWhitespace = RegExp(r'\s+');
+
 class _ToolActivityDetailState extends State<ToolActivityDetail> {
   late bool expanded;
   bool fullDetail = false;
+  (String, TextStyle, double, TextDirection, TextScaler, Locale?)? _overflowKey;
+  bool _cachedOverflows = false;
 
   bool get shell =>
       const {'Bash', 'Shell'}.contains(widget.activity.activityTool);
@@ -100,7 +104,7 @@ class _ToolActivityDetailState extends State<ToolActivityDetail> {
       _ => palette.muted,
     };
     final command = shell && detail.isNotEmpty
-        ? detail.replaceAll(RegExp(r'\s+'), ' ')
+        ? detail.replaceAll(_toolDetailWhitespace, ' ')
         : null;
     final title =
         fileName ??
@@ -201,83 +205,108 @@ class _ToolActivityDetailState extends State<ToolActivityDetail> {
                 identifier: ('tool-expanded', message.activityId),
               );
             },
-      child: Padding(
-        padding: const EdgeInsetsDirectional.fromSTEB(
-          ActivityIconBadge.size + 6,
-          0,
-          8,
-          0,
-        ),
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final text = filePath ?? detail;
-            final style = DefaultTextStyle.of(context).style.merge(
-              TextStyle(
-                color: palette.muted,
-                fontSize: AppTypography.activityBodySize,
-                height: 1.4,
-                fontFamily: filePath != null || shell
-                    ? AppTypography.codeFontFamily
-                    : null,
-                fontFamilyFallback: filePath != null || shell
-                    ? AppTypography.codeFontFamilyFallback
-                    : null,
+      child: !((expanded || widget.reveal) && detail.isNotEmpty)
+          ? const SizedBox.shrink()
+          : Padding(
+              padding: const EdgeInsetsDirectional.fromSTEB(
+                ActivityIconBadge.size + 6,
+                0,
+                8,
+                0,
               ),
-            );
-            final painter = TextPainter(
-              text: TextSpan(text: text, style: style),
-              maxLines: 3,
-              ellipsis: '…',
-              textDirection: Directionality.of(context),
-              textScaler: MediaQuery.textScalerOf(context),
-              locale: Localizations.maybeLocaleOf(context),
-            )..layout(maxWidth: constraints.maxWidth);
-            final overflows = painter.didExceedMaxLines;
-            painter.dispose();
-            final showFull = !overflows || fullDetail || widget.reveal;
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                WorkspacePathText(
-                  text,
-                  key: ValueKey('activity-detail-${message.activityId}'),
-                  selectable: showFull,
-                  maxLines: showFull ? null : 3,
-                  overflow: showFull ? null : TextOverflow.ellipsis,
-                  style: style,
-                ),
-                if (overflows && !widget.reveal)
-                  Align(
-                    alignment: AlignmentDirectional.centerStart,
-                    child: TextButton(
-                      key: ValueKey(
-                        'activity-detail-more-${message.activityId}',
-                      ),
-                      style: TextButton.styleFrom(
-                        minimumSize: const Size(0, AppSizes.touchTarget),
-                        padding: const EdgeInsets.symmetric(horizontal: 4),
-                        textStyle: const TextStyle(
-                          fontSize: AppTypography.activityBodySize,
-                          fontWeight: FontWeight.w500,
-                        ),
-                      ),
-                      onPressed: () {
-                        setState(() => fullDetail = !fullDetail);
-                        PageStorage.maybeOf(context)?.writeState(
-                          context,
-                          fullDetail,
-                          identifier: ('tool-detail-full', message.activityId),
-                        );
-                      },
-                      child: Text(fullDetail ? '收起详情' : '展开全部'),
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final text = filePath ?? detail;
+                  final style = DefaultTextStyle.of(context).style.merge(
+                    TextStyle(
+                      color: palette.muted,
+                      fontSize: AppTypography.activityBodySize,
+                      height: 1.4,
+                      fontFamily: filePath != null || shell
+                          ? AppTypography.codeFontFamily
+                          : null,
+                      fontFamilyFallback: filePath != null || shell
+                          ? AppTypography.codeFontFamilyFallback
+                          : null,
                     ),
-                  ),
-              ],
-            );
-          },
-        ),
-      ),
+                  );
+                  final textDirection = Directionality.of(context);
+                  final textScaler = MediaQuery.textScalerOf(context);
+                  final locale = Localizations.maybeLocaleOf(context);
+                  final overflowKey = (
+                    text,
+                    style,
+                    constraints.maxWidth,
+                    textDirection,
+                    textScaler,
+                    locale,
+                  );
+                  final bool overflows;
+                  if (_overflowKey == overflowKey) {
+                    overflows = _cachedOverflows;
+                  } else {
+                    final painter = TextPainter(
+                      text: TextSpan(text: text, style: style),
+                      maxLines: 3,
+                      ellipsis: '…',
+                      textDirection: textDirection,
+                      textScaler: textScaler,
+                      locale: locale,
+                    )..layout(maxWidth: constraints.maxWidth);
+                    overflows = painter.didExceedMaxLines;
+                    painter.dispose();
+                    _overflowKey = overflowKey;
+                    _cachedOverflows = overflows;
+                  }
+                  final showFull = !overflows || fullDetail || widget.reveal;
+                  return Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      WorkspacePathText(
+                        text,
+                        key: ValueKey('activity-detail-${message.activityId}'),
+                        selectable: showFull,
+                        maxLines: showFull ? null : 3,
+                        overflow: showFull ? null : TextOverflow.ellipsis,
+                        style: style,
+                      ),
+                      if (overflows && !widget.reveal)
+                        Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: TextButton(
+                            key: ValueKey(
+                              'activity-detail-more-${message.activityId}',
+                            ),
+                            style: TextButton.styleFrom(
+                              minimumSize: const Size(0, AppSizes.touchTarget),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 4,
+                              ),
+                              textStyle: const TextStyle(
+                                fontSize: AppTypography.activityBodySize,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                            onPressed: () {
+                              setState(() => fullDetail = !fullDetail);
+                              PageStorage.maybeOf(context)?.writeState(
+                                context,
+                                fullDetail,
+                                identifier: (
+                                  'tool-detail-full',
+                                  message.activityId,
+                                ),
+                              );
+                            },
+                            child: Text(fullDetail ? '收起详情' : '展开全部'),
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
+            ),
     );
   }
 }

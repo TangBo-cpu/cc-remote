@@ -545,12 +545,12 @@ class _WorkspaceDrawerState extends State<WorkspaceDrawer> {
       );
     }
     final root = _filesRootFor(data);
-    return ListView(
+    return ListView.builder(
       key: const ValueKey('workspace-files'),
       padding: const EdgeInsets.fromLTRB(10, 2, 10, 24),
-      children: root.children
-          .map((node) => _TreeNodeTile(node: node, onFile: openFile))
-          .toList(),
+      itemCount: root.children.length,
+      itemBuilder: (context, index) =>
+          _TreeNodeTile(node: root.children[index], onFile: openFile),
     );
   }
 
@@ -881,31 +881,38 @@ class WorkspaceDocument {
 }
 
 class WorkspaceTreeNode {
-  WorkspaceTreeNode(this.name, {this.path, this.directory = false});
+  WorkspaceTreeNode(this.name, {this.path, this.directory = false})
+    : _sortKey = name.toLowerCase();
 
   final String name;
+  final String _sortKey;
   final String? path;
   final bool directory;
   final List<WorkspaceTreeNode> children = [];
 
   static WorkspaceTreeNode fromPaths(List<String> paths) {
     final root = WorkspaceTreeNode('', directory: true);
+    final childrenByParent = <WorkspaceTreeNode, Map<String, WorkspaceTreeNode>>{
+      root: <String, WorkspaceTreeNode>{},
+    };
     for (final path in paths) {
       final parts = path.split('/');
       var parent = root;
       for (var index = 0; index < parts.length; index += 1) {
         final part = parts[index];
         final isFile = index == parts.length - 1;
-        WorkspaceTreeNode? node;
-        for (final child in parent.children) {
-          if (child.name == part) node = child;
-        }
-        node ??= WorkspaceTreeNode(
-          part,
-          path: isFile ? path : null,
-          directory: !isFile,
+        final lookup = childrenByParent.putIfAbsent(
+          parent,
+          () => <String, WorkspaceTreeNode>{},
         );
-        if (!parent.children.contains(node)) {
+        var node = lookup[part];
+        if (node == null) {
+          node = WorkspaceTreeNode(
+            part,
+            path: isFile ? path : null,
+            directory: !isFile,
+          );
+          lookup[part] = node;
           parent.children.add(node);
         }
         parent = node;
@@ -914,10 +921,10 @@ class WorkspaceTreeNode {
     void sort(WorkspaceTreeNode node) {
       node.children.sort((a, b) {
         if (a.directory != b.directory) return a.directory ? -1 : 1;
-        return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+        return a._sortKey.compareTo(b._sortKey);
       });
       for (final child in node.children) {
-        sort(child);
+        if (child.children.isNotEmpty) sort(child);
       }
     }
 
@@ -934,8 +941,8 @@ class _TreeNodeTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final palette = AppPalette.of(context);
     if (!node.directory) {
+      final palette = AppPalette.of(context);
       final icon = _fileIcon(node.name);
       return SignalPressEffect(
         scaleOnPress: false,
@@ -964,6 +971,25 @@ class _TreeNodeTile extends StatelessWidget {
         ),
       );
     }
+    return _DirectoryNodeTile(node: node, onFile: onFile);
+  }
+}
+
+class _DirectoryNodeTile extends StatefulWidget {
+  const _DirectoryNodeTile({required this.node, required this.onFile});
+
+  final WorkspaceTreeNode node;
+  final ValueChanged<String> onFile;
+
+  @override
+  State<_DirectoryNodeTile> createState() => _DirectoryNodeTileState();
+}
+
+class _DirectoryNodeTileState extends State<_DirectoryNodeTile> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
     return ExpansionTile(
       tilePadding: const EdgeInsets.only(left: 8, right: 8),
       childrenPadding: const EdgeInsets.only(left: 13),
@@ -972,39 +998,88 @@ class _TreeNodeTile extends StatelessWidget {
       collapsedShape: const Border(),
       leading: const SmartIcon(LucideIcons.folder, size: AppIconSizes.control),
       title: Text(
-        node.name,
+        widget.node.name,
         style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
       ),
-      children: node.children
-          .map((child) => _TreeNodeTile(node: child, onFile: onFile))
-          .toList(),
+      onExpansionChanged: (value) {
+        if (_expanded != value) setState(() => _expanded = value);
+      },
+      children: _expanded
+          ? [
+              for (final child in widget.node.children)
+                _TreeNodeTile(node: child, onFile: widget.onFile),
+            ]
+          : const [SizedBox.shrink()],
     );
   }
 }
 
-class _FileView extends StatelessWidget {
+class _FileView extends StatefulWidget {
   const _FileView({super.key, required this.document});
 
   final WorkspaceDocument document;
 
   @override
+  State<_FileView> createState() => _FileViewState();
+}
+
+class _FileViewState extends State<_FileView> {
+  static const _maxLineCharacters = 12000;
+  late List<String> _lines;
+  late int _lineNumberDigits;
+  late bool _hasLongLine;
+
+  void _syncLines() {
+    _lines = widget.document.content.split('\n');
+    _lineNumberDigits = _lines.length.toString().length;
+    _hasLongLine = _lines.any((line) => line.length > _maxLineCharacters);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _syncLines();
+  }
+
+  @override
+  void didUpdateWidget(covariant _FileView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.document.content != widget.document.content) {
+      _syncLines();
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final lines = document.content.split('\n');
-    final width = lines.length.toString().length;
-    const maxLineCharacters = 12000;
-    final hasLongLine = lines.any((line) => line.length > maxLineCharacters);
+    final lines = _lines;
+    final width = _lineNumberDigits;
+    final hasLongLine = _hasLongLine;
+    final numberStyle = TextStyle(
+      color: palette.inactive,
+      fontFamily: AppTypography.codeFontFamily,
+      fontFamilyFallback: AppTypography.codeFontFamilyFallback,
+      fontSize: 12,
+      height: 1.55,
+    );
+    final codeStyle = TextStyle(
+      color: palette.ink,
+      fontFamily: AppTypography.codeFontFamily,
+      fontFamilyFallback: AppTypography.codeFontFamilyFallback,
+      fontSize: 12,
+      height: 1.55,
+    );
     return Column(
       children: [
-        if (document.truncated || hasLongLine)
+        if (widget.document.truncated || hasLongLine)
           Container(
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
             color: palette.warningSoft,
             child: Text(
-              document.truncated && hasLongLine
+              widget.document.truncated && hasLongLine
                   ? '文件和超长单行均已截断显示'
-                  : document.truncated
+                  : widget.document.truncated
                   ? '文件较大，只显示前面的内容'
                   : '超长单行已截断显示',
               style: TextStyle(fontSize: 12, color: palette.warning),
@@ -1020,8 +1095,8 @@ class _FileView extends StatelessWidget {
               itemCount: lines.length,
               itemBuilder: (context, index) {
                 final line = lines[index];
-                final displayLine = line.length > maxLineCharacters
-                    ? '${line.substring(0, maxLineCharacters)} … [本行过长，已截断]'
+                final displayLine = line.length > _maxLineCharacters
+                    ? '${line.substring(0, _maxLineCharacters)} … [本行过长，已截断]'
                     : line;
                 return Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1031,14 +1106,7 @@ class _FileView extends StatelessWidget {
                       child: Text(
                         (index + 1).toString().padLeft(width),
                         textAlign: TextAlign.right,
-                        style: TextStyle(
-                          color: palette.inactive,
-                          fontFamily: AppTypography.codeFontFamily,
-                          fontFamilyFallback:
-                              AppTypography.codeFontFamilyFallback,
-                          fontSize: 12,
-                          height: 1.55,
-                        ),
+                        style: numberStyle,
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -1047,14 +1115,7 @@ class _FileView extends StatelessWidget {
                         scrollDirection: Axis.horizontal,
                         child: Text(
                           displayLine.isEmpty ? ' ' : displayLine,
-                          style: TextStyle(
-                            color: palette.ink,
-                            fontFamily: AppTypography.codeFontFamily,
-                            fontFamilyFallback:
-                                AppTypography.codeFontFamilyFallback,
-                            fontSize: 12,
-                            height: 1.55,
-                          ),
+                          style: codeStyle,
                         ),
                       ),
                     ),
@@ -1200,9 +1261,8 @@ String _parentPath(String path) {
 }
 
 IconData _fileIcon(String name) {
-  final extension = name.contains('.')
-      ? name.split('.').last.toLowerCase()
-      : '';
+  final dot = name.lastIndexOf('.');
+  final extension = dot >= 0 ? name.substring(dot + 1).toLowerCase() : '';
   return switch (extension) {
     'md' => LucideIcons.fileText,
     'json' || 'yaml' || 'yml' => LucideIcons.braces,

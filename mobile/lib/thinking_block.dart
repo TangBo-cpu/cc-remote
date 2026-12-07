@@ -43,6 +43,9 @@ class _ThinkingHistoryBlockState extends State<ThinkingHistoryBlock> {
   late bool expanded;
   late final ValueNotifier<int> _elapsed;
   Timer? _elapsedTimer;
+  ThemeData? _cachedTheme;
+  AppPalette? _cachedPalette;
+  MarkdownStyleSheet? _cachedMarkdownStyleSheet;
 
   bool get running => widget.message.activityState == ActivityState.running;
   Object get expansionStorageId =>
@@ -102,6 +105,47 @@ class _ThinkingHistoryBlockState extends State<ThinkingHistoryBlock> {
     super.dispose();
   }
 
+  MarkdownStyleSheet _markdownStyleSheet(
+    BuildContext context,
+    AppPalette palette,
+    TextStyle textStyle,
+  ) {
+    final theme = Theme.of(context);
+    final cached = _cachedMarkdownStyleSheet;
+    if (cached != null &&
+        identical(_cachedTheme, theme) &&
+        _cachedPalette == palette) {
+      return cached;
+    }
+    _cachedTheme = theme;
+    _cachedPalette = palette;
+    return _cachedMarkdownStyleSheet = MarkdownStyleSheet.fromTheme(theme)
+        .copyWith(
+          blockSpacing: 4,
+          p: textStyle,
+          h1: textStyle.copyWith(fontWeight: FontWeight.w600),
+          h2: textStyle.copyWith(fontWeight: FontWeight.w600),
+          h3: textStyle.copyWith(fontWeight: FontWeight.w600),
+          h4: textStyle.copyWith(fontWeight: FontWeight.w600),
+          h5: textStyle.copyWith(fontWeight: FontWeight.w600),
+          h6: textStyle.copyWith(fontWeight: FontWeight.w600),
+          listBullet: textStyle,
+          tableBody: textStyle,
+          tableHead: textStyle.copyWith(fontWeight: FontWeight.w600),
+          a: textStyle.copyWith(color: palette.link),
+          blockquote: textStyle.copyWith(color: palette.muted),
+          code: textStyle.copyWith(
+            fontFamily: AppTypography.codeFontFamily,
+            fontFamilyFallback: AppTypography.codeFontFamilyFallback,
+            fontSize: AppTypography.activityBodySize,
+          ),
+          codeblockDecoration: BoxDecoration(
+            color: palette.control,
+            borderRadius: BorderRadius.circular(AppRadii.compact),
+          ),
+        );
+  }
+
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
@@ -117,11 +161,8 @@ class _ThinkingHistoryBlockState extends State<ThinkingHistoryBlock> {
       _ => '已深度思考',
     };
     final duration = thinkingDurationLabel(message.activityDurationMs);
-    final textStyle = TextStyle(
-      color: palette.muted,
-      fontSize: AppTypography.activityBodySize,
-      height: 1.4,
-    );
+    final showExpanded = expanded && detail.isNotEmpty;
+    final showPreview = running && !expanded && detail.isNotEmpty;
     final leadingColor = switch (message.activityState) {
       ActivityState.error => palette.danger,
       ActivityState.stopped => palette.warning,
@@ -133,55 +174,14 @@ class _ThinkingHistoryBlockState extends State<ThinkingHistoryBlock> {
       _ => PhosphorIconsDuotone.sparkle,
     };
 
-    return ValueListenableBuilder<int>(
-      valueListenable: _elapsed,
-      builder: (context, seconds, child) => ActivityDisclosure(
-        expanded: expanded && detail.isNotEmpty,
-        preview: running && !expanded && detail.isNotEmpty,
-        toggleKey: const ValueKey('thinking-history-toggle'),
-        titleKey: const ValueKey('thinking-title'),
-        title: title,
-        running: running,
-        pill: !inRail,
-        statusText: !running && duration.isNotEmpty ? duration : null,
-        titleWidget: running
-            ? _ThinkingIndicator(
-                key: ValueKey(message.activityId),
-                elapsedSeconds: seconds,
-              )
-            : null,
-        leading: running
-            ? null
-            : ActivityIconBadge(
-                color: leadingColor,
-                child: ActivityDuotoneGlyph(
-                  leadingIcon,
-                  size: 16,
-                  color: leadingColor,
-                ),
-              ),
-        compact: true,
-        tone: message.activityState == ActivityState.error
-            ? palette.danger
-            : null,
-        semanticLabel: running
-            ? '$title，${_elapsedLabel(seconds)}'
-            : duration.isEmpty
-            ? title
-            : '$title，$duration',
-        onToggle: detail.isNotEmpty
-            ? () {
-                setState(() => expanded = !expanded);
-                PageStorage.maybeOf(context)?.writeState(
-                  context,
-                  expanded,
-                  identifier: expansionStorageId,
-                );
-              }
-            : null,
-        child: child!,
-      ),
-      child: Container(
+    Widget buildBody() {
+      if (!showExpanded && !showPreview) return const SizedBox.shrink();
+      final textStyle = TextStyle(
+        color: palette.muted,
+        fontSize: AppTypography.activityBodySize,
+        height: 1.4,
+      );
+      return Container(
         key: const ValueKey('thinking-history-content'),
         width: double.infinity,
         padding: EdgeInsetsDirectional.only(start: inRail ? 12 : 14),
@@ -199,42 +199,77 @@ class _ThinkingHistoryBlockState extends State<ThinkingHistoryBlock> {
             ),
           ),
         ),
-        child: running && !expanded
+        child: showPreview
             ? _ThinkingPreview(text: detail, style: textStyle)
             : SelectionArea(
                 child: MarkdownBody(
                   data: detail,
-                  styleSheet: MarkdownStyleSheet.fromTheme(Theme.of(context))
-                      .copyWith(
-                        blockSpacing: 4,
-                        p: textStyle,
-                        h1: textStyle.copyWith(fontWeight: FontWeight.w600),
-                        h2: textStyle.copyWith(fontWeight: FontWeight.w600),
-                        h3: textStyle.copyWith(fontWeight: FontWeight.w600),
-                        h4: textStyle.copyWith(fontWeight: FontWeight.w600),
-                        h5: textStyle.copyWith(fontWeight: FontWeight.w600),
-                        h6: textStyle.copyWith(fontWeight: FontWeight.w600),
-                        listBullet: textStyle,
-                        tableBody: textStyle,
-                        tableHead: textStyle.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                        a: textStyle.copyWith(color: palette.link),
-                        blockquote: textStyle.copyWith(color: palette.muted),
-                        code: textStyle.copyWith(
-                          fontFamily: AppTypography.codeFontFamily,
-                          fontFamilyFallback:
-                              AppTypography.codeFontFamilyFallback,
-                          fontSize: AppTypography.activityBodySize,
-                        ),
-                        codeblockDecoration: BoxDecoration(
-                          color: palette.control,
-                          borderRadius: BorderRadius.circular(AppRadii.compact),
-                        ),
-                      ),
+                  styleSheet: _markdownStyleSheet(context, palette, textStyle),
                 ),
               ),
+      );
+    }
+
+    final onToggle = detail.isNotEmpty
+        ? () {
+            setState(() => expanded = !expanded);
+            PageStorage.maybeOf(context)?.writeState(
+              context,
+              expanded,
+              identifier: expansionStorageId,
+            );
+          }
+        : null;
+    final body = buildBody();
+
+    if (!running) {
+      return ActivityDisclosure(
+        expanded: showExpanded,
+        preview: false,
+        toggleKey: const ValueKey('thinking-history-toggle'),
+        titleKey: const ValueKey('thinking-title'),
+        title: title,
+        running: false,
+        pill: !inRail,
+        statusText: duration.isNotEmpty ? duration : null,
+        leading: ActivityIconBadge(
+          color: leadingColor,
+          child: ActivityDuotoneGlyph(
+            leadingIcon,
+            size: 16,
+            color: leadingColor,
+          ),
+        ),
+        compact: true,
+        tone: message.activityState == ActivityState.error
+            ? palette.danger
+            : null,
+        semanticLabel: duration.isEmpty ? title : '$title，$duration',
+        onToggle: onToggle,
+        child: body,
+      );
+    }
+
+    return ValueListenableBuilder<int>(
+      valueListenable: _elapsed,
+      builder: (context, seconds, child) => ActivityDisclosure(
+        expanded: showExpanded,
+        preview: showPreview,
+        toggleKey: const ValueKey('thinking-history-toggle'),
+        titleKey: const ValueKey('thinking-title'),
+        title: title,
+        running: true,
+        pill: !inRail,
+        titleWidget: _ThinkingIndicator(
+          key: ValueKey(message.activityId),
+          elapsedSeconds: seconds,
+        ),
+        compact: true,
+        semanticLabel: '$title，${_elapsedLabel(seconds)}',
+        onToggle: onToggle,
+        child: child!,
       ),
+      child: body,
     );
   }
 }
@@ -252,22 +287,33 @@ class _ThinkingPreview extends StatefulWidget {
 class _ThinkingPreviewState extends State<_ThinkingPreview> {
   static final _whitespace = RegExp(r'\s+');
   int _start = 0;
+  late String _shown;
+  (String, double, TextStyle, TextDirection, TextScaler, Locale?)? _measureKey;
+  double _measuredHeight = 0;
+  double _measuredShift = 0;
 
   @override
   void initState() {
     super.initState();
     _boundTail();
+    _shown = _computeShown();
   }
 
   @override
   void didUpdateWidget(covariant _ThinkingPreview oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.text.length < oldWidget.text.length ||
-        !widget.text.startsWith(oldWidget.text.substring(_start), _start)) {
-      _start = 0;
+    if (widget.text != oldWidget.text) {
+      if (widget.text.length < oldWidget.text.length ||
+          !widget.text.startsWith(oldWidget.text.substring(_start), _start)) {
+        _start = 0;
+      }
+      _boundTail();
+      _shown = _computeShown();
     }
-    _boundTail();
   }
+
+  String _computeShown() =>
+      widget.text.substring(_start).replaceAll(_whitespace, ' ');
 
   void _boundTail() {
     // shortcut: cap the three-line preview at 4096 code units; revisit if its size grows.
@@ -280,35 +326,53 @@ class _ThinkingPreviewState extends State<_ThinkingPreview> {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      final shown = widget.text.substring(_start).replaceAll(_whitespace, ' ');
+      final shown = _shown;
       final textStyle = DefaultTextStyle.of(context).style.merge(widget.style);
-      final painter = TextPainter(
-        text: TextSpan(text: shown, style: textStyle),
-        textDirection: Directionality.of(context),
-        textScaler: MediaQuery.textScalerOf(context),
-        locale: Localizations.maybeLocaleOf(context),
-      )..layout(maxWidth: constraints.maxWidth);
-      final height = painter.preferredLineHeight * 3;
-      final shift = math.max(0.0, painter.height - height);
-      painter.dispose();
+      final textDirection = Directionality.of(context);
+      final textScaler = MediaQuery.textScalerOf(context);
+      final locale = Localizations.maybeLocaleOf(context);
+      final key = (
+        shown,
+        constraints.maxWidth,
+        textStyle,
+        textDirection,
+        textScaler,
+        locale,
+      );
+      if (_measureKey != key) {
+        final painter = TextPainter(
+          text: TextSpan(text: shown, style: textStyle),
+          textDirection: textDirection,
+          textScaler: textScaler,
+          locale: locale,
+        )..layout(maxWidth: constraints.maxWidth);
+        _measuredHeight = painter.preferredLineHeight * 3;
+        _measuredShift = math.max(0.0, painter.height - _measuredHeight);
+        painter.dispose();
+        _measureKey = key;
+      }
+      final height = _measuredHeight;
+      final shift = _measuredShift;
       return SizedBox(
         key: const ValueKey('thinking-preview'),
         height: height,
-        child: ClipRect(
-          child: TweenAnimationBuilder<double>(
-            key: ValueKey(_start),
-            tween: Tween(begin: shift, end: shift),
-            duration: MediaQuery.disableAnimationsOf(context)
-                ? Duration.zero
-                : const Duration(milliseconds: 150),
-            curve: Curves.linear,
-            builder: (context, offset, child) =>
-                Transform.translate(offset: Offset(0, -offset), child: child),
-            child: OverflowBox(
-              alignment: AlignmentDirectional.topStart,
-              minHeight: 0,
-              maxHeight: double.infinity,
-              child: Text(shown, style: textStyle),
+        child: RepaintBoundary(
+          child: ClipRect(
+            child: TweenAnimationBuilder<double>(
+              key: ValueKey(_start),
+              tween: Tween(begin: shift, end: shift),
+              duration: MediaQuery.disableAnimationsOf(context)
+                  ? Duration.zero
+                  : const Duration(milliseconds: 150),
+              curve: Curves.linear,
+              builder: (context, offset, child) =>
+                  Transform.translate(offset: Offset(0, -offset), child: child),
+              child: OverflowBox(
+                alignment: AlignmentDirectional.topStart,
+                minHeight: 0,
+                maxHeight: double.infinity,
+                child: Text(shown, style: textStyle),
+              ),
             ),
           ),
         ),

@@ -10,6 +10,9 @@ import 'remote_origin.dart';
 const _chunkBytes = 16 * 1024;
 const _maxBodyBytes = 128 * 1024 * 1024;
 const _maxMessageBytes = 32 * 1024 * 1024;
+const _bufferHighWaterBytes = 512 * 1024;
+const _bufferCheckThresholdBytes = 256 * 1024;
+const _requestTimeout = Duration(seconds: 30);
 final _activePeers = <String, RemotePeerTransport>{};
 
 class RemotePeerTransport {
@@ -43,6 +46,7 @@ class RemotePeerTransport {
   int _messageId = 0x80000000;
   int _requestId = 0;
   int _pendingBytes = 0;
+  int _estimatedBufferedBytes = 0;
   Future<void> _sending = Future.value();
   final _messages = <int, _PeerMessage>{};
   final _requests = <int, _PeerRequest>{};
@@ -468,8 +472,20 @@ class RemotePeerTransport {
   }
 
   void _armTimeout(int id, _PeerRequest pending) {
-    pending.timer?.cancel();
-    pending.timer = Timer(const Duration(seconds: 30), () {
+    pending.lastActivity = DateTime.now();
+    if (pending.timer != null) return;
+    _scheduleTimeout(id, pending, _requestTimeout);
+  }
+
+  void _scheduleTimeout(int id, _PeerRequest pending, Duration delay) {
+    pending.timer = Timer(delay, () {
+      pending.timer = null;
+      if (_requests[id] != pending) return;
+      final elapsed = DateTime.now().difference(pending.lastActivity);
+      if (elapsed < _requestTimeout) {
+        _scheduleTimeout(id, pending, _requestTimeout - elapsed);
+        return;
+      }
       _failRequest(id, TimeoutException('peer_request_timeout'));
       _sendCancel(id);
     });
@@ -505,26 +521,38 @@ class RemotePeerTransport {
   }
 
   Future<void> _control(Map<String, dynamic> value) async {
-    await _writable();
-    await _channel!.send(RTCDataChannelMessage(jsonEncode(value)));
+    final encoded = jsonEncode(value);
+    await _writable(encoded.length);
+    await _channel!.send(RTCDataChannelMessage(encoded));
+    _estimatedBufferedBytes += encoded.length;
   }
 
   Future<void> _binary(int id, List<int> bytes) async {
     for (var offset = 0; offset < bytes.length; offset += _chunkBytes) {
-      await _writable();
       final end = (offset + _chunkBytes).clamp(0, bytes.length);
-      final frame = Uint8List(4 + end - offset);
+      final frameLen = 4 + end - offset;
+      await _writable(frameLen);
+      final frame = Uint8List(frameLen);
       ByteData.sublistView(frame).setUint32(0, id);
       frame.setRange(4, frame.length, bytes, offset);
       await _channel!.send(RTCDataChannelMessage.fromBinary(frame));
+      _estimatedBufferedBytes += frameLen;
     }
   }
 
-  Future<void> _writable() async {
+  Future<void> _writable(int nextBytes) async {
+    if (_closed || _channel?.state != RTCDataChannelState.RTCDataChannelOpen) {
+      throw StateError('peer_channel_unavailable');
+    }
+    if (_estimatedBufferedBytes + nextBytes < _bufferCheckThresholdBytes) {
+      return;
+    }
     final deadline = DateTime.now().add(const Duration(seconds: 15));
     while (!_closed &&
         _channel?.state == RTCDataChannelState.RTCDataChannelOpen) {
-      if (await _channel!.getBufferedAmount() < 512 * 1024) return;
+      final buffered = await _channel!.getBufferedAmount();
+      _estimatedBufferedBytes = buffered;
+      if (buffered < _bufferHighWaterBytes) return;
       if (DateTime.now().isAfter(deadline)) break;
       await Future<void>.delayed(const Duration(milliseconds: 10));
     }
@@ -612,6 +640,7 @@ class _PeerRequest {
   final void Function()? onFinished;
   final Completer<http.StreamedResponse> response = Completer();
   final StreamController<List<int>> body = StreamController();
+  DateTime lastActivity = DateTime.now();
   Timer? timer;
   int received = 0;
   int? expected;

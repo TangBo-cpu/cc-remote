@@ -70,15 +70,25 @@ type CodexProcess = {
   threadKey?: string;
 };
 
+const MAX_CODEX_HISTORY_CACHE = 16;
+const CODEX_STAT_CONCURRENCY = 12;
+
 export class CodexBridge implements EngineBridge {
   private current: CurrentRun | null = null;
   private process: CodexProcess | null = null;
   private initializing: Promise<CodexProcess> | null = null;
+  private historyCache = new Map<string, { path: string; stamp: string; history: NativeHistory }>();
 
   constructor(private readonly options: CodexBridgeOptions) {}
 
   isRunning(): boolean {
     return this.current !== null;
+  }
+
+  clearThread(): void {
+    if (this.current || !this.process) return;
+    this.process.threadId = undefined;
+    this.process.threadKey = undefined;
   }
 
   respondToPermission(_requestId: string, _decision: 'allow' | 'deny'): boolean {
@@ -94,16 +104,20 @@ export class CodexBridge implements EngineBridge {
     if (!isRecord(page) || !Array.isArray(page.data)
         || (page.nextCursor != null && typeof page.nextCursor !== 'string')
         || (cursor && page.nextCursor === cursor)) throw new Error('native_session_list_invalid');
-    const sessions: NativeSessionSummary[] = [];
-    for (const thread of page.data) {
-      if (isRecord(thread) && isRecord(thread.source) && 'subAgent' in thread.source) continue;
-      try {
-        const summary = await codexSessionSummary(thread);
-        if (summary) sessions.push(summary);
-      } catch (error) {
-        if (!(error instanceof Error && error.message === 'native_session_too_large')) throw error;
+    const candidates = page.data.filter(thread => !(isRecord(thread) && isRecord(thread.source) && 'subAgent' in thread.source));
+    const summaries = new Array<NativeSessionSummary | null>(candidates.length).fill(null);
+    let index = 0;
+    await Promise.all(Array.from({ length: Math.min(CODEX_STAT_CONCURRENCY, candidates.length) }, async () => {
+      while (index < candidates.length) {
+        const current = index++;
+        try {
+          summaries[current] = await codexSessionSummary(candidates[current]);
+        } catch (error) {
+          if (!(error instanceof Error && error.message === 'native_session_too_large')) throw error;
+        }
       }
-    }
+    }));
+    const sessions = summaries.filter((summary): summary is NativeSessionSummary => summary !== null);
     return { sessions, nextCursor: typeof page.nextCursor === 'string' && page.nextCursor ? page.nextCursor : null };
   }
 
@@ -120,9 +134,28 @@ export class CodexBridge implements EngineBridge {
     const read = await this.request(state, 'thread/read', { threadId: sessionId }, 5_000);
     const thread = isRecord(read) && isRecord(read.thread) ? read.thread : undefined;
     if (!thread || thread.id !== sessionId) throw new Error('native_history_invalid');
-    if (maxBytes !== undefined) {
-      if (!stringValue(thread.path)) throw new Error('native_session_not_found');
-      if ((await stat(thread.path as string)).size > maxBytes) throw new Error('native_session_too_large');
+    const threadPath = stringValue(thread.path);
+    const threadActive = isRecord(thread.status) && thread.status.type === 'active';
+    let threadStamp: string | undefined;
+    if (threadPath) {
+      const info = await stat(threadPath).catch(error => {
+        if (maxBytes !== undefined) throw error;
+        return undefined;
+      });
+      if (info) {
+        if (maxBytes !== undefined && info.size > maxBytes) throw new Error('native_session_too_large');
+        threadStamp = `${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+        if (!threadActive) {
+          const cached = this.historyCache.get(sessionId);
+          if (cached && cached.path === threadPath && cached.stamp === threadStamp) {
+            this.historyCache.delete(sessionId);
+            this.historyCache.set(sessionId, cached);
+            return cached.history;
+          }
+        }
+      }
+    } else if (maxBytes !== undefined) {
+      throw new Error('native_session_not_found');
     }
     let turns: unknown[];
     try {
@@ -145,7 +178,7 @@ export class CodexBridge implements EngineBridge {
       turns = legacy.thread.turns;
     }
     const messages: NativeMessage[] = [];
-    let running = isRecord(thread.status) && thread.status.type === 'active';
+    let running = threadActive;
     for (const turn of turns) {
       if (!isRecord(turn) || typeof turn.id !== 'string' || !Array.isArray(turn.items)) {
         throw new Error('native_history_invalid');
@@ -183,7 +216,17 @@ export class CodexBridge implements EngineBridge {
         }
       }
     }
-    return { sessionId, messages, running };
+    const history: NativeHistory = { sessionId, messages, running };
+    if (!running && threadPath && threadStamp) {
+      if (this.historyCache.has(sessionId)) this.historyCache.delete(sessionId);
+      this.historyCache.set(sessionId, { path: threadPath, stamp: threadStamp, history });
+      while (this.historyCache.size > MAX_CODEX_HISTORY_CACHE) {
+        const oldest = this.historyCache.keys().next().value as string | undefined;
+        if (oldest === undefined) break;
+        this.historyCache.delete(oldest);
+      }
+    }
+    return history;
   }
 
   private async readHistoryPages(
@@ -442,13 +485,17 @@ export class CodexBridge implements EngineBridge {
     if (this.current) this.current.process = state;
 
     child.stdout.on('data', (chunk: Buffer) => {
+      let searchFrom = state.stdoutBuffer.length;
       state.stdoutBuffer += state.decoder.write(chunk);
+      let start = 0;
       let index: number;
-      while ((index = state.stdoutBuffer.indexOf('\n')) >= 0) {
-        const line = state.stdoutBuffer.slice(0, index);
-        state.stdoutBuffer = state.stdoutBuffer.slice(index + 1);
+      while ((index = state.stdoutBuffer.indexOf('\n', searchFrom)) >= 0) {
+        const line = state.stdoutBuffer.slice(start, index);
+        start = index + 1;
+        searchFrom = start;
         this.handleLine(state, line);
       }
+      if (start > 0) state.stdoutBuffer = state.stdoutBuffer.slice(start);
     });
     child.stderr.on('data', (chunk: Buffer) => {
       const text = chunk.toString('utf8');
@@ -626,7 +673,14 @@ export class CodexBridge implements EngineBridge {
       run.messages.set(messageId, { text: previous?.text ?? '', phase });
     } else if (event.type === 'item.agentMessage.delta' && text) {
       run.sawDelta = true;
-      if (messageId) run.messages.set(messageId, { text: (previous?.text ?? '') + text, phase });
+      if (messageId) {
+        if (previous) {
+          previous.text += text;
+          if (phase) previous.phase = phase;
+        } else {
+          run.messages.set(messageId, { text, phase });
+        }
+      }
       run.options.onText(text, { messageId, phase });
     } else if (messageId && event.type === 'item.completed' && agentItem) {
       if (text !== previous?.text || phase !== previous?.phase) {

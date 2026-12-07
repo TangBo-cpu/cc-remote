@@ -242,6 +242,47 @@ void main() {
     await disposeApp(tester);
   });
 
+  testWidgets('running Codex can switch live and stop only the selected turn', (
+    tester,
+  ) async {
+    final channel = FakeWebSocketChannel();
+    final state = await boot(
+      tester,
+      RemoteApiClient(client: selectionClient((_) async => response(selection('b')))),
+      wsClient: RemoteWebSocketClient(connect: (_) => channel),
+    );
+    state.connectWs(state.session);
+    await tester.pump();
+    void receive(Map<String, Object?> message) => channel.incoming.add(jsonEncode(message));
+
+    receive({
+      'type': 'status', 'sessionId': 'a', 'authenticated': true,
+      'connectionProbe': true, 'codexConcurrentRuns': 2, 'running': true, 'runId': 'run-a',
+    });
+    await tester.pump();
+    expect(state.running, isTrue);
+    expect(state.selectRemoteSessionWithJump('b'), isTrue);
+    await tester.pump();
+    expect(jsonDecode(channel.sent.last as String), {'type': 'select_session', 'sessionId': 'b'});
+
+    receive({'type': 'catalog', ...catalog('b')});
+    receive({...transcript('b'), 'running': true, 'runId': 'run-b'});
+    receive({'type': 'text', 'sessionId': 'a', 'runId': 'run-a', 'text': 'background A'});
+    receive({'type': 'done', 'sessionId': 'a', 'runId': 'run-a', 'exitCode': 0});
+    await tester.pump();
+    expect(state.activeSessionId, 'b');
+    expect(state.running, isTrue);
+    expect(state.messages.single.text, 'reply b');
+    final stopped = state.stopRun() as Future<void>;
+    expect(jsonDecode(channel.sent.last as String), {'type': 'stop', 'sessionId': 'b', 'runId': 'run-b'});
+    receive({'type': 'stopped', 'sessionId': 'b', 'runId': 'run-b'});
+    await tester.pump();
+    expect(state.running, isFalse);
+    await disposeApp(tester);
+    await tester.pump(const Duration(seconds: 12));
+    await stopped;
+  });
+
   testWidgets('reconnection resends the pending selection once', (
     tester,
   ) async {

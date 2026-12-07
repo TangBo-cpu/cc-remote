@@ -75,9 +75,19 @@ class WallpaperRenderer {
   final WallpaperStore store;
   ui.Image? _source;
   String? _file;
+  ui.Image? _softened;
+  double? _minimumVeil;
+  (String, Rect, int, int, double, Brightness)? _softenedKey;
   bool _disposed = false;
   @visibleForTesting
   int decodes = 0;
+
+  void _clearSoftenedCache() {
+    _softened?.dispose();
+    _softened = null;
+    _minimumVeil = null;
+    _softenedKey = null;
+  }
 
   Future<ui.Image?> render(
     WallpaperPreference value,
@@ -132,6 +142,7 @@ class WallpaperRenderer {
                 image.dispose();
                 return null;
               }
+              _clearSoftenedCache();
               _source?.dispose();
               _source = image;
               _file = value.file;
@@ -150,65 +161,92 @@ class WallpaperRenderer {
       final source = _source!;
       final rect = Rect.fromLTWH(0, 0, width.toDouble(), height.toDouble());
       final palette = AppPalette.forWallpaper(brightness);
-      final recorder = ui.PictureRecorder();
-      final canvas = Canvas(recorder);
-      canvas.drawColor(palette.paper, BlendMode.src);
-      final sigma = framing ? 0.0 : value.blur * 24 * density;
-      final paint = Paint()..filterQuality = FilterQuality.medium;
-      if (sigma > 0) {
-        paint.imageFilter = ui.ImageFilter.blur(
-          sigmaX: sigma,
-          sigmaY: sigma,
-          tileMode: ui.TileMode.clamp,
-        );
-      }
-      canvas.drawImageRect(
-        source,
-        value.crop(
-          Size(source.width.toDouble(), source.height.toDouble()),
-          size,
-        ),
-        rect,
-        paint,
+      final crop = value.crop(
+        Size(source.width.toDouble(), source.height.toDouble()),
+        size,
       );
-      final picture = recorder.endRecording();
-      late ui.Image softened;
-      try {
-        softened = await picture.toImage(width, height);
-      } finally {
-        picture.dispose();
+      if (framing) {
+        final recorder = ui.PictureRecorder();
+        final canvas = Canvas(recorder);
+        canvas.drawColor(palette.paper, BlendMode.src);
+        canvas.drawImageRect(
+          source,
+          crop,
+          rect,
+          Paint()..filterQuality = FilterQuality.medium,
+        );
+        final picture = recorder.endRecording();
+        try {
+          return await picture.toImage(width, height);
+        } finally {
+          picture.dispose();
+        }
       }
-      if (framing) return softened;
-      try {
-        final pixels = await softened.toByteData(
+
+      final cacheKey = (value.file, crop, width, height, value.blur, brightness);
+      ui.Image? softened = _softened;
+      double? minimum = _minimumVeil;
+      if (softened == null || minimum == null || _softenedKey != cacheKey) {
+        final recorder = ui.PictureRecorder();
+        final canvas = Canvas(recorder);
+        canvas.drawColor(palette.paper, BlendMode.src);
+        final sigma = value.blur * 24 * density;
+        final paint = Paint()..filterQuality = FilterQuality.medium;
+        if (sigma > 0) {
+          paint.imageFilter = ui.ImageFilter.blur(
+            sigmaX: sigma,
+            sigmaY: sigma,
+            tileMode: ui.TileMode.clamp,
+          );
+        }
+        canvas.drawImageRect(source, crop, rect, paint);
+        final picture = recorder.endRecording();
+        late ui.Image nextSoftened;
+        try {
+          nextSoftened = await picture.toImage(width, height);
+        } finally {
+          picture.dispose();
+        }
+        final pixels = await nextSoftened.toByteData(
           format: ui.ImageByteFormat.rawRgba,
         );
-        if (pixels == null || _disposed) return null;
+        if (pixels == null || _disposed) {
+          nextSoftened.dispose();
+          return null;
+        }
         final extremes = await compute(_extremes, pixels.buffer.asUint8List());
-        final minimum = wallpaperMinimumVeil(
+        if (_disposed) {
+          nextSoftened.dispose();
+          return null;
+        }
+        minimum = wallpaperMinimumVeil(
           palette,
           Color.fromARGB(255, extremes[0], extremes[1], extremes[2]),
           Color.fromARGB(255, extremes[3], extremes[4], extremes[5]),
         );
-        final tone = brightness == Brightness.light ? value.lighten : value.dim;
-        final alpha =
-            minimum + (math.max(minimum, 0.8) - minimum) * tone.clamp(0.0, 1.0);
-        final output = ui.PictureRecorder();
-        Canvas(output)
-          ..drawImage(softened, Offset.zero, Paint())
-          ..drawRect(
-            rect,
-            Paint()
-              ..color = wallpaperVeilColor(palette).withValues(alpha: alpha),
-          );
-        final composed = output.endRecording();
-        try {
-          return await composed.toImage(width, height);
-        } finally {
-          composed.dispose();
-        }
+        _clearSoftenedCache();
+        _softened = nextSoftened;
+        _minimumVeil = minimum;
+        _softenedKey = cacheKey;
+        softened = nextSoftened;
+      }
+
+      final tone = brightness == Brightness.light ? value.lighten : value.dim;
+      final alpha =
+          minimum + (math.max(minimum, 0.8) - minimum) * tone.clamp(0.0, 1.0);
+      final output = ui.PictureRecorder();
+      Canvas(output)
+        ..drawImage(softened, Offset.zero, Paint())
+        ..drawRect(
+          rect,
+          Paint()
+            ..color = wallpaperVeilColor(palette).withValues(alpha: alpha),
+        );
+      final composed = output.endRecording();
+      try {
+        return await composed.toImage(width, height);
       } finally {
-        softened.dispose();
+        composed.dispose();
       }
     } catch (_) {
       return null;
@@ -216,6 +254,7 @@ class WallpaperRenderer {
   }
 
   void release() {
+    _clearSoftenedCache();
     _source?.dispose();
     _source = null;
     _file = null;

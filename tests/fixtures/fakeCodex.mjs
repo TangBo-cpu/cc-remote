@@ -9,7 +9,7 @@ const fakeOptions = Object.fromEntries(rawArgs
     return [key, value.join('=')];
   }));
 const args = rawArgs.filter(arg => !arg.startsWith('--fake-'));
-const threadId = fakeOptions.session || 'fake-thread-id';
+let threadId = fakeOptions.session || (fakeOptions.mode === 'parallel' ? `thread-${process.pid}` : 'fake-thread-id');
 let turnNumber = 0;
 let initialized = false;
 
@@ -114,6 +114,7 @@ input.on('line', line => {
   }
 
   if (message.method === 'thread/start' || message.method === 'thread/resume') {
+    if (fakeOptions.mode === 'parallel' && message.params.threadId) threadId = message.params.threadId;
     respond(message.id, { thread: { id: threadId, turns: [], model: 'gpt-6-sol' }, model: 'gpt-6-sol' });
     return;
   }
@@ -168,6 +169,19 @@ input.on('line', line => {
     turn: { id: turnId, items: [], status: 'inProgress' },
   });
   if (fakeOptions.mode === 'hang') return;
+  if (fakeOptions.mode === 'parallel') {
+    const label = message.params.input.find(item => item.type === 'text').text;
+    const itemId = `${turnId}-message`;
+    notify('item/agentMessage/delta', { threadId, turnId, itemId, delta: `${label} started` });
+    const timer = setInterval(() => {
+      if (!existsSync(`${label}.finish`)) return;
+      clearInterval(timer);
+      notify('item/agentMessage/delta', { threadId, turnId, itemId, delta: ` ${label} finished` });
+      notify('turn/completed', { threadId, turn: { id: turnId, items: [], status: 'completed' } });
+    }, 25);
+    timer.unref();
+    return;
+  }
   if (fakeOptions.mode === 'phases') {
     const items = [
       { id: turnId + '-progress', type: 'agentMessage', phase: 'commentary', text: '先检查设置。' },

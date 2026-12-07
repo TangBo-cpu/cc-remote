@@ -138,14 +138,11 @@ Future<void> showSessionNavigator(
                       borderRadius: const BorderRadius.horizontal(
                         right: Radius.circular(AppRadii.overlay),
                       ),
-                      child: ListenableBuilder(
-                        listenable: Listenable.merge([
-                          catalogListenable,
-                          busyListenable,
-                        ]),
-                        builder: (_, _) {
-                          final catalog = catalogListenable?.value;
-                          return _SessionListSwipe(
+                      child: _OptionalValueListenableBuilder<RemoteProjectCatalog?>(
+                        valueListenable: catalogListenable,
+                        builder: (catalog) => _OptionalValueListenableBuilder<bool>(
+                          valueListenable: busyListenable,
+                          builder: (busyValue) => _SessionListSwipe(
                             direction: AxisDirection.left,
                             onSwipe: isExpandedWindow(pageContext)
                                 ? null
@@ -161,7 +158,7 @@ Future<void> showSessionNavigator(
                                   viewingSessionId ??
                                   catalog?.activeSessionId ??
                                   activeSessionId,
-                              running: busyListenable?.value ?? running,
+                              running: busyValue ?? running,
                               onSelect: (id) {
                                 Navigator.pop(pageContext);
                                 onSelect(id);
@@ -191,8 +188,8 @@ Future<void> showSessionNavigator(
                               onDelete: onDelete,
                               onSearch: onSearch,
                             ),
-                          );
-                        },
+                          ),
+                        ),
                       ),
                     ),
                   ),
@@ -210,6 +207,26 @@ Future<void> showSessionNavigator(
 }
 
 enum _SessionAction { details, pin, rename, archive, restore, delete }
+
+class _OptionalValueListenableBuilder<T> extends StatelessWidget {
+  const _OptionalValueListenableBuilder({
+    required this.valueListenable,
+    required this.builder,
+  });
+
+  final ValueListenable<T>? valueListenable;
+  final Widget Function(T? value) builder;
+
+  @override
+  Widget build(BuildContext context) {
+    final listenable = valueListenable;
+    if (listenable == null) return builder(null);
+    return ValueListenableBuilder<T>(
+      valueListenable: listenable,
+      builder: (_, value, _) => builder(value),
+    );
+  }
+}
 
 enum _SessionNavigatorAction { engine, archive, close }
 
@@ -300,32 +317,33 @@ class SessionRail extends StatelessWidget {
         child: SizedBox(
           width: width,
           child: RepaintBoundary(
-            child: ListenableBuilder(
-              listenable: Listenable.merge([catalogListenable, busyListenable]),
-              builder: (_, _) => SessionNavigatorPage(
-                onClose: onClose,
-                projects: catalogListenable?.value?.projects ?? projects,
-                sessions: catalogListenable?.value?.sessions ?? sessions,
-                activeProjectId:
-                    catalogListenable?.value?.activeProjectId ??
-                    activeProjectId,
-                activeSessionId:
-                    viewingSessionId ??
-                    catalogListenable?.value?.activeSessionId ??
-                    activeSessionId,
-                running: busyListenable?.value ?? running,
-                busyListenable: busyListenable,
-                onSelect: onSelect,
-                onSearchResult: onSearchResult,
-                onCreate: onCreate,
-                onOpenDirectory: onOpenDirectory,
-                onSyncDesktop: onSyncDesktop,
-                onRename: onRename,
-                onArchive: onArchive,
-                onRestore: onRestore,
-                onPin: onPin,
-                onDelete: onDelete,
-                onSearch: onSearch,
+            child: _OptionalValueListenableBuilder<RemoteProjectCatalog?>(
+              valueListenable: catalogListenable,
+              builder: (catalog) => _OptionalValueListenableBuilder<bool>(
+                valueListenable: busyListenable,
+                builder: (busyValue) => SessionNavigatorPage(
+                  onClose: onClose,
+                  projects: catalog?.projects ?? projects,
+                  sessions: catalog?.sessions ?? sessions,
+                  activeProjectId: catalog?.activeProjectId ?? activeProjectId,
+                  activeSessionId:
+                      viewingSessionId ??
+                      catalog?.activeSessionId ??
+                      activeSessionId,
+                  running: busyValue ?? running,
+                  busyListenable: busyListenable,
+                  onSelect: onSelect,
+                  onSearchResult: onSearchResult,
+                  onCreate: onCreate,
+                  onOpenDirectory: onOpenDirectory,
+                  onSyncDesktop: onSyncDesktop,
+                  onRename: onRename,
+                  onArchive: onArchive,
+                  onRestore: onRestore,
+                  onPin: onPin,
+                  onDelete: onDelete,
+                  onSearch: onSearch,
+                ),
               ),
             ),
           ),
@@ -545,9 +563,9 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
           ? Duration.zero
           : AppMotion.standard,
       transitionBuilder: (_, _, _, child) => child,
-      pageBuilder: (_, _, _) => ListenableBuilder(
-        listenable: Listenable.merge([widget.busyListenable]),
-        builder: (_, _) => _NewSessionSheet(
+      pageBuilder: (_, _, _) => _OptionalValueListenableBuilder<bool>(
+        valueListenable: widget.busyListenable,
+        builder: (_) => _NewSessionSheet(
           projects: widget.projects,
           initialProjectId: projectId,
           initialEngine: engine,
@@ -584,11 +602,7 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
             ),
             const SizedBox(height: 16),
             SelectableText(
-              widget.projects
-                      .where((project) => project.id == item.projectId)
-                      .firstOrNull
-                      ?.path ??
-                  '项目路径不可用',
+              projectsById[item.projectId]?.path ?? '项目路径不可用',
             ),
             if (item.preview?.isNotEmpty == true) ...[
               const SizedBox(height: 16),

@@ -1,10 +1,11 @@
-type ServerMessage =
-  | { type: 'status'; running: boolean; hasClaudeSessionId: boolean }
+type ServerMessage = { sessionId?: string; runId?: string } & (
+  | { type: 'status'; running: boolean; hasClaudeSessionId: boolean; hasEngineSessionId?: boolean; engine?: string; selection?: boolean }
+  | { type: 'transcript_snapshot'; messages: Array<{ role: 'user' | 'assistant' | 'system' | 'activity'; text: string; messageId?: string }> }
   | { type: 'text'; text: string; messageId?: string; replace?: boolean }
   | { type: 'done'; exitCode: number | null; claudeSessionId?: string }
   | { type: 'stopped' }
   | { type: 'error'; message: string }
-  | { type: 'claude_event'; event: unknown };
+  | { type: 'claude_event'; event: unknown });
 
 const statusEl = mustGet('status');
 const transcriptEl = mustGet('transcript');
@@ -17,27 +18,32 @@ const TOKEN_KEY = 'cc_remote_token';
 
 let ws: WebSocket | undefined;
 let running = false;
+let sessionId: string | undefined;
+let runId: string | undefined;
 let assistantBubble: HTMLElement | undefined;
 const assistantMessages = new Map<string, HTMLElement>();
+const bubbleTextCache = new WeakMap<HTMLElement, string>();
+let scrollScheduled = false;
 
 void boot();
 
 form.addEventListener('submit', event => {
   event.preventDefault();
   const text = promptEl.value.trim();
-  if (!text || !ws || ws.readyState !== WebSocket.OPEN || running) return;
+  if (!text || !sessionId || !ws || ws.readyState !== WebSocket.OPEN || running) return;
   appendBubble('user', text);
   promptEl.value = '';
   assistantBubble = undefined;
   assistantMessages.clear();
-  ws.send(JSON.stringify({ type: 'prompt', text }));
+  ws.send(JSON.stringify({ type: 'prompt', text, sessionId }));
 });
 
 stopButton.addEventListener('click', () => {
+  if (!sessionId || !runId) return;
   if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify({ type: 'stop' }));
+    ws.send(JSON.stringify({ type: 'stop', sessionId, runId }));
   } else {
-    void fetch('/api/stop', {
+    void fetch(`/api/stop?${new URLSearchParams({ sessionId, runId })}`, {
       method: 'POST',
       credentials: 'same-origin',
       headers: authHeaders(),
@@ -120,8 +126,13 @@ async function refreshStatus(): Promise<boolean> {
     setControls(false);
     return false;
   }
-  const data = await res.json() as { running: boolean; hasClaudeSessionId: boolean };
-  applyStatus(data.running, data.hasClaudeSessionId);
+  const data = await res.json() as {
+    activeSessionId: string; runId?: string; running: boolean; hasEngineSessionId?: boolean;
+    hasClaudeSessionId: boolean; engine?: string;
+  };
+  sessionId = data.activeSessionId;
+  runId = data.runId;
+  applyStatus(data.running, data.hasEngineSessionId ?? data.hasClaudeSessionId, data.engine);
   return true;
 }
 
@@ -157,9 +168,33 @@ function connect(): void {
 
 function handleServerMessage(message: ServerMessage): void {
   if (message.type === 'status') {
-    applyStatus(message.running, message.hasClaudeSessionId);
+    if (message.selection || !sessionId) sessionId = message.sessionId;
+    if (message.sessionId !== sessionId) return;
+    runId = message.running ? message.runId : undefined;
+    applyStatus(message.running, message.hasEngineSessionId ?? message.hasClaudeSessionId, message.engine);
     return;
   }
+  if (message.sessionId !== sessionId) return;
+  if (message.type === 'transcript_snapshot') {
+    transcriptEl.replaceChildren();
+    assistantBubble = undefined;
+    assistantMessages.clear();
+    const fragment = typeof document.createDocumentFragment === 'function'
+      ? document.createDocumentFragment()
+      : undefined;
+    for (const { role, text, messageId } of message.messages) {
+      if (role === 'activity') continue;
+      const bubble = createBubble(role, text);
+      if (fragment) fragment.append(bubble);
+      else transcriptEl.append(bubble);
+      assistantBubble = role === 'assistant' ? bubble : undefined;
+      if (role === 'assistant' && messageId) assistantMessages.set(messageId, bubble);
+    }
+    if (fragment) transcriptEl.append(fragment);
+    scrollToBottom();
+    return;
+  }
+  if (message.runId && runId && message.runId !== runId) return;
   if (message.type === 'text') {
     appendAssistantText(message.text, message.messageId, message.replace);
     return;
@@ -185,9 +220,9 @@ function handleServerMessage(message: ServerMessage): void {
   }
 }
 
-function applyStatus(isRunning: boolean, hasSession: boolean): void {
+function applyStatus(isRunning: boolean, hasSession: boolean, engine?: string): void {
   running = isRunning;
-  setStatus(`${isRunning ? 'Claude 正在运行' : '已连接'} · ${hasSession ? '已续接会话' : '新会话'}`);
+  setStatus(`${isRunning ? `${engine === 'codex' ? 'Codex' : 'Claude'} 正在运行` : '已连接'} · ${hasSession ? '已续接会话' : '新会话'}`);
   setControls(true);
 }
 
@@ -218,14 +253,22 @@ function appendAssistantText(text: string, messageId?: string, replace = false):
     ?? appendBubble('assistant', '');
   if (messageId) assistantMessages.set(messageId, bubble);
   assistantBubble = bubble;
-  bubble.textContent = replace ? text : (bubble.textContent || '') + text;
+  const nextText = replace ? text : (bubbleTextCache.get(bubble) ?? bubble.textContent ?? '') + text;
+  bubbleTextCache.set(bubble, nextText);
+  bubble.textContent = nextText;
   scrollToBottom();
 }
 
-function appendBubble(kind: 'user' | 'assistant' | 'system', text: string): HTMLElement {
+function createBubble(kind: 'user' | 'assistant' | 'system', text: string): HTMLElement {
   const el = document.createElement('div');
   el.className = `bubble ${kind}`;
   el.textContent = text;
+  bubbleTextCache.set(el, text);
+  return el;
+}
+
+function appendBubble(kind: 'user' | 'assistant' | 'system', text: string): HTMLElement {
+  const el = createBubble(kind, text);
   transcriptEl.append(el);
   scrollToBottom();
   return el;
@@ -236,7 +279,16 @@ function setStatus(text: string): void {
 }
 
 function scrollToBottom(): void {
-  transcriptEl.scrollTop = transcriptEl.scrollHeight;
+  if (typeof requestAnimationFrame !== 'function') {
+    transcriptEl.scrollTop = transcriptEl.scrollHeight;
+    return;
+  }
+  if (scrollScheduled) return;
+  scrollScheduled = true;
+  requestAnimationFrame(() => {
+    scrollScheduled = false;
+    transcriptEl.scrollTop = transcriptEl.scrollHeight;
+  });
 }
 
 function mustGet(id: string): HTMLElement {

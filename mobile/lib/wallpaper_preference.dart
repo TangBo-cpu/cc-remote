@@ -29,6 +29,25 @@ class WallpaperPreference {
   final bool enabled;
   final double zoom, x, y, blur, lighten, dim;
 
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is WallpaperPreference &&
+          other.file == file &&
+          other.width == width &&
+          other.height == height &&
+          other.enabled == enabled &&
+          other.zoom == zoom &&
+          other.x == x &&
+          other.y == y &&
+          other.blur == blur &&
+          other.lighten == lighten &&
+          other.dim == dim;
+
+  @override
+  int get hashCode =>
+      Object.hash(file, width, height, enabled, zoom, x, y, blur, lighten, dim);
+
   WallpaperPreference copyWith({
     bool? enabled,
     double? zoom,
@@ -131,6 +150,7 @@ class WallpaperStore {
 
   static const key = 'cc_remote_chat_wallpaper_v1';
   static const maxBytes = 15 * 1024 * 1024;
+  static const _pngSignature = [137, 80, 78, 71, 13, 10, 26, 10];
   static final ownedName = RegExp(r'^wallpaper_[0-9]+_[0-9]+\.img$');
   static final _directoryChanged = <String, bool>{};
   final FlutterSecureStorage storage;
@@ -207,12 +227,15 @@ class WallpaperStore {
       } finally {
         await input.close();
       }
-      final png =
-          header.length >= 8 &&
-          List.generate(
-            8,
-            (i) => header[i] == [137, 80, 78, 71, 13, 10, 26, 10][i],
-          ).every((v) => v);
+      var png = header.length >= 8;
+      if (png) {
+        for (var i = 0; i < 8; i++) {
+          if (header[i] != _pngSignature[i]) {
+            png = false;
+            break;
+          }
+        }
+      }
       final jpeg =
           header.length >= 3 &&
           header[0] == 255 &&
@@ -220,8 +243,14 @@ class WallpaperStore {
           header[2] == 255;
       final webp =
           header.length == 12 &&
-          ascii.decode(header.take(4).toList(), allowInvalid: true) == 'RIFF' &&
-          ascii.decode(header.skip(8).toList(), allowInvalid: true) == 'WEBP';
+          header[0] == 0x52 &&
+          header[1] == 0x49 &&
+          header[2] == 0x46 &&
+          header[3] == 0x46 &&
+          header[8] == 0x57 &&
+          header[9] == 0x45 &&
+          header[10] == 0x42 &&
+          header[11] == 0x50;
       if (!png && !jpeg && !webp) {
         throw const WallpaperImportException('请选择 PNG、JPEG 或 WebP 静态图片');
       }

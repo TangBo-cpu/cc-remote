@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import type {
@@ -9,7 +9,7 @@ import type {
 } from './claudeBridge.js';
 import { assistantPhase, type AssistantPhase, type CodexSandboxMode, type EngineTextMetadata } from './engineBridge.js';
 import type { AttachmentDescriptor } from './attachmentStore.js';
-import { mergeNativeMessages, type NativeBinding, type NativeHistory } from './nativeHistory.js';
+import { mergeNativeMessagesWithDiff, type NativeBinding, type NativeHistory } from './nativeHistory.js';
 
 const SCHEMA_VERSION = 1;
 const SAVE_DELAY_MS = 200;
@@ -67,8 +67,18 @@ export type TranscriptSummary = {
   needsAttention: boolean;
 };
 
+export type TranscriptMeta = {
+  revision: number;
+  running: boolean;
+  updatedAt: number;
+  engineSessionId?: string;
+  sessionInfo: ClaudeSessionInfo;
+};
+
 export type TranscriptState = {
   snapshot(page?: { before?: string }): TranscriptSnapshot;
+  meta(): TranscriptMeta;
+  messagesView(): readonly TranscriptMessage[];
   summary(): TranscriptSummary;
   beginPrompt(
     prompt: string,
@@ -81,7 +91,7 @@ export type TranscriptState = {
   appendText(text: string, metadata?: EngineTextMetadata): void;
   setAssistantAttachments(index: number, attachments: AttachmentDescriptor[]): boolean;
   mergeActivity(activity: ClaudeActivity): void;
-  setSessionInfo(info: ClaudeSessionInfo): void;
+  setSessionInfo(info: ClaudeSessionInfo): boolean;
   setEngineSessionId(sessionId: string | undefined): void;
   setNativePrompt(prompt: string): void;
   addPermission(request: ClaudePermissionRequest): void;
@@ -104,43 +114,99 @@ export async function createTranscriptState(
   statePath = join(process.cwd(), '.data', 'transcript.json'),
 ): Promise<TranscriptState> {
   let state = await loadState(statePath);
-  let saveQueue: Promise<void> = Promise.resolve();
+  let activeWrite: Promise<void> | undefined;
+  let dirty = false;
+  let dirEnsured = false;
   let saveTimer: NodeJS.Timeout | undefined;
   let tmpCounter = 0;
+  let cachedSummary: { revision: number; value: TranscriptSummary } | undefined;
+  let cachedDefaultPage: {
+    revision: number;
+    start: number;
+    before: string | null;
+    token: string;
+  } | undefined;
+  let lastNoopImport: {
+    revision: number;
+    sessionId: string;
+    messages: NativeHistory['messages'];
+  } | undefined;
   // Whitespace-only stream fragments may arrive before visible text; keep them
   // until a non-whitespace delta arrives so indent/code fences are not lost.
   const pending: { pendingAssistantPrefix: string; messageId?: string } = { pendingAssistantPrefix: '' };
 
-  async function saveSnapshot(snapshot: TranscriptSnapshot): Promise<void> {
-    const write = saveQueue.catch(() => undefined).then(async () => {
-      await mkdir(dirname(statePath), { recursive: true });
-      const tmp = `${statePath}.${process.pid}.${tmpCounter += 1}.tmp`;
-      await writeFile(tmp, JSON.stringify(snapshot, null, 2) + '\n', 'utf8');
+  async function writeSerialized(serialized: string): Promise<void> {
+    const tmp = `${statePath}.${process.pid}.${tmpCounter += 1}.tmp`;
+    let renamed = false;
+    try {
+      if (!dirEnsured) {
+        await mkdir(dirname(statePath), { recursive: true });
+        dirEnsured = true;
+      }
+      await writeFile(tmp, serialized, 'utf8');
       await rename(tmp, statePath);
-    });
-    saveQueue = write;
-    await write;
+      renamed = true;
+    } catch (error) {
+      dirEnsured = false;
+      throw error;
+    } finally {
+      if (!renamed) await rm(tmp, { force: true }).catch(() => undefined);
+    }
+  }
+
+  function drainWrites(): Promise<void> {
+    if (activeWrite) return activeWrite;
+    const run = (async () => {
+      while (dirty) {
+        dirty = false;
+        const serialized = JSON.stringify(state) + '\n';
+        try {
+          await writeSerialized(serialized);
+        } catch (error) {
+          dirty = true;
+          throw error;
+        }
+      }
+    })();
+    activeWrite = run;
+    void run.finally(() => {
+      if (activeWrite === run) activeWrite = undefined;
+    }).catch(() => undefined);
+    return run;
   }
 
   async function saveNow(): Promise<void> {
-    await saveSnapshot(cloneSnapshot(state));
+    dirty = true;
+    while (true) {
+      const current = activeWrite;
+      if (current) {
+        await current.catch(() => undefined);
+      }
+      if (!dirty) return;
+      await drainWrites();
+    }
   }
 
   async function commitSnapshot(next: TranscriptSnapshot): Promise<void> {
+    if (activeWrite) await activeWrite.catch(() => undefined);
+    const serialized = JSON.stringify(next) + '\n';
+    const run = writeSerialized(serialized);
+    activeWrite = run;
     try {
-      await saveSnapshot(next);
-    } catch (error) {
-      saveQueue = saveQueue.catch(() => undefined);
-      throw error;
+      await run;
+    } finally {
+      if (activeWrite === run) activeWrite = undefined;
     }
     state = next;
+    dirty = false;
   }
 
   function scheduleSave(): void {
+    dirty = true;
     if (saveTimer) clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
       saveTimer = undefined;
-      void saveNow().catch(error => {
+      void drainWrites().catch(error => {
         console.warn('[transcript] Could not save session history:', error);
       });
     }, SAVE_DELAY_MS);
@@ -158,10 +224,14 @@ export async function createTranscriptState(
     if (saveTimer) {
       clearTimeout(saveTimer);
       saveTimer = undefined;
-      await saveNow();
-      return;
     }
-    await saveQueue.catch(() => saveNow());
+    while (true) {
+      if (activeWrite) {
+        await activeWrite;
+      }
+      if (!dirty) return;
+      await drainWrites();
+    }
   }
 
   if (state.running) {
@@ -177,19 +247,66 @@ export async function createTranscriptState(
 
   return {
     snapshot(page): TranscriptSnapshot {
-      return page ? transcriptPage(state, page.before) : cloneSnapshot(state);
+      if (!page) return cloneSnapshot(state);
+      if (page.before === undefined) {
+        if (cachedDefaultPage?.revision !== state.revision) {
+          const messages = state.messages;
+          const start = transcriptPageStart(messages, messages.length);
+          const slice = messages.slice(start);
+          cachedDefaultPage = {
+            revision: state.revision,
+            start,
+            before: start > 0
+              ? Buffer.from(JSON.stringify({ index: start, anchor: hashValue(messages[start]) })).toString('base64url')
+              : null,
+            token: hashValue({ revision: state.revision, start, messages: slice }),
+          };
+        }
+        const meta = cachedDefaultPage;
+        return structuredClone({
+          ...state,
+          messages: state.messages.slice(meta.start),
+          history: {
+            start: meta.start,
+            total: state.messages.length,
+            before: meta.before,
+            token: meta.token,
+          },
+        });
+      }
+      return transcriptPage(state, page.before);
+    },
+
+    meta(): TranscriptMeta {
+      return {
+        revision: state.revision,
+        running: state.running,
+        updatedAt: state.updatedAt,
+        engineSessionId: state.engineSessionId,
+        sessionInfo: { ...state.sessionInfo },
+      };
+    },
+
+    messagesView(): readonly TranscriptMessage[] {
+      return state.messages;
     },
 
     summary(): TranscriptSummary {
+      if (cachedSummary?.revision === state.revision) {
+        return { ...cachedSummary.value };
+      }
       let preview: string | undefined;
       for (let index = state.messages.length - 1; index >= 0; index -= 1) {
         const message = state.messages[index];
-        if ((message.role === 'user' || message.role === 'assistant') && message.text.trim()) {
-          preview = message.text.replace(/\s+/g, ' ').trim().slice(0, 160);
-          break;
+        if (message.role === 'user' || message.role === 'assistant') {
+          const candidate = extractPreview(message.text, 160);
+          if (candidate) {
+            preview = candidate;
+            break;
+          }
         }
       }
-      return {
+      const value: TranscriptSummary = {
         engineSessionId: state.engineSessionId,
         updatedAt: state.updatedAt,
         running: state.running,
@@ -199,6 +316,8 @@ export async function createTranscriptState(
         preview,
         needsAttention: state.pendingPermissions.length > 0,
       };
+      cachedSummary = { revision: state.revision, value };
+      return { ...value };
     },
 
     beginPrompt(
@@ -229,9 +348,23 @@ export async function createTranscriptState(
       if ((!text && !metadata.replace) || !state.running) return;
       const { messageId, phase, replace } = metadata;
       const start = currentTurnStart(state.messages);
-      const last = messageId
-        ? state.messages.slice(start).find(message => message.role === 'assistant' && message.messageId === messageId)
-        : state.messages.at(-1);
+      let last: TranscriptMessage | undefined;
+      if (messageId) {
+        const tail = state.messages.at(-1);
+        if (tail?.role === 'assistant' && tail.messageId === messageId) {
+          last = tail;
+        } else {
+          for (let index = state.messages.length - 2; index >= start; index -= 1) {
+            const candidate = state.messages[index];
+            if (candidate.role === 'assistant' && candidate.messageId === messageId) {
+              last = candidate;
+              break;
+            }
+          }
+        }
+      } else {
+        last = state.messages.at(-1);
+      }
       if (last?.role === 'assistant' && last.messageId === messageId) {
         mutate(() => {
           last.text = replace ? text : last.text + text;
@@ -260,7 +393,7 @@ export async function createTranscriptState(
     setAssistantAttachments(index, attachments): boolean {
       const message = state.messages[index];
       if (message?.role !== 'assistant'
-          || JSON.stringify(message.attachments ?? []) === JSON.stringify(attachments)) return false;
+          || sameAttachments(message.attachments, attachments)) return false;
       mutate(() => {
         message.attachments = attachments.length ? structuredClone(attachments) : undefined;
       });
@@ -288,17 +421,26 @@ export async function createTranscriptState(
       });
     },
 
-    setSessionInfo(info: ClaudeSessionInfo): void {
+    setSessionInfo(info: ClaudeSessionInfo): boolean {
+      const merged: ClaudeSessionInfo = { ...state.sessionInfo, ...info };
+      if (sameSessionInfo(state.sessionInfo, merged)) return false;
       mutate(() => {
-        state.sessionInfo = { ...state.sessionInfo, ...info };
+        state.sessionInfo = merged;
       });
+      return true;
     },
 
     setEngineSessionId(sessionId: string | undefined): void {
       if (state.engineSessionId === sessionId) return;
       mutate(() => {
         if (state.engineSessionId) {
-          const lastUser = state.messages.map(message => message.role).lastIndexOf('user');
+          let lastUser = -1;
+          for (let index = state.messages.length - 1; index >= 0; index -= 1) {
+            if (state.messages[index].role === 'user') {
+              lastUser = index;
+              break;
+            }
+          }
           state.nativeHistoryStart = state.running && lastUser >= 0 ? lastUser : state.messages.length;
         }
         state.engineSessionId = sessionId;
@@ -306,8 +448,15 @@ export async function createTranscriptState(
     },
 
     setNativePrompt(prompt: string): void {
-      const user = [...state.messages].reverse().find(message => message.role === 'user');
-      if (!state.running || !user || (user.nativePrompt ?? user.text) === prompt) return;
+      if (!state.running) return;
+      let user: TranscriptMessage | undefined;
+      for (let index = state.messages.length - 1; index >= 0; index -= 1) {
+        if (state.messages[index].role === 'user') {
+          user = state.messages[index];
+          break;
+        }
+      }
+      if (!user || (user.nativePrompt ?? user.text) === prompt) return;
       mutate(() => { user.nativePrompt = prompt; });
     },
 
@@ -385,21 +534,39 @@ export async function createTranscriptState(
       if (state.running || state.engineSessionId !== history.sessionId) {
         return { changed: false, external: false };
       }
+      if (lastNoopImport
+        && lastNoopImport.revision === state.revision
+        && lastNoopImport.sessionId === history.sessionId
+        && lastNoopImport.messages === history.messages
+        && !dirty
+        && !activeWrite) {
+        return { changed: false, external: false };
+      }
       await flush();
       if (state.running || state.engineSessionId !== history.sessionId) {
         return { changed: false, external: false };
       }
-      const merged = mergeNativeMessages(state.messages, history.messages, state.nativeHistoryStart);
-      if (JSON.stringify(merged.messages) === JSON.stringify(state.messages)) {
+      const merged = mergeNativeMessagesWithDiff(state.messages, history.messages, state.nativeHistoryStart);
+      if (!merged.changed) {
+        lastNoopImport = {
+          revision: state.revision,
+          sessionId: history.sessionId,
+          messages: history.messages,
+        };
         return { changed: false, external: false };
       }
-      const next = {
-        ...cloneSnapshot(state),
+      const next: TranscriptSnapshot = {
+        ...state,
         messages: merged.messages,
         revision: state.revision + 1,
         updatedAt: Date.now(),
       };
       await commitSnapshot(next);
+      lastNoopImport = {
+        revision: state.revision,
+        sessionId: history.sessionId,
+        messages: history.messages,
+      };
       return { changed: true, external: merged.external };
     },
 
@@ -407,7 +574,7 @@ export async function createTranscriptState(
       if (state.running) throw new Error('claude_is_busy');
       await flush();
       await commitSnapshot({
-        ...cloneSnapshot(state),
+        ...state,
         revision: state.revision + 1,
         updatedAt: Date.now(),
         messages: [...state.messages, {
@@ -540,13 +707,65 @@ function hasAssistantReplyAfterLastUser(messages: TranscriptMessage[]): boolean 
       break;
     }
   }
-  return (
-    lastUser < 0 ||
-    messages
-      .slice(lastUser + 1)
-      .some(message => message.role === 'assistant'
-        && (message.text.trim().length > 0 || Boolean(message.attachments?.length)))
-  );
+  if (lastUser < 0) return true;
+  for (let index = lastUser + 1; index < messages.length; index += 1) {
+    const message = messages[index];
+    if (message.role === 'assistant'
+      && (message.text.trim().length > 0 || Boolean(message.attachments?.length))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hashValue(value: unknown): string {
+  return createHash('sha256').update(JSON.stringify(value)).digest('base64url');
+}
+
+function extractPreview(text: string, maxChars: number): string | undefined {
+  let out = '';
+  let inSpace = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    const isSpace = code <= 32 || code === 160 || code === 0x3000 || /\s/.test(text[i]);
+    if (isSpace) {
+      if (out.length > 0) inSpace = true;
+      continue;
+    }
+    if (inSpace) {
+      out += ' ';
+      inSpace = false;
+      if (out.length >= maxChars) break;
+    }
+    out += text[i];
+    if (out.length >= maxChars) break;
+  }
+  return out.length > 0 ? out.slice(0, maxChars).trimEnd() : undefined;
+}
+
+function sameSessionInfo(a: ClaudeSessionInfo, b: ClaudeSessionInfo): boolean {
+  const keysA = Object.keys(a) as (keyof ClaudeSessionInfo)[];
+  const keysB = Object.keys(b) as (keyof ClaudeSessionInfo)[];
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (a[key] !== b[key]) return false;
+  }
+  return true;
+}
+
+function sameAttachments(a: AttachmentDescriptor[] | undefined, b: AttachmentDescriptor[]): boolean {
+  const lenA = a?.length ?? 0;
+  if (lenA !== b.length) return false;
+  if (lenA === 0) return true;
+  for (let i = 0; i < lenA; i += 1) {
+    const left = a![i];
+    const right = b[i];
+    if (left.id !== right.id || left.name !== right.name || left.mimeType !== right.mimeType
+      || left.size !== right.size || left.source !== right.source) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function cloneSnapshot(snapshot: TranscriptSnapshot): TranscriptSnapshot {
@@ -589,7 +808,6 @@ function transcriptPageStart(messages: TranscriptMessage[], end: number): number
 
 function transcriptPage(snapshot: TranscriptSnapshot, before?: string): TranscriptSnapshot {
   const messages = snapshot.messages;
-  const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('base64url');
   let end = messages.length;
   if (before !== undefined) {
     let cursor: { index?: unknown; anchor?: unknown };
@@ -602,7 +820,7 @@ function transcriptPage(snapshot: TranscriptSnapshot, before?: string): Transcri
       throw new Error('invalid_transcript_cursor');
     }
     end = Number(cursor.index);
-    if (end >= messages.length || hash(messages[end]) !== cursor.anchor) {
+    if (end >= messages.length || hashValue(messages[end]) !== cursor.anchor) {
       throw new Error('transcript_history_changed');
     }
   }
@@ -615,9 +833,9 @@ function transcriptPage(snapshot: TranscriptSnapshot, before?: string): Transcri
       start,
       total: messages.length,
       before: start > 0
-        ? Buffer.from(JSON.stringify({ index: start, anchor: hash(messages[start]) })).toString('base64url')
+        ? Buffer.from(JSON.stringify({ index: start, anchor: hashValue(messages[start]) })).toString('base64url')
         : null,
-      token: hash({ revision: snapshot.revision, start, messages: page }),
+      token: hashValue({ revision: snapshot.revision, start, messages: page }),
     },
   });
 }

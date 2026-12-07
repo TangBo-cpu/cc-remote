@@ -64,7 +64,7 @@ export function readAttachments(
     };
 
     parser.on('file', (fieldName, file, info) => {
-      if (fieldName !== 'files') {
+      if (fieldName !== 'files' || batchError) {
         file.resume();
         return;
       }

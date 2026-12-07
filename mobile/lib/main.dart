@@ -137,6 +137,8 @@ class CcRemoteApp extends StatefulWidget {
 }
 
 class _CcRemoteAppState extends State<CcRemoteApp> {
+  late final ThemeData _lightTheme = buildSignalConsoleTheme();
+  late final ThemeData _darkTheme = buildSignalConsoleTheme(Brightness.dark);
   late final ReadingFontSizePreferenceStore readingFontSizePreferenceStore;
   final ValueNotifier<double> readingFontScale = ValueNotifier(
     kReadingFontScaleDefault,
@@ -194,8 +196,8 @@ class _CcRemoteAppState extends State<CcRemoteApp> {
           builder: (context, _) => MaterialApp(
             title: 'CC Remote',
             debugShowCheckedModeBanner: false,
-            theme: buildSignalConsoleTheme(),
-            darkTheme: buildSignalConsoleTheme(Brightness.dark),
+            theme: _lightTheme,
+            darkTheme: _darkTheme,
             themeMode: appearance.value,
             themeAnimationDuration: Duration.zero,
             home: DemoShell(
@@ -331,6 +333,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
   bool wsReady = false;
   bool remoteOffline = false;
   bool multiDeviceSupported = false;
+  bool parallelCodexSupported = false;
   final ValueNotifier<int> devicesRevision = ValueNotifier(0);
   bool sessionRailVisible = true;
   RemoteConnectionSnapshot reconnectSnapshot =
@@ -360,6 +363,17 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
     contextWindow: contextWindow,
     remainingContext: value,
   );
+  void setSessionInfo({
+    required String? modelName,
+    required int? contextWindow,
+    required int? remainingContext,
+  }) {
+    sessionInfo.value = (
+      modelName: modelName,
+      contextWindow: contextWindow,
+      remainingContext: remainingContext,
+    );
+  }
   String? activeProjectId;
   String? activeSessionId;
   String? activeRunId;
@@ -471,9 +485,14 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       (WidgetsBinding.instance.lifecycleState == null ||
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed);
 
+  bool get runningBlocksSessionSwitch =>
+      running &&
+      (!parallelCodexSupported ||
+          activeSessionEngine != SessionEngine.codex ||
+          queuedPrompt != null);
+
   bool get directorySwitchBlocked =>
-      running ||
-      stopping ||
+      runningBlocksSessionSwitch ||
       uploadingAttachments ||
       queuedPrompt != null ||
       pendingPermissions.isNotEmpty;
@@ -529,6 +548,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
     promptController.dispose();
     transcriptRevision.dispose();
     sessionInfo.dispose();
+    devicesRevision.dispose();
     activityRefreshTimer?.cancel();
     directoryBusy.dispose();
     sessionCatalog.dispose();
@@ -977,9 +997,11 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         ..addAll(snapshot.messages);
       running = snapshot.running;
       stopping = false;
-      modelName = snapshot.modelName;
-      contextWindow = snapshot.contextWindow;
-      remainingContext = snapshot.remainingContext;
+      setSessionInfo(
+        modelName: snapshot.modelName,
+        contextWindow: snapshot.contextWindow,
+        remainingContext: snapshot.remainingContext,
+      );
       if (snapshot.running &&
           !messages.any((message) => message.text == interruptedRunMessage)) {
         messages.add(TranscriptMessage.system(interruptedRunMessage));
@@ -1137,9 +1159,11 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
           activeRunId = status.running ? status.runId : null;
           runStartedAt = status.running ? status.startedAt : null;
           if (status.hasSessionInfo) {
-            modelName = status.modelName;
-            contextWindow = status.contextWindow;
-            remainingContext = status.remainingContext;
+            setSessionInfo(
+              modelName: status.modelName,
+              contextWindow: status.contextWindow,
+              remainingContext: status.remainingContext,
+            );
           }
           if (!status.running) removeInterruptedRunNotice();
           applyCatalog(status.catalog);
@@ -1228,9 +1252,11 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
           activeRunId = status.running ? status.runId : null;
           runStartedAt = status.running ? status.startedAt : null;
           if (status.hasSessionInfo) {
-            modelName = status.modelName;
-            contextWindow = status.contextWindow;
-            remainingContext = status.remainingContext;
+            setSessionInfo(
+              modelName: status.modelName,
+              contextWindow: status.contextWindow,
+              remainingContext: status.remainingContext,
+            );
           }
           applyCatalog(status.catalog);
           if (!status.running) removeInterruptedRunNotice();
@@ -1422,7 +1448,10 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
     unawaited(refreshConnection(forceReconnect: true));
   }
 
-  void handleWsMessage(dynamic data) {
+  void handleWsMessage(
+    dynamic data, {
+    RemoteTranscriptSnapshot? parsedSnapshot,
+  }) {
     final decoded = data is Map<String, dynamic>
         ? data
         : data is Map
@@ -1435,24 +1464,36 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       return;
     }
 
-    if (decoded['type'] == 'transcript_snapshot' && decoded['unchanged'] == true) {
+    List<TranscriptMessage>? reusedMessages;
+    if (parsedSnapshot == null &&
+        decoded['type'] == 'transcript_snapshot' &&
+        decoded['unchanged'] == true) {
       final id = decoded['sessionId'];
-      final cached = id is String ? cachedSessionTranscript(id)?.snapshot : null;
+      final cached = id is String
+          ? cachedSessionTranscript(id)?.snapshot
+          : null;
       final history = decoded['history'];
-      if (cached == null || history is! Map || history['token'] != cached.windowToken) {
+      if (cached == null ||
+          history is! Map ||
+          history['token'] != cached.windowToken) {
         wsClient.send({'type': 'get_transcript', 'sessionId': id});
         return;
       }
-      decoded['messages'] = cached.messages.map((message) => message.toJson()).toList();
+      reusedMessages = cached.messages;
       decoded['history'] = {
         ...history,
         'start': cached.messageStart,
         'before': cached.olderCursor,
       };
     }
-    final receivedSnapshot = decoded['type'] == 'transcript_snapshot'
-        ? RemoteTranscriptSnapshot.tryParse(decoded)
-        : null;
+    final receivedSnapshot =
+        parsedSnapshot ??
+        (decoded['type'] == 'transcript_snapshot'
+            ? RemoteTranscriptSnapshot.tryParse(
+                decoded,
+                cachedMessages: reusedMessages,
+              )
+            : null);
     if (receivedSnapshot != null) {
       final id = decoded['sessionId'];
       if (id is String) {
@@ -1481,8 +1522,17 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
           return;
         }
         expectedSelectionCatalogId = null;
+        final previousSession = session;
         setState(() => applyCatalog(catalog));
-        if (session != null) unawaited(tokenStore.save(session!));
+        if (session != null &&
+            (previousSession == null ||
+                previousSession.origin != session!.origin ||
+                previousSession.token != session!.token ||
+                previousSession.deviceName != session!.deviceName ||
+                previousSession.deviceId != session!.deviceId ||
+                previousSession.workspaceDir != session!.workspaceDir)) {
+          unawaited(tokenStore.save(session!));
+        }
         openPendingNotificationSession();
       case 'status':
         final wasRunning = running;
@@ -1491,6 +1541,10 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
           remoteOffline = false;
           if (decoded.containsKey('multiDevice')) {
             multiDeviceSupported = decoded['multiDevice'] == true;
+          }
+          if (decoded['connectionProbe'] == true) {
+            final limit = decoded['codexConcurrentRuns'];
+            parallelCodexSupported = limit is num && limit >= 2;
           }
           running = decoded['running'] == true;
           stopping = running && decoded['stopping'] == true;
@@ -1690,6 +1744,8 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
 
       case 'error':
         final errorMessage = switch (decoded['message']) {
+          'codex_concurrency_limit' => '已有两个 Codex 会话在运行，等一个结束后再发送',
+          'claude_is_busy' => '电脑端正忙，请稍后重试',
           'native_session_is_busy' => '电脑端仍在处理这个会话，请等它完成后再发送',
           'native_history_sync_failed' => '会话历史同步失败，已有记录已保留，请重试',
           _ => decoded['message']?.toString() ?? '未知错误',
@@ -1732,6 +1788,8 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
     }
     final wasRunning = running;
     clearStreamTextBatch(apply: false);
+    final completingSelection =
+        selectionCatalogReceived && selectingSessionId == sessionId;
     setState(() {
       remoteTranscriptRevision = snapshot.revision;
       transcriptMotion.reset(preserveCompletedRun: true);
@@ -1743,9 +1801,11 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       messages
         ..clear()
         ..addAll(snapshot.messages);
-      modelName = snapshot.modelName;
-      contextWindow = snapshot.contextWindow;
-      remainingContext = snapshot.remainingContext;
+      setSessionInfo(
+        modelName: snapshot.modelName,
+        contextWindow: snapshot.contextWindow,
+        remainingContext: snapshot.remainingContext,
+      );
       activePermissionMode = snapshot.permissionMode;
       selectedPermissionMode = snapshot.permissionMode;
       activeCodexSandboxMode = snapshot.codexSandboxMode;
@@ -1761,25 +1821,25 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
           (request) => request.requestId == requestId,
         ),
       );
-    });
-    if (selectionCatalogReceived && selectingSessionId == sessionId) {
-      final jump = transcriptJumpRequest;
-      setState(() {
+      if (completingSelection) {
+        final jump = transcriptJumpRequest;
         // Keep the catalog guard until WebSocket confirms the selection.
         selectingSessionId = null;
         resetSessionOnlyEffort();
         sessionSelectionGeneration++;
         clearSessionPeek();
         transcriptJumpRequest = jump;
-      });
+      }
+      if (viewingSessionId != null && pendingPermissions.isNotEmpty) {
+        clearSessionPeek();
+      }
+    });
+    if (completingSelection) {
       sessionSelectionAcknowledged?.complete();
       sessionSelectionAcknowledged = null;
     }
     persistTranscriptSnapshotLater();
     reconcileIdleRun(wasRunning);
-    if (viewingSessionId != null && pendingPermissions.isNotEmpty) {
-      setState(clearSessionPeek);
-    }
   }
 
   Future<void> recoverUnauthorizedSession() async {
@@ -2366,6 +2426,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       'requestId': request.requestId,
       'decision': decision,
       if (activeSessionId != null) 'sessionId': activeSessionId,
+      if (activeRunId != null) 'runId': activeRunId,
     }, expectedConnection: channel);
     if (!sent) {
       setState(() {
@@ -2391,6 +2452,8 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
     if (!widget.demoMode) {
       final sent = wsClient.send({
         'type': 'stop',
+        if (activeSessionId != null) 'sessionId': activeSessionId,
+        if (activeRunId != null) 'runId': activeRunId,
       }, expectedConnection: channel!);
       if (!sent) {
         setState(() {
@@ -2434,7 +2497,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
   }
 
   Future<void> beginNewConversation() async {
-    if (running || uploadingAttachments) return;
+    if (directorySwitchBlocked) return;
     var engine = SessionEngine.claude;
     if (!widget.demoMode) {
       final selected = await showSessionEnginePicker(
@@ -2443,7 +2506,11 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       );
       if (selected == null || !mounted) return;
       engine = selected;
-      if (running || uploadingAttachments) return;
+      if (directorySwitchBlocked) return;
+      if (activeProjectId case final String projectId when running) {
+        await createRemoteSession(projectId, engine);
+        return;
+      }
     }
 
     if (widget.demoMode) {
@@ -2548,6 +2615,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       wsReady = false;
       remoteOffline = false;
       multiDeviceSupported = false;
+      parallelCodexSupported = false;
       pausedQrRaw = null;
       modelName = null;
       contextWindow = null;
@@ -2727,7 +2795,11 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       // Match WS catalog handling so HTTP rename/archive/delete cannot leave
       // the previous session's transcript under the new activeSessionId.
       uploadingAttachments = false;
+      running = catalog.sessions.any(
+        (item) => item.id == catalog.activeSessionId && item.running,
+      );
       stopping = false;
+      currentRunFailed = false;
       activeRunId = null;
       runStartedAt = null;
       pendingAttachments.clear();
@@ -2742,9 +2814,11 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       });
       pendingPermissions.clear();
       respondingPermissionIds.clear();
-      modelName = null;
-      contextWindow = null;
-      remainingContext = null;
+      setSessionInfo(
+        modelName: null,
+        contextWindow: null,
+        remainingContext: null,
+      );
       selectedPermissionMode = PermissionMode.auto;
       activePermissionMode = PermissionMode.auto;
       if (selectingSessionId == null) clearSessionPeek();
@@ -2803,7 +2877,9 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
           busyListenable: directoryBusy,
           onList: (engine, cursor) => request(() => api.list(engine, cursor)),
           onSync: (target) async {
-            if (directorySwitchBlocked) {
+            if (directorySwitchBlocked ||
+                running ||
+                remoteSessions.any((item) => item.running)) {
               throw const NativeSessionException('claude_is_busy');
             }
             final previousSessionId = activeSessionId;
@@ -2826,7 +2902,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
               transcriptJumpRequest = null;
               applyCatalog(result.catalog);
             });
-            handleWsMessage(jsonEncode(result.transcript));
+            handleWsMessage(result.transcript);
             if (session != null) await tokenStore.save(session!);
             persistTranscriptSnapshotLater();
           },
@@ -2922,7 +2998,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       activeProjectId: activeProjectId,
       activeSessionId: activeSessionId,
       viewingSessionId: viewingSessionId,
-      running: running || uploadingAttachments,
+      running: directorySwitchBlocked,
       catalogListenable: sessionCatalog,
       busyListenable: directoryBusy,
       onSelect: selectRemoteSession,
@@ -2959,7 +3035,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       activeProjectId: activeProjectId,
       activeSessionId: activeSessionId,
       viewingSessionId: viewingSessionId,
-      running: running || uploadingAttachments,
+      running: directorySwitchBlocked,
       catalogListenable: sessionCatalog,
       busyListenable: directoryBusy,
       onSelect: selectRemoteSession,
@@ -3314,7 +3390,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
     final intent = sessionOpenIntent(
       targetSessionId: sessionId,
       activeSessionId: activeSessionId,
-      running: running,
+      running: runningBlocksSessionSwitch,
       uploading: uploadingAttachments,
       wsReady: wsReady,
       archived: target.archived,
@@ -3553,22 +3629,28 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         }
         snapshot = (jsonDecode(history.body) as Map)['transcript'];
       }
-      if (snapshot is! Map ||
-          RemoteTranscriptSnapshot.tryParse(
-                Map<String, dynamic>.from(snapshot),
-              ) ==
-              null) {
+      if (snapshot is! Map) {
+        throw const FormatException('bad_select_session_transcript');
+      }
+      final snapshotMap = snapshot is Map<String, dynamic>
+          ? snapshot
+          : Map<String, dynamic>.from(snapshot);
+      final parsedSnapshot = RemoteTranscriptSnapshot.tryParse(snapshotMap);
+      if (parsedSnapshot == null) {
         throw const FormatException('bad_select_session_transcript');
       }
       setState(() {
         resetSessionOnlyEffort();
         applyCatalog(catalog);
       });
-      handleWsMessage({
-        ...Map<String, dynamic>.from(snapshot),
-        'type': 'transcript_snapshot',
-        'sessionId': sessionId,
-      });
+      handleWsMessage(
+        {
+          ...snapshotMap,
+          'type': 'transcript_snapshot',
+          'sessionId': sessionId,
+        },
+        parsedSnapshot: parsedSnapshot,
+      );
     } on UnauthorizedSession {
       if (isCurrent()) await recoverUnauthorizedSession();
     } catch (_) {
@@ -3595,7 +3677,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
     SessionEngine engine, {
     bool reportError = true,
   }) async {
-    if (running || uploadingAttachments) {
+    if (directorySwitchBlocked) {
       if (!reportError) throw StateError('claude_is_busy');
       return;
     }
@@ -3989,7 +4071,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         ),
         onOpenModelPicker: openModelPicker,
         onEffortSelected: (effort) => unawaited(setEffortPreference(effort)),
-        onNewConversation: beginNewConversation,
+        onNewConversation: directorySwitchBlocked ? null : beginNewConversation,
         onOpenSessions: openSessions,
         onOpenWorkspace: openWorkspace,
         onOpenWorkspaceChanges: openWorkspaceChanges,
@@ -5388,7 +5470,7 @@ class ChatScreen extends StatelessWidget {
   final VoidCallback onOpenSettings;
   final ValueChanged<BuildContext> onOpenModelPicker;
   final ValueChanged<ClaudeEffortPreference>? onEffortSelected;
-  final VoidCallback onNewConversation;
+  final VoidCallback? onNewConversation;
   final VoidCallback onOpenSessions;
   final VoidCallback onOpenWorkspace;
   final WorkspaceChangeEcho? workspaceChangeEcho;
@@ -5432,7 +5514,8 @@ class ChatScreen extends StatelessWidget {
         presentation.phase == ConsolePhase.failed &&
         previousPrompt != null &&
         promptController.text.trim().isEmpty;
-    final media = MediaQuery.of(context);
+    final topPaddingInset = MediaQuery.paddingOf(context).top;
+    final baseTextScaler = MediaQuery.textScalerOf(context);
 
     Widget withSessionInfo(Widget Function(ChatSessionInfo) builder) {
       final listenable = sessionInfoListenable;
@@ -5448,82 +5531,93 @@ class ChatScreen extends StatelessWidget {
             );
     }
 
-    final header = RepaintBoundary(
-      child: withSessionInfo(
-        (info) => ConnectionHeader(
+    final headerNotification = switching
+        ? Semantics(
+            liveRegion: true,
+            label: peek!.failed
+                ? '切换「${peek!.title}」失败'
+                : '正在同步「${peek!.title}」',
+            child: Row(
+              children: [
+                Expanded(
+                  child: peek!.failed
+                      ? TextButton.icon(
+                          onPressed: onRetryPeek,
+                          icon: SmartIcon(
+                            LucideIcons.rotateCcw,
+                            size: AppIconSizes.inline,
+                          ),
+                          label: const Text('重试'),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+                IconButton(
+                  key: const ValueKey('session-switch-return'),
+                  tooltip: '返回当前会话',
+                  onPressed: onExitPeek,
+                  icon: const SmartIcon(LucideIcons.x, size: 18),
+                ),
+              ],
+            ),
+          )
+        : peeking
+        ? null
+        : RecoveryStatePanel(
+            key: ValueKey(activeSessionId),
+            presentation: presentation,
+            completionEvent: completionEvent,
+            hostLabel: session?.deviceName,
+            failureDetail: evidence.failureDetail,
+            failureKey: (
+              activeSessionId,
+              messages.lastIndexWhere(
+                (message) => message.role == MessageRole.user,
+              ),
+            ),
+            reconnectSnapshot: reconnectSnapshot,
+            hasTranscript: messages.isNotEmpty,
+            hasDraft:
+                promptController.text.trim().isNotEmpty ||
+                pendingAttachments.isNotEmpty,
+            onReconnect: onReconnect,
+            onStop: onStop,
+            onOpenWorkspace: onOpenWorkspace,
+            onEditPreviousPrompt: canRestorePreviousPrompt
+                ? () => onFillPrompt(previousPrompt)
+                : null,
+          );
+
+    Widget buildHeader(String? activeModelName, Widget? notification) =>
+        ConnectionHeader(
           session: session,
           running: running,
           stopping: stopping,
           uploadingAttachments: uploadingAttachments,
           connected: connected,
           offline: offline,
-          modelName: info.modelName,
-          contextWindow: info.contextWindow,
-          remainingContext: info.remainingContext,
+          modelName: activeModelName,
+          contextWindow: contextWindow,
+          remainingContext: remainingContext,
           connectionTransport: connected ? reconnectSnapshot.transport : null,
           presentation: presentation,
-          notification: switching
-              ? Semantics(
-                  liveRegion: true,
-                  label: peek!.failed
-                      ? '切换「${peek!.title}」失败'
-                      : '正在同步「${peek!.title}」',
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: peek!.failed
-                            ? TextButton.icon(
-                                onPressed: onRetryPeek,
-                                icon: SmartIcon(
-                                  LucideIcons.rotateCcw,
-                                  size: AppIconSizes.inline,
-                                ),
-                                label: const Text('重试'),
-                              )
-                            : const SizedBox.shrink(),
-                      ),
-                      IconButton(
-                        key: const ValueKey('session-switch-return'),
-                        tooltip: '返回当前会话',
-                        onPressed: onExitPeek,
-                        icon: const SmartIcon(LucideIcons.x, size: 18),
-                      ),
-                    ],
-                  ),
-                )
-              : peeking
-              ? null
-              : RecoveryStatePanel(
-                  key: ValueKey(activeSessionId),
-                  presentation: presentation,
-                  completionEvent: completionEvent,
-                  hostLabel: session?.deviceName,
-                  failureDetail: evidence.failureDetail,
-                  failureKey: (
-                    activeSessionId,
-                    messages.lastIndexWhere(
-                      (message) => message.role == MessageRole.user,
-                    ),
-                  ),
-                  reconnectSnapshot: reconnectSnapshot,
-                  hasTranscript: messages.isNotEmpty,
-                  hasDraft:
-                      promptController.text.trim().isNotEmpty ||
-                      pendingAttachments.isNotEmpty,
-                  onReconnect: onReconnect,
-                  onStop: onStop,
-                  onOpenWorkspace: onOpenWorkspace,
-                  onEditPreviousPrompt: canRestorePreviousPrompt
-                      ? () => onFillPrompt(previousPrompt)
-                      : null,
-                ),
+          notification: notification,
           onReconnect: onReconnect,
           onOpenSettings: onOpenSettings,
           onNewConversation: onNewConversation,
           onOpenSessions: onOpenSessions,
           onOpenWorkspace: onOpenWorkspace,
-        ),
-      ),
+        );
+
+    final header = RepaintBoundary(
+      child: sessionInfoListenable == null
+          ? buildHeader(modelName, headerNotification)
+          : _ValueListenableSelector<ChatSessionInfo, String?>(
+              valueListenable: sessionInfoListenable!,
+              selector: (info) => info.modelName,
+              child: headerNotification,
+              builder: (_, activeModelName, notification) =>
+                  buildHeader(activeModelName, notification),
+            ),
     );
     Widget buildTranscriptView(
       double topPadding,
@@ -5630,17 +5724,17 @@ class ChatScreen extends StatelessWidget {
         valueListenable: readingFontScaleListenable ?? _unityReadingScale,
         builder: (context, scale, child) => MediaQuery(
           data: MediaQuery.of(context).copyWith(
-            textScaler: multiplyReadingTextScaler(media.textScaler, scale),
+            textScaler: multiplyReadingTextScaler(baseTextScaler, scale),
           ),
           child: child!,
         ),
         child: _ChatOverlayLayout(
-          initialTopExtent: media.padding.top + AppSizes.sessionHeader + 20,
+          initialTopExtent: topPaddingInset + AppSizes.sessionHeader + 20,
           topOverlay: Builder(
             builder: (context) => MediaQuery(
               data: MediaQuery.of(
                 context,
-              ).copyWith(textScaler: media.textScaler),
+              ).copyWith(textScaler: baseTextScaler),
               child: SafeArea(
                 bottom: false,
                 child: Padding(
@@ -5912,29 +6006,31 @@ class _ChatOverlayLayoutState extends State<_ChatOverlayLayout> {
             alignment: Alignment.bottomCenter,
             child: SignalScrollBlurState(
               scrolling: _scrolling,
-              child: ChatBackdrop(
-                key: const ValueKey('chat-composer-backdrop'),
-                veil: true,
-                child: NotificationListener<SizeChangedLayoutNotification>(
-                  onNotification: (_) {
-                    _scheduleMeasurement();
-                    return true;
-                  },
-                  child: SizeChangedLayoutNotifier(
-                    key: _composerKey,
-                    child: Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        12,
-                        0,
-                        12,
-                        widget.composerBottomGap,
-                      ),
-                      child: RepaintBoundary(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 760),
-                          child: CompositedTransformTarget(
-                            link: _composerLink,
-                            child: widget.composer!,
+              child: RepaintBoundary(
+                child: ChatBackdrop(
+                  key: const ValueKey('chat-composer-backdrop'),
+                  veil: true,
+                  child: NotificationListener<SizeChangedLayoutNotification>(
+                    onNotification: (_) {
+                      _scheduleMeasurement();
+                      return true;
+                    },
+                    child: SizeChangedLayoutNotifier(
+                      key: _composerKey,
+                      child: Padding(
+                        padding: EdgeInsets.fromLTRB(
+                          12,
+                          0,
+                          12,
+                          widget.composerBottomGap,
+                        ),
+                        child: RepaintBoundary(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 760),
+                            child: CompositedTransformTarget(
+                              link: _composerLink,
+                              child: widget.composer!,
+                            ),
                           ),
                         ),
                       ),
@@ -6048,7 +6144,7 @@ class ConnectionHeader extends StatelessWidget {
   final Widget? notification;
   final VoidCallback onReconnect;
   final VoidCallback onOpenSettings;
-  final VoidCallback onNewConversation;
+  final VoidCallback? onNewConversation;
   final VoidCallback onOpenSessions;
   final VoidCallback onOpenWorkspace;
 
@@ -6141,7 +6237,7 @@ class ConnectionHeader extends StatelessWidget {
                   key: const ValueKey('session-new-button'),
                   tooltip: '新对话',
                   icon: LucideIcons.plus,
-                  onPressed: console.canCompose ? onNewConversation : null,
+                  onPressed: console.canDraft ? onNewConversation : null,
                 ),
                 SessionMoreButton(
                   connected: connected,
@@ -8613,6 +8709,7 @@ class _TranscriptViewState extends State<TranscriptView>
   final activeTickAnchor = ValueNotifier<int?>(null);
   List<TickRailAnchor> tickAnchors = [];
   bool tickUpdateScheduled = false;
+  double? _lastTickScrollPixels;
   Object? tickJump;
   final transcriptCenterKey = GlobalKey();
   int? transcriptCenterIndex;
@@ -8740,8 +8837,21 @@ class _TranscriptViewState extends State<TranscriptView>
   }
 
   void updateBottomFollowing() {
-    scheduleReturnToLatestUpdate();
-    scheduleTickUpdate();
+    final notifier = widget.returnToLatestAction;
+    if (notifier != null &&
+        (canReturnToLatest != (notifier.value != null))) {
+      scheduleReturnToLatestUpdate();
+    }
+    if (tickAnchors.length >= TickRail.minimumTurns) {
+      final pixels = scrollController.hasClients
+          ? scrollController.position.pixels
+          : null;
+      if (pixels == null ||
+          _lastTickScrollPixels == null ||
+          (pixels - _lastTickScrollPixels!).abs() >= 24.0) {
+        scheduleTickUpdate();
+      }
+    }
     if (!scrollController.hasClients ||
         bottomJumpScheduled ||
         tickJump != null ||
@@ -8754,7 +8864,23 @@ class _TranscriptViewState extends State<TranscriptView>
         scrollController.position.extentAfter <= bottomFollowThreshold;
   }
 
-  void scheduleTickUpdate() {
+  int _findTickAnchorForReadingIndex(int readingIndex) {
+    var low = 0;
+    var high = tickAnchors.length - 1;
+    var best = 0;
+    while (low <= high) {
+      final mid = (low + high) >>> 1;
+      if (tickAnchors[mid].messageIndex <= readingIndex) {
+        best = mid;
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+    return tickAnchors[best].messageIndex;
+  }
+
+  void scheduleTickUpdate({bool fromBuild = false}) {
     if (tickAnchors.length < TickRail.minimumTurns || tickUpdateScheduled) {
       return;
     }
@@ -8766,6 +8892,7 @@ class _TranscriptViewState extends State<TranscriptView>
       }
       final position = scrollController.position;
       if (!position.hasContentDimensions) return;
+      _lastTickScrollPixels = position.pixels;
       final readingLine = position.pixels + jumpInset(position);
       final bottom = position.pixels + position.viewportDimension;
       int? readingIndex;
@@ -8786,14 +8913,9 @@ class _TranscriptViewState extends State<TranscriptView>
         readingIndex = entry.key + widget.messageStart;
       }
       if (readingIndex == null) return;
-      activeTickAnchor.value = tickAnchors
-          .lastWhere(
-            (anchor) => anchor.messageIndex <= readingIndex!,
-            orElse: () => tickAnchors.first,
-          )
-          .messageIndex;
+      activeTickAnchor.value = _findTickAnchorForReadingIndex(readingIndex);
     });
-    WidgetsBinding.instance.ensureVisualUpdate();
+    if (!fromBuild) WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   Future<void> jumpToTick(int messageIndex) async {
@@ -8835,7 +8957,7 @@ class _TranscriptViewState extends State<TranscriptView>
       scrollController.position.hasContentDimensions &&
       scrollController.position.extentAfter > bottomFollowThreshold;
 
-  void scheduleReturnToLatestUpdate() {
+  void scheduleReturnToLatestUpdate({bool fromBuild = false}) {
     if (widget.returnToLatestAction == null || returnToLatestUpdateScheduled) {
       return;
     }
@@ -8846,7 +8968,7 @@ class _TranscriptViewState extends State<TranscriptView>
       widget.returnToLatestAction?.value =
           canReturnToLatest ? returnToLatest : null;
     });
-    WidgetsBinding.instance.ensureVisualUpdate();
+    if (!fromBuild) WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   void returnToLatest() {
@@ -8902,6 +9024,9 @@ class _TranscriptViewState extends State<TranscriptView>
         readingRestoreInFlight ||
         jumpInFlightGeneration != null ||
         !scrollController.hasClients) {
+      return;
+    }
+    if (followingBottom && memory.readingPosition?.followingBottom == true) {
       return;
     }
     final position = scrollController.position;
@@ -9122,8 +9247,7 @@ class _TranscriptViewState extends State<TranscriptView>
     if (tailOnly &&
         transcriptRows.isNotEmpty &&
         groupedRows.isNotEmpty &&
-        rawMessageCount == widget.messages.length &&
-        lastUserIndex == rawMessageCount - 2) {
+        rawMessageCount == widget.messages.length) {
       final rawIndex = rawMessageCount - 1;
       final message = widget.messages[rawIndex];
       final lastGroup = groupedRows.last;
@@ -9131,7 +9255,8 @@ class _TranscriptViewState extends State<TranscriptView>
           !isBlankAssistantMessage(message) &&
           transcriptRows.last.rawIndex == rawIndex &&
           lastGroup is _VisibleTranscriptRow &&
-          lastGroup.rawIndex == rawIndex) {
+          lastGroup.rawIndex == rawIndex &&
+          lastGroup.message.phase == message.phase) {
         final row = _VisibleTranscriptRow(rawIndex, message);
         transcriptRows[transcriptRows.length - 1] = row;
         groupedRows[groupedRows.length - 1] = row;
@@ -9507,8 +9632,8 @@ class _TranscriptViewState extends State<TranscriptView>
   }
   @override
   Widget build(BuildContext context) {
-    scheduleReturnToLatestUpdate();
-    scheduleTickUpdate();
+    scheduleReturnToLatestUpdate(fromBuild: true);
+    scheduleTickUpdate(fromBuild: true);
     if (widget.messages.isEmpty && widget.pendingPermissions.isEmpty) {
       scheduleJump();
       if (!widget.connected || widget.loading) return const SizedBox.expand();
@@ -9959,6 +10084,8 @@ class _TranscriptViewState extends State<TranscriptView>
                 }
                 if (notification is ScrollEndNotification) {
                   scheduleReadingCapture();
+                  scheduleTickUpdate();
+                  scheduleReturnToLatestUpdate();
                 }
                 if (notification is UserScrollNotification &&
                     notification.direction != ScrollDirection.idle) {
@@ -10565,13 +10692,13 @@ class _CodeBlockBuilder extends MarkdownElementBuilder {
 
   final _MarkdownPreGate preGate;
   String? language;
-  String code = '';
+  final StringBuffer _code = StringBuffer();
 
   @override
   void visitElementBefore(md.Element element) {
     preGate.depth += 1;
     language = null;
-    code = '';
+    _code.clear();
     final children = element.children;
     if (children != null && children.isNotEmpty) {
       final first = children.first;
@@ -10586,7 +10713,7 @@ class _CodeBlockBuilder extends MarkdownElementBuilder {
 
   @override
   Widget? visitText(md.Text text, TextStyle? preferredStyle) {
-    code += text.text;
+    _code.write(text.text);
     return const SizedBox.shrink();
   }
 
@@ -10598,7 +10725,10 @@ class _CodeBlockBuilder extends MarkdownElementBuilder {
     TextStyle? parentStyle,
   ) {
     try {
-      return _CodeBlockCard(language: language, code: trimCodeBlock(code));
+      return _CodeBlockCard(
+        language: language,
+        code: trimCodeBlock(_code.toString()),
+      );
     } finally {
       preGate.depth -= 1;
     }
@@ -10979,6 +11109,15 @@ bool _assistantTextLooksPlainOutsidePaths(String text, {String? workspaceDir}) {
   if (text.contains('`') || text.contains('|') || text.contains('>')) {
     return false;
   }
+  if (!text.contains(r':\') &&
+      !text.contains(':/') &&
+      (text.contains('*') ||
+          text.contains('#') ||
+          text.contains('[') ||
+          text.contains('~') ||
+          text.contains('://'))) {
+    return false;
+  }
   final paths = findWorkspacePaths(text, workspaceDir: workspaceDir);
   if (paths.isEmpty) return false;
 
@@ -11016,9 +11155,18 @@ final _markdownSourceMarker = RegExp(
   caseSensitive: false,
 );
 
+const _maxCachedMarkdownSourceLinks = 64;
+const _maxCachedMarkdownSourceLength = 65536;
+final _markdownSourceLinksCache = <String, List<MarkdownSourceLink>>{};
+
 List<MarkdownSourceLink> extractMarkdownSourceLinks(String data) {
   // Include escaped or encoded schemes and GFM's www autolinks.
   if (!_markdownSourceMarker.hasMatch(data)) return const [];
+  final cached = _markdownSourceLinksCache.remove(data);
+  if (cached != null) {
+    _markdownSourceLinksCache[data] = cached;
+    return cached;
+  }
   final document = md.Document(
     extensionSet: md.ExtensionSet.gitHubFlavored,
     encodeHtml: false,
@@ -11051,7 +11199,14 @@ List<MarkdownSourceLink> extractMarkdownSourceLinks(String data) {
   for (final node in document.parseLines(const LineSplitter().convert(data))) {
     visit(node);
   }
-  return List.unmodifiable(sources.values);
+  final result = List<MarkdownSourceLink>.unmodifiable(sources.values);
+  if (data.length <= _maxCachedMarkdownSourceLength) {
+    _markdownSourceLinksCache[data] = result;
+    while (_markdownSourceLinksCache.length > _maxCachedMarkdownSourceLinks) {
+      _markdownSourceLinksCache.remove(_markdownSourceLinksCache.keys.first);
+    }
+  }
+  return result;
 }
 
 Future<void> openSearchSource(BuildContext context, String? href) async {
@@ -11646,6 +11801,7 @@ class MessageBlock extends StatelessWidget {
         text,
         isStreaming: isStreaming,
       );
+      final plainText = parts.whereType<String>().join('\n\n');
       return Semantics(
         container: true,
         label: secondary ? '处理过程' : '助手回复',
@@ -11659,7 +11815,7 @@ class MessageBlock extends StatelessWidget {
               compact: secondary,
               topPadding: followsProcess ? 4 : null,
               child: AssistantSelectionArea(
-                text: parts.whereType<String>().join('\n\n'),
+                text: plainText,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   mainAxisSize: MainAxisSize.min,
@@ -11701,7 +11857,7 @@ class MessageBlock extends StatelessWidget {
             ),
             if (!isStreaming && !secondary)
               _AssistantReplyActions(
-                text: parts.whereType<String>().join('\n\n'),
+                text: plainText,
                 showRetry: showRetry,
                 onRetry: onRetry,
               ),
@@ -11713,10 +11869,7 @@ class MessageBlock extends StatelessWidget {
     final maxWidth = MediaQuery.sizeOf(context).width * 0.84;
     final userText = message.text.trim().isEmpty
         ? ''
-        : message.text.replaceAll(
-            RegExp(r'^(?:[ \t]*\r?\n)+|(?:\r?\n[ \t]*)+$'),
-            '',
-          );
+        : message.text.replaceAll(_userBubbleEdgeNewlines, '');
     return Semantics(
       container: true,
       label: '你',
@@ -13398,13 +13551,14 @@ class PromptBar extends StatelessWidget {
                                     ),
                                   ),
                                 ),
-                                ValueListenableBuilder<TextEditingValue>(
+                                _ValueListenableSelector<TextEditingValue, bool>(
                                   valueListenable: controller,
-                                  builder: (context, value, _) {
+                                  selector: (value) =>
+                                      value.text.trim().isNotEmpty,
+                                  builder: (context, hasText, _) {
                                     final palette = AppPalette.of(context);
                                     final hasContent =
-                                        value.text.trim().isNotEmpty ||
-                                        attachments.isNotEmpty;
+                                        hasText || attachments.isNotEmpty;
                                     final canSend =
                                         hasContent && console.canCompose;
                                     final canQueueSend =
@@ -14408,11 +14562,74 @@ Future<void> showCodexSandboxModePicker(
   onSelected(mode);
 }
 
+final _userBubbleEdgeNewlines = RegExp(
+  r'^(?:[ \t]*\r?\n)+|(?:\r?\n[ \t]*)+$',
+);
+final _commandQueryWhitespace = RegExp(r'\s');
+
 String? commandQuery(String text) {
   if (!text.startsWith('/')) return null;
   final query = text.substring(1);
-  if (query.contains(RegExp(r'\s'))) return null;
+  if (query.contains(_commandQueryWhitespace)) return null;
   return query.toLowerCase();
+}
+
+class _ValueListenableSelector<T, S> extends StatefulWidget {
+  const _ValueListenableSelector({
+    required this.valueListenable,
+    required this.selector,
+    required this.builder,
+    this.child,
+  });
+
+  final ValueListenable<T> valueListenable;
+  final S Function(T value) selector;
+  final Widget Function(BuildContext context, S selected, Widget? child)
+  builder;
+  final Widget? child;
+
+  @override
+  State<_ValueListenableSelector<T, S>> createState() =>
+      _ValueListenableSelectorState<T, S>();
+}
+
+class _ValueListenableSelectorState<T, S>
+    extends State<_ValueListenableSelector<T, S>> {
+  late S _selected = widget.selector(widget.valueListenable.value);
+
+  @override
+  void initState() {
+    super.initState();
+    widget.valueListenable.addListener(_handleChange);
+  }
+
+  @override
+  void didUpdateWidget(covariant _ValueListenableSelector<T, S> oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.valueListenable != widget.valueListenable) {
+      oldWidget.valueListenable.removeListener(_handleChange);
+      _selected = widget.selector(widget.valueListenable.value);
+      widget.valueListenable.addListener(_handleChange);
+    } else {
+      _selected = widget.selector(widget.valueListenable.value);
+    }
+  }
+
+  void _handleChange() {
+    final next = widget.selector(widget.valueListenable.value);
+    if (next == _selected) return;
+    setState(() => _selected = next);
+  }
+
+  @override
+  void dispose() {
+    widget.valueListenable.removeListener(_handleChange);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      widget.builder(context, _selected, widget.child);
 }
 
 List<String> filterCommands(List<String> commands, String query) {

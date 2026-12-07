@@ -23,7 +23,42 @@ const deliveryTypes: Record<string, string> = {
 };
 const bitmapExtension = /\.(png|jpe?g|gif|webp)$/i;
 
+const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+
+export type ReplyFileRoots = {
+  roots: string[];
+  uploadRoot: string;
+  generatedImagesDir?: string;
+  visualizationsDir?: string;
+};
+
+export async function resolveReplyFileRoots(options: {
+  store: AttachmentStore;
+  projectId: string;
+  sessionId: string;
+  workspaceDir: string;
+  codexSessionId?: string;
+}): Promise<ReplyFileRoots> {
+  const codexHome = process.env.CODEX_HOME || join(homedir(), '.codex');
+  const validThread = Boolean(options.codexSessionId && /^[a-z\d-]+$/i.test(options.codexSessionId));
+  const [workspaceRoot, sessionRoot, uploadRoot, generatedImagesDir, visualizationsDir] = await Promise.all([
+    realpath(options.workspaceDir).catch(() => resolve(options.workspaceDir)),
+    realpath(options.store.sessionDirectory(options.projectId, options.sessionId))
+      .catch(() => resolve(options.store.sessionDirectory(options.projectId, options.sessionId))),
+    realpath(options.store.rootDir).catch(() => resolve(options.store.rootDir)),
+    validThread ? realpath(join(codexHome, 'generated_images')).catch(() => undefined) : Promise.resolve(undefined),
+    validThread ? realpath(join(codexHome, 'visualizations')).catch(() => undefined) : Promise.resolve(undefined),
+  ]);
+  return {
+    roots: [workspaceRoot, sessionRoot],
+    uploadRoot,
+    generatedImagesDir,
+    visualizationsDir,
+  };
+}
+
 function replyFileReferences(text: string): Array<{ source: string; visualization: boolean }> {
+  if (!text.includes('](') && !text.includes('visualize')) return [];
   let fence = '';
   const prose = text.split(/\r?\n/).filter(line => {
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
@@ -76,23 +111,22 @@ export async function collectReplyFiles(options: {
   codexSessionId?: string;
   text: string;
   existing?: AttachmentDescriptor[];
+  resolvedRoots?: ReplyFileRoots;
 }): Promise<AttachmentDescriptor[]> {
   const files: AttachmentDescriptor[] = (options.existing ?? []).filter(file => !file.source);
   const references = replyFileReferences(options.text);
   if (!references.length) return files;
-  const codexHome = process.env.CODEX_HOME || join(homedir(), '.codex');
-  const validThread = options.codexSessionId && /^[a-z\d-]+$/i.test(options.codexSessionId);
-  const generatedImagesDir = validThread
-    ? await realpath(join(codexHome, 'generated_images')).catch(() => undefined)
-    : undefined;
-  const visualizationsDir = validThread
-    ? await realpath(join(codexHome, 'visualizations')).catch(() => undefined)
-    : undefined;
+  let resolvedRoots = options.resolvedRoots;
+  const getRoots = async () => resolvedRoots ??= await resolveReplyFileRoots(options);
+  const existingBySource = new Map<string, AttachmentDescriptor>();
+  for (const file of options.existing ?? []) {
+    if (file.source && !existingBySource.has(file.source)) existingBySource.set(file.source, file);
+  }
   const seenPaths = new Set<string>();
+  const addedIds = new Set<string>(files.map(file => file.id));
   for (const { source, visualization } of references) {
-    const existing = options.existing?.find(file => file.source === source);
+    const existing = existingBySource.get(source);
     let path: string;
-    let roots: string[];
     try {
       let local = visualization ? source : source.replace(/\\([()\\ ])/g, '$1').split(/[?#]/)[0];
       if (local.startsWith('file:')) {
@@ -106,26 +140,28 @@ export async function collectReplyFiles(options: {
       }
       if (/^[\\/]{2}/.test(local)) continue;
       path = await realpath(resolve(options.workspaceDir, local));
-      roots = await Promise.all([
-        options.workspaceDir,
-        options.store.sessionDirectory(options.projectId, options.sessionId),
-      ].map(root => realpath(root).catch(() => resolve(root))));
     } catch {
-      if (existing && !files.some(file => file.id === existing.id)) files.push(existing);
+      if (existing && !addedIds.has(existing.id)) {
+        files.push(existing);
+        addedIds.add(existing.id);
+      }
       continue;
     }
     const key = process.platform === 'win32' ? path.toLowerCase() : path;
     if (seenPaths.has(key)) continue;
     if (existing) {
       seenPaths.add(key);
-      if (!files.some(file => file.id === existing.id)) files.push(existing);
+      if (!addedIds.has(existing.id)) {
+        files.push(existing);
+        addedIds.add(existing.id);
+      }
       continue;
     }
+    const { roots, uploadRoot, generatedImagesDir, visualizationsDir } = await getRoots();
     const inside = (root: string) => {
       const child = relative(root, path);
       return child !== '' && child !== '..' && !child.startsWith('..' + sep) && !isAbsolute(child);
     };
-    const uploadRoot = await realpath(options.store.rootDir).catch(() => resolve(options.store.rootDir));
     // Only this thread's generated outputs may be read outside the workspace.
     const generatedImage = generatedImagesDir && bitmapExtension.test(path)
       && inside(join(generatedImagesDir, options.codexSessionId!));
@@ -145,10 +181,11 @@ export async function collectReplyFiles(options: {
     try {
       const stat = await file.stat();
       if (!stat.isFile() || stat.size === 0 || stat.size > (visualization ? 1_000_000 : MAX_ATTACHMENT_BYTES)) continue;
-      const header = Buffer.alloc(12);
-      await file.read(header, 0, header.length, 0);
+      const header = Buffer.allocUnsafe(12);
+      const { bytesRead } = await file.read(header, 0, header.length, 0);
+      const headerSlice = bytesRead < 12 ? header.subarray(0, bytesRead) : header;
       const mimeType = bitmapExtension.test(path)
-        ? imageMimeType(header)
+        ? imageMimeType(headerSlice)
         : deliveryTypes[extname(path).toLowerCase()];
       if (!mimeType) continue;
       const saved = await options.store.save({
@@ -159,6 +196,7 @@ export async function collectReplyFiles(options: {
         input: file.createReadStream({ start: 0, autoClose: false }),
       });
       files.push({ ...attachmentDescriptor(saved), source });
+      addedIds.add(saved.id);
     } catch {
       // A file removed or changed during collection must not hide other deliveries.
       continue;
@@ -170,9 +208,9 @@ export async function collectReplyFiles(options: {
 }
 
 function imageMimeType(header: Buffer): string | undefined {
-  if (header.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'image/png';
-  if (header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff) return 'image/jpeg';
-  if (/^GIF8[79]a$/.test(header.toString('ascii', 0, 6))) return 'image/gif';
-  if (header.toString('ascii', 0, 4) === 'RIFF' && header.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
+  if (header.length >= 8 && header.subarray(0, 8).equals(PNG_SIGNATURE)) return 'image/png';
+  if (header.length >= 3 && header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff) return 'image/jpeg';
+  if (header.length >= 6 && /^GIF8[79]a$/.test(header.toString('ascii', 0, 6))) return 'image/gif';
+  if (header.length >= 12 && header.toString('ascii', 0, 4) === 'RIFF' && header.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
   return undefined;
 }

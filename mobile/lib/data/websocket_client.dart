@@ -100,7 +100,7 @@ class RemoteWebSocketClient {
   void Function()? _onDone;
   WebSocketStateHandler? _onState;
   Map<String, dynamic>? Function()? _transcriptResume;
-  Map<String, dynamic>? _pendingPrompt;
+  final _pendingPrompts = <String, Map<String, dynamic>>{};
   Object? _lastError;
   RemotePeerTransport? _peer;
   bool _peerAttempted = false;
@@ -164,7 +164,7 @@ class RemoteWebSocketClient {
     Map<String, dynamic>? Function()? transcriptResume,
   }) {
     final sameCredentials = _origin == origin && _token == token;
-    if (!sameCredentials) _pendingPrompt = null;
+    if (!sameCredentials) _pendingPrompts.clear();
     _origin = origin;
     _token = token;
     _onMessage = onMessage;
@@ -274,7 +274,7 @@ class RemoteWebSocketClient {
       _reconnectAttempt = 0;
       _lastError = null;
       _publishState(RemoteConnectionPhase.connected);
-      if (!wasAuthenticated) _retryPendingPrompt(channel, generation);
+      if (!wasAuthenticated) _retryPendingPrompts(channel, generation);
       if (decoded['peerTransport'] == true && !_peerAttempted) {
         _peerAttempted = true;
         late final RemotePeerTransport peer;
@@ -350,9 +350,11 @@ class RemoteWebSocketClient {
         promptId.isEmpty) {
       return false;
     }
-    final pending = _pendingPrompt;
-    if (pending != null && pending['promptId'] != promptId) return false;
-    _pendingPrompt = Map<String, dynamic>.from(message);
+    if (_pendingPrompts.values.any((pending) =>
+        pending['sessionId'] == message['sessionId'] && pending['promptId'] != promptId)) {
+      return false;
+    }
+    _pendingPrompts[promptId] = Map<String, dynamic>.from(message);
     final generation = _generation;
     try {
       _sendPayload(channel, jsonEncode(message));
@@ -387,7 +389,7 @@ class RemoteWebSocketClient {
     _onError = null;
     _onDone = null;
     _onState = null;
-    _pendingPrompt = null;
+    _pendingPrompts.clear();
     _lastError = null;
     _closeCurrentConnection();
   }
@@ -397,8 +399,9 @@ class RemoteWebSocketClient {
       if (data is Map<String, dynamic>) return data;
       if (data is Map) return Map<String, dynamic>.from(data);
       final decoded = jsonDecode(data.toString());
-      if (decoded is! Map) return null;
-      return Map<String, dynamic>.from(decoded);
+      if (decoded is Map<String, dynamic>) return decoded;
+      if (decoded is Map) return Map<String, dynamic>.from(decoded);
+      return null;
     } catch (_) {
       return null;
     }
@@ -420,21 +423,20 @@ class RemoteWebSocketClient {
         decoded.containsKey('multiDevice')) {
       _supportsMultiDevice = decoded['multiDevice'] == true;
     }
-    final pendingPromptId = _pendingPrompt?['promptId'];
     final messagePromptId = decoded['promptId'];
-    if (pendingPromptId is String && messagePromptId == pendingPromptId) {
-      if (decoded['type'] == 'prompt_accepted' || decoded['type'] == 'error') {
-        _pendingPrompt = null;
-      }
+    if (messagePromptId is String &&
+        (decoded['type'] == 'prompt_accepted' || decoded['type'] == 'error')) {
+      _pendingPrompts.remove(messagePromptId);
     }
     return decoded['type'] == 'status' && decoded['authenticated'] == true;
   }
 
-  void _retryPendingPrompt(WebSocketChannel channel, int generation) {
-    final pending = _pendingPrompt;
-    if (pending == null || !_isCurrent(channel, generation)) return;
+  void _retryPendingPrompts(WebSocketChannel channel, int generation) {
     try {
-      _sendPayload(channel, jsonEncode(pending));
+      for (final pending in _pendingPrompts.values.toList()) {
+        if (!_isCurrent(channel, generation)) return;
+        _sendPayload(channel, jsonEncode(pending));
+      }
     } catch (error) {
       if (_isCurrent(channel, generation)) {
         _reportError(error);

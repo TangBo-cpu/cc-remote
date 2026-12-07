@@ -31,8 +31,33 @@ type StoredAttachmentMetadata = AttachmentDescriptor & {
   createdAt: number;
 };
 
+const MAX_METADATA_CACHE = 512;
+
 export class AttachmentStore {
+  private readonly ensuredDirs = new Set<string>();
+  private readonly metadataCache = new Map<string, StoredAttachment>();
+
   constructor(readonly rootDir = join(process.cwd(), '.data', 'uploads')) {}
+
+  private cacheKey(projectId: string, sessionId: string, attachmentId: string): string {
+    return `${projectId}\0${sessionId}\0${attachmentId}`;
+  }
+
+  private putMetadataCache(key: string, attachment: StoredAttachment): void {
+    if (this.metadataCache.has(key)) this.metadataCache.delete(key);
+    this.metadataCache.set(key, attachment);
+    while (this.metadataCache.size > MAX_METADATA_CACHE) {
+      const oldest = this.metadataCache.keys().next().value as string | undefined;
+      if (oldest === undefined) break;
+      this.metadataCache.delete(oldest);
+    }
+  }
+
+  private async ensureDir(directory: string): Promise<void> {
+    if (this.ensuredDirs.has(directory)) return;
+    await mkdir(directory, { recursive: true });
+    this.ensuredDirs.add(directory);
+  }
 
   async save(options: {
     projectId: string;
@@ -62,7 +87,7 @@ export class AttachmentStore {
       },
     });
 
-    await mkdir(directory, { recursive: true });
+    await this.ensureDir(directory);
     try {
       await pipeline(options.input, limiter, createWriteStream(tempPath, { flags: 'wx' }));
       if (size === 0) throw new Error('attachment_empty');
@@ -78,9 +103,12 @@ export class AttachmentStore {
         storedName,
         createdAt: Date.now(),
       };
-      await writeMetadata(this.metadataPath(projectId, sessionId, id), metadata);
-      return materialize(directory, metadata);
+      await writeMetadata(this.metadataPath(projectId, sessionId, id), metadata, false);
+      const stored = materialize(directory, metadata);
+      this.putMetadataCache(this.cacheKey(projectId, sessionId, id), stored);
+      return stored;
     } catch (error) {
+      this.ensuredDirs.delete(directory);
       await rm(tempPath, { force: true }).catch(() => undefined);
       await rm(targetPath, { force: true }).catch(() => undefined);
       throw error;
@@ -95,6 +123,19 @@ export class AttachmentStore {
     const safeProjectId = safeId(projectId);
     const safeSessionId = safeId(sessionId);
     const safeAttachmentId = safeId(attachmentId);
+    const key = this.cacheKey(safeProjectId, safeSessionId, safeAttachmentId);
+    const cached = this.metadataCache.get(key);
+    if (cached) {
+      try {
+        await access(cached.path);
+        this.metadataCache.delete(key);
+        this.metadataCache.set(key, cached);
+        return cached;
+      } catch {
+        this.metadataCache.delete(key);
+        return undefined;
+      }
+    }
     const directory = this.sessionDirectory(safeProjectId, safeSessionId);
     try {
       const parsed = JSON.parse(
@@ -108,6 +149,7 @@ export class AttachmentStore {
       }
       const attachment = materialize(directory, parsed);
       await access(attachment.path);
+      this.putMetadataCache(key, attachment);
       return attachment;
     } catch {
       return undefined;
@@ -139,6 +181,7 @@ export class AttachmentStore {
     const directory = this.sessionDirectory(projectId, sessionId);
     const storedPath = resolve(attachment.path);
     if (!storedPath.startsWith(directory + sep)) throw new Error('invalid_attachment_path');
+    this.metadataCache.delete(this.cacheKey(projectId, sessionId, attachmentId));
     await Promise.all([
       rm(storedPath, { force: true }),
       rm(this.metadataPath(projectId, sessionId, attachmentId), { force: true }),
@@ -160,12 +203,19 @@ export class AttachmentStore {
 
   async ensureSessionDirectory(projectId: string, sessionId: string): Promise<string> {
     const directory = this.sessionDirectory(projectId, sessionId);
-    await mkdir(directory, { recursive: true });
+    await this.ensureDir(directory);
     return directory;
   }
 
   async removeSessionDirectory(projectId: string, sessionId: string): Promise<void> {
-    const directory = this.sessionDirectory(projectId, sessionId);
+    const safeProjectId = safeId(projectId);
+    const safeSessionId = safeId(sessionId);
+    const prefix = `${safeProjectId}\0${safeSessionId}\0`;
+    for (const key of this.metadataCache.keys()) {
+      if (key.startsWith(prefix)) this.metadataCache.delete(key);
+    }
+    const directory = this.sessionDirectory(safeProjectId, safeSessionId);
+    this.ensuredDirs.delete(directory);
     await rm(directory, { recursive: true, force: true }).catch(() => undefined);
   }
 
@@ -226,11 +276,15 @@ function materialize(directory: string, metadata: StoredAttachmentMetadata): Sto
   };
 }
 
-async function writeMetadata(path: string, metadata: StoredAttachmentMetadata): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
+async function writeMetadata(
+  path: string,
+  metadata: StoredAttachmentMetadata,
+  ensureParent = true,
+): Promise<void> {
+  if (ensureParent) await mkdir(dirname(path), { recursive: true });
   const temp = `${path}.${process.pid}.tmp`;
   try {
-    await writeFile(temp, JSON.stringify(metadata, null, 2) + '\n', 'utf8');
+    await writeFile(temp, JSON.stringify(metadata) + '\n', 'utf8');
     await rename(temp, path);
   } catch (error) {
     await rm(temp, { force: true }).catch(() => undefined);

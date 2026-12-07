@@ -40,6 +40,28 @@ typedef _RenderedBlock = ({
 class _MessageMarkdownBodyState extends State<MessageMarkdownBody> {
   List<_RenderedBlock> _blocks = const [];
   List<Widget> _children = const [];
+  ThemeData? _styleTheme;
+  TextScaler? _styleScaler;
+  MarkdownStyleSheet? _widgetStyleSheet;
+  MarkdownStyleSheet? _resolvedStyleSheet;
+
+  MarkdownStyleSheet _resolveStyleSheet() {
+    final theme = Theme.of(context);
+    final scaler = MediaQuery.textScalerOf(context);
+    final cached = _resolvedStyleSheet;
+    if (cached != null &&
+        identical(_styleTheme, theme) &&
+        _styleScaler == scaler &&
+        _widgetStyleSheet == widget.styleSheet) {
+      return cached;
+    }
+    _styleTheme = theme;
+    _styleScaler = scaler;
+    _widgetStyleSheet = widget.styleSheet;
+    return _resolvedStyleSheet = MarkdownStyleSheet.fromTheme(theme)
+        .copyWith(textScaler: scaler)
+        .merge(widget.styleSheet);
+  }
 
   @override
   void didChangeDependencies() {
@@ -69,9 +91,7 @@ class _MessageMarkdownBodyState extends State<MessageMarkdownBody> {
     final groups = nodes.every(_isIndependentBlock)
         ? nodes.map((node) => [node])
         : [nodes];
-    final styleSheet = MarkdownStyleSheet.fromTheme(Theme.of(context))
-        .copyWith(textScaler: MediaQuery.textScalerOf(context))
-        .merge(widget.styleSheet);
+    final styleSheet = _resolveStyleSheet();
     final layout = _MessageMarkdownLayout(
       context,
       blockSpacing: styleSheet.blockSpacing ?? 14,

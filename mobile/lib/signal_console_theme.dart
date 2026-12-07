@@ -1818,45 +1818,65 @@ class SignalEntrance extends StatefulWidget {
 
 class _SignalEntranceState extends State<SignalEntrance>
     with SingleTickerProviderStateMixin {
-  late final controller = AnimationController(
-    vsync: this,
-    duration: AppMotion.fast,
-    value: widget.animate ? 0 : 1,
-  );
-  late final progress = CurvedAnimation(
-    parent: controller,
-    curve: AppMotion.enter,
-  );
+  AnimationController? _controller;
+  CurvedAnimation? _progress;
   bool started = false;
+  late bool settled = !widget.animate;
+
+  void _onStatus(AnimationStatus status) {
+    if (status == AnimationStatus.completed && !settled && mounted) {
+      setState(() => settled = true);
+    }
+  }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    if (settled) return;
     if (MediaQuery.disableAnimationsOf(context) || !TickerMode.of(context)) {
-      controller.value = 1;
+      _controller?.value = 1;
       started = true;
+      settled = true;
     } else if (!started) {
       started = true;
-      if (widget.animate) controller.forward();
+      final controller = _controller ??= AnimationController(
+        vsync: this,
+        duration: AppMotion.fast,
+      )..addStatusListener(_onStatus);
+      _progress ??= CurvedAnimation(
+        parent: controller,
+        curve: AppMotion.enter,
+      );
+      controller.forward();
     }
   }
 
   @override
   void dispose() {
-    progress.dispose();
-    controller.dispose();
+    _controller?.removeStatusListener(_onStatus);
+    _progress?.dispose();
+    _controller?.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-    animation: progress,
-    child: widget.child,
-    builder: (context, child) => Transform.translate(
-      offset: Offset(0, widget.distance * (1 - progress.value)),
-      child: FadeTransition(opacity: progress, child: child),
-    ),
-  );
+  Widget build(BuildContext context) {
+    final progress = _progress;
+    if (settled || progress == null) {
+      return FadeTransition(
+        opacity: kAlwaysCompleteAnimation,
+        child: widget.child,
+      );
+    }
+    return AnimatedBuilder(
+      animation: progress,
+      child: widget.child,
+      builder: (context, child) => Transform.translate(
+        offset: Offset(0, widget.distance * (1 - progress.value)),
+        child: FadeTransition(opacity: progress, child: child),
+      ),
+    );
+  }
 }
 
 class SignalCopyIcon extends StatelessWidget {

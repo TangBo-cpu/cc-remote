@@ -25,8 +25,8 @@ String normalizeAssistantCitations(String text, {bool isStreaming = false}) {
         '^ {0,3}${RegExp.escape(fence[0])}{${fence.length},}'
         r'[ \t]*\r?$',
         multiLine: true,
-      ).firstMatch(text.substring(end));
-      end = closing == null ? text.length : end + closing.end;
+      ).allMatches(text, end).firstOrNull;
+      end = closing == null ? text.length : closing.end;
     }
     result.write(text.substring(code.start, end));
     cursor = end;

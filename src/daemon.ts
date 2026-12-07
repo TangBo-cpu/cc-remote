@@ -10,6 +10,7 @@ import { createLocalControlState } from './localControlState.js';
 import { createPairingQr } from './pairingQr.js';
 import {
   createProjectSessionState,
+  type ProjectSessionCatalog,
   type SessionContext,
 } from './projectSessionState.js';
 import { WorkspaceService } from './workspaceService.js';
@@ -21,7 +22,8 @@ import {
   type StoredAttachment,
 } from './attachmentStore.js';
 import { readAttachments } from './attachmentUpload.js';
-import { collectReplyFiles } from './replyFiles.js';
+import { collectReplyFiles, resolveReplyFileRoots, type ReplyFileRoots } from './replyFiles.js';
+import type { TranscriptMessage } from './transcriptState.js';
 import {
   ClaudeBridge,
   discoverClaudeCommands,
@@ -156,22 +158,47 @@ const peerTransports = new WeakMap<WebSocket, PeerTransport>();
 const projectSessions = await createProjectSessionState({ initialWorkspace: WORKSPACE_DIR });
 // Align cold start with "cc-remote already running" register path: activate WORKSPACE_DIR.
 await projectSessions.registerProject(WORKSPACE_DIR);
-for (const session of projectSessions.catalog().sessions) {
-  const context = projectSessions.getSession(session.id);
-  if (context) await syncNativeClaudeHistory(context);
+{
+  const startupSessions = projectSessions.catalog().sessions;
+  const STARTUP_SYNC_CONCURRENCY = 12;
+  for (let i = 0; i < startupSessions.length; i += STARTUP_SYNC_CONCURRENCY) {
+    await Promise.all(startupSessions.slice(i, i + STARTUP_SYNC_CONCURRENCY).map(session => {
+      const context = projectSessions.getSession(session.id);
+      return context ? syncNativeClaudeHistory(context) : Promise.resolve();
+    }));
+  }
 }
 const attachments = new AttachmentStore();
 let activeContext = projectSessions.active();
-let workspace = new WorkspaceService(activeContext.project.path);
+const workspaceServices = new Map<string, WorkspaceService>();
+function getWorkspaceService(projectPath: string): WorkspaceService {
+  let service = workspaceServices.get(projectPath);
+  if (!service) {
+    service = new WorkspaceService(projectPath);
+    workspaceServices.set(projectPath, service);
+  }
+  return service;
+}
+let workspace = getWorkspaceService(activeContext.project.path);
 let bridge = createBridge(activeContext.project.path, activeContext.session.engine);
 const claudeHistoryReader = new ClaudeHistoryReader();
 let historyBridge: CodexBridge | undefined;
 const historyErrors = new Map<string, string>();
 const replyFileRevisions = new WeakMap<SessionContext['transcript'], number>();
+const scannedReplyMessageText = new WeakMap<TranscriptMessage, string>();
 const nativeHistoryRefreshes = new Map<string, Promise<void>>();
 let nativeHistoryCommit: Promise<boolean> | undefined;
-// Serializes prompt/select/register across awaits; bridge.isRunning alone races.
-const runFlight = createRunFlight(() => bridge.isRunning());
+const runFlight = createRunFlight(() => activeContext.session.engine === 'claude' && bridge.isRunning());
+const MAX_CODEX_RUNS = 2;
+type SessionRun = {
+  id: string;
+  context: SessionContext;
+  bridge?: EngineBridge;
+  startedAt?: number;
+  stopRequested: boolean;
+  textBatch?: { text: string; metadata?: EngineTextMetadata; timer: NodeJS.Timeout };
+};
+const runs = new Map<string, SessionRun>();
 const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_BODY_BYTES });
 const openSockets = new Set<WebSocket>();
 const authedSockets = new Map<WebSocket, string>();
@@ -198,17 +225,15 @@ const wsHeartbeatTimer = setInterval(() => {
   }
 }, WS_HEARTBEAT_INTERVAL_MS);
 wsHeartbeatTimer.unref?.();
-const commandCaches = new Map<string, EngineCommandOption[]>();
+const COMMAND_CACHE_TTL_MS = 5 * 60_000;
+const commandCaches = new Map<string, { commands: EngineCommandOption[]; updatedAt: number }>();
 const commandDiscoveries = new Map<string, Promise<EngineCommandOption[]>>();
 const promptReceipts = new Map<string, PromptReceipt>();
 const MAX_PROMPT_RECEIPTS = 256;
 let nextRunId = 0;
-let activeRunId: string | undefined;
-let activeRunStartedAt: number | undefined;
-let sessionInfo: ClaudeSessionInfo = activeContext.transcript.snapshot().sessionInfo;
 await applyRestoredClaudeSessionInfo(
   activeContext,
-  activeContext.transcript.snapshot().engineSessionId,
+  activeContext.transcript.meta().engineSessionId,
 );
 
 const server = createServer(async (req, res) => {
@@ -298,7 +323,7 @@ wss.on('connection', ws => {
     authedSockets.delete(ws);
   });
 
-  ws.on('message', data => {
+  const dispatchRawMessage = (raw: string) => {
     if (shuttingDown) {
       ws.close(1001, 'shutting_down');
       return;
@@ -307,34 +332,44 @@ wss.on('connection', ws => {
       ws.close(1008, 'authorization_expired');
       return;
     }
-    let signal: Record<string, unknown> | undefined;
-    try { signal = JSON.parse(data.toString('utf8')); } catch {}
-    if (signal?.type === 'peer_offer' || signal?.type === 'peer_ice' || signal?.type === 'peer_switch') {
+    let parsed: Record<string, unknown> | undefined;
+    let parseError: unknown;
+    if (raw.length <= MAX_BODY_BYTES) {
+      try {
+        const value = JSON.parse(raw) as unknown;
+        if (typeof value === 'object' && value !== null) {
+          parsed = value as Record<string, unknown>;
+        }
+      } catch (error) {
+        parseError = error;
+      }
+    }
+    if (parsed?.type === 'peer_offer' || parsed?.type === 'peer_ice' || parsed?.type === 'peer_switch') {
       if (!authenticated) { ws.close(1008, 'auth_required'); return; }
       const signalReply = (message: unknown) => {
         if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
       };
       if (!peerSettings) { signalReply({ type: 'peer_unavailable' }); return; }
       let peer = peerTransports.get(ws);
-      if (!peer && signal.type === 'peer_offer') {
+      if (!peer && parsed.type === 'peer_offer') {
         peer = new PeerTransport({
           settings: peerSettings,
           port: PORT,
           token: authedToken,
           authorized: () => auth.isDeviceActive(authedDeviceId) && ws.readyState === WebSocket.OPEN,
           signal: signalReply,
-          message: raw => ws.emit('message', Buffer.from(raw)),
+          message: peerRaw => dispatchRawMessage(peerRaw),
           failed: () => ws.terminate(),
         });
         peerTransports.set(ws, peer);
       }
-      void peer?.signal(signal).catch(() => {
+      void peer?.signal(parsed).catch(() => {
         peer?.close();
         signalReply({ type: 'peer_unavailable' });
       });
       return;
     }
-    void handleWsMessage(ws, data.toString('utf8'), {
+    void handleWsMessage(ws, raw, parsed, parseError, {
       isAuthenticated: () => authenticated,
       authenticate: async (token, resume) => {
         const deviceId = auth.verifyToken(token);
@@ -348,9 +383,11 @@ wss.on('connection', ws => {
         authedSockets.set(ws, deviceId);
         sendStatus(ws, true);
         send(ws, { type: 'catalog', ...projectSessions.catalog() });
-        const commands = commandCaches.get(commandCacheKey(activeContext)) || [];
-        send(ws, sessionMessage({ type: 'commands', ...commandPayload(commands), loaded: commandCaches.has(commandCacheKey(activeContext)) }));
-        if (activeContext.session.engine === 'claude') void refreshCommands().catch(() => {});
+        const cacheEntry = commandCaches.get(commandCacheKey(activeContext));
+        const commands = cacheEntry?.commands || [];
+        send(ws, sessionMessage({ type: 'commands', ...commandPayload(commands), loaded: Boolean(cacheEntry) }));
+        if (activeContext.session.engine === 'claude') void refreshCommands(false).catch(() => {});
+        const sessionInfo = activeContext.transcript.meta().sessionInfo;
         if (Object.keys(sessionInfo).length) {
           send(ws, sessionMessage({ type: 'session_info', ...sessionInfo }));
         }
@@ -363,20 +400,14 @@ wss.on('connection', ws => {
           ...transcript,
           ...(unchanged ? { messages: [], unchanged: true } : {}),
           ...taskStatus(activeContext),
-        }, activeContext, activeRunId));
+        }, activeContext));
         send(ws, sessionMessage(permissionCapabilities(activeContext)));
         void refreshNativeHistory(activeContext);
         return true;
       },
     }).catch(err => {
       const message = err instanceof Error ? err.message : String(err);
-      let envelope: Record<string, unknown> = {};
-      try {
-        const parsed = JSON.parse(data.toString('utf8')) as unknown;
-        if (typeof parsed === 'object' && parsed !== null) {
-          envelope = parsed as Record<string, unknown>;
-        }
-      } catch {}
+      const envelope = parsed ?? {};
       const requestedSessionId = envelope.sessionId;
       const context = typeof requestedSessionId === 'string'
         ? projectSessions.getSession(requestedSessionId)
@@ -408,6 +439,10 @@ wss.on('connection', ws => {
         ws.close(1008, message.slice(0, 64));
       }
     });
+  };
+
+  ws.on('message', data => {
+    dispatchRawMessage(typeof data === 'string' ? data : data.toString('utf8'));
   });
 });
 
@@ -437,7 +472,7 @@ server.listen(PORT, HOST, () => {
   console.log(`Public origin: ${PUBLIC_ORIGIN}`);
   console.log(`Device name: ${DEVICE_NAME}`);
   refreshPairing();
-  if (activeContext.session.engine === 'claude') void refreshCommands().catch(() => {});
+  if (activeContext.session.engine === 'claude') void refreshCommands(false).catch(() => {});
 });
 
 async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
@@ -469,6 +504,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     sendJson(res, 200, {
       ...auth.status(),
       ...taskStatus(activeContext),
+      running: runs.size > 0,
       deviceName: DEVICE_NAME,
       workspaceDir: activeContext.project.path,
       publicOrigin: PUBLIC_ORIGIN,
@@ -490,7 +526,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
 
   if (req.method === 'POST' && url.pathname === '/api/local/shutdown') {
     const body = await readJson<{ force?: boolean }>(req);
-    if (runFlight.isBusy() && body.force !== true) {
+    if ((runFlight.isBusy() || runs.size > 0) && body.force !== true) {
       sendJson(res, 409, { error: 'claude_is_busy' });
       return;
     }
@@ -503,6 +539,9 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     }
     sendJson(res, 200, { ok: true });
     bridge.close();
+    for (const run of runs.values()) {
+      if (run.bridge !== bridge) run.bridge?.close();
+    }
     historyBridge?.close();
     clearInterval(nativeHistoryTimer);
     clearInterval(wsHeartbeatTimer);
@@ -524,8 +563,9 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       if (!body.path) return sendJson(res, 400, { error: 'workspace_required' });
       await projectSessions.registerProject(body.path, body.name);
       await selectActiveSession(projectSessions.active());
-      broadcastCatalog();
-      sendJson(res, 200, { ok: true, ...projectSessions.catalog() });
+      const catalog = projectSessions.catalog();
+      broadcastCatalog(catalog);
+      sendJson(res, 200, { ok: true, ...catalog });
     } catch (err) {
       const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
       const message = err instanceof Error ? err.message : String(err);
@@ -591,7 +631,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       activeProjectId: activeContext.project.id,
       activeSessionId: activeContext.session.id,
       engine: activeContext.session.engine,
-      sessionInfo,
+      sessionInfo: activeContext.transcript.meta().sessionInfo,
       catalog: projectSessions.catalog(),
       ...auth.status(),
       ...engineSessionStatus(activeContext),
@@ -616,10 +656,11 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       if (!body || !isAgentEngine(body.engine)) return sendJson(res, 400, { error: 'invalid_engine' });
       const context = await projectSessions.createSessionAtDirectory(body.path, body.engine);
       await selectActiveSession(context);
-      broadcastActiveSession();
+      const catalog = projectSessions.catalog();
+      broadcastActiveSession(catalog);
       sendJson(res, 201, {
         ok: true, projectId: context.project.id, sessionId: context.session.id,
-        catalog: projectSessions.catalog(),
+        catalog,
       });
     } catch (error) {
       if (error instanceof DirectoryError) sendJson(res, error.status, { error: error.code });
@@ -657,7 +698,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
   }
 
   if (req.method === 'POST' && url.pathname === '/api/native-sessions/sync') {
-    if (!runFlight.tryBegin('mutate')) return sendJson(res, 409, { error: 'claude_is_busy' });
+    if (runs.size > 0 || !runFlight.tryBegin('mutate')) return sendJson(res, 409, { error: 'claude_is_busy' });
     try {
       const body = await readJson<{ engine?: unknown; sessionId?: unknown }>(req);
       if (!body || !isAgentEngine(body.engine) || typeof body.sessionId !== 'string'
@@ -674,12 +715,14 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       if (!history) return sendJson(res, 404, { error: 'native_session_not_found' });
       const context = await projectSessions.importNativeSession(native, history);
       await selectActiveSession(context);
-      broadcastActiveSession();
+      const catalog = projectSessions.catalog();
+      const transcript = sessionMessage({
+        type: 'transcript_snapshot', ...context.transcript.snapshot({}), ...taskStatus(context),
+      }, context);
+      broadcastActiveSession(catalog, transcript);
       sendJson(res, 200, {
-        ok: true, catalog: projectSessions.catalog(),
-        transcript: sessionMessage({
-          type: 'transcript_snapshot', ...context.transcript.snapshot({}), ...taskStatus(context),
-        }, context),
+        ok: true, catalog,
+        transcript,
       });
     } catch (error) {
       if (error instanceof DirectoryError) sendJson(res, error.status, { error: error.code });
@@ -712,7 +755,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
         const models = await currentBridge.listModels();
         sendJson(res, 200, sessionMessage({ models }, context));
       } else {
-        const commands = await refreshCommands();
+        const commands = await refreshCommands(true);
         sendJson(res, 200, sessionMessage(commandPayload(commands), context));
       }
     } catch (error) {
@@ -765,12 +808,13 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
         normalizeAgentEngine(body.engine),
       );
       await selectActiveSession(context);
-      broadcastActiveSession();
+      const catalog = projectSessions.catalog();
+      broadcastActiveSession(catalog);
       sendJson(res, 201, {
         ok: true,
         projectId: context.project.id,
         sessionId: context.session.id,
-        catalog: projectSessions.catalog(),
+        catalog,
       });
     } finally {
       runFlight.end();
@@ -786,15 +830,17 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     try {
       const context = await projectSessions.selectSession(decodeURIComponent(selectSessionMatch[1]));
       await selectActiveSession(context);
-      broadcastActiveSession();
+      const catalog = projectSessions.catalog();
+      const transcript = sessionMessage({
+        type: 'transcript_snapshot',
+        ...context.transcript.snapshot({}),
+        ...taskStatus(context),
+      }, context);
+      broadcastActiveSession(catalog, transcript);
       sendJson(res, 200, {
         ok: true,
-        ...projectSessions.catalog(),
-        transcript: sessionMessage({
-          type: 'transcript_snapshot',
-          ...context.transcript.snapshot({}),
-          ...taskStatus(context),
-        }, context),
+        ...catalog,
+        transcript,
       });
     } finally {
       runFlight.end();
@@ -814,8 +860,9 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
         body.title || '',
       );
       await syncNativeClaudeHistory(context);
-      broadcastCatalog();
-      sendJson(res, 200, { ok: true, ...projectSessions.catalog() });
+      const catalog = projectSessions.catalog();
+      broadcastCatalog(catalog);
+      sendJson(res, 200, { ok: true, ...catalog });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const status = message === 'session_not_found' ? 404
@@ -843,8 +890,9 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
         await projectSessions.setSessionPinned(sessionId, body.pinned);
       }
       activeContext = projectSessions.active();
-      broadcastCatalog();
-      sendJson(res, 200, { ok: true, ...projectSessions.catalog() });
+      const catalog = projectSessions.catalog();
+      broadcastCatalog(catalog);
+      sendJson(res, 200, { ok: true, ...catalog });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       sendJson(res, message === 'session_not_found' ? 404 : 400, { error: message });
@@ -860,15 +908,18 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
   if (archiveSessionMatch) {
     if (!runFlight.tryBegin('mutate')) return sendJson(res, 409, { error: 'claude_is_busy' });
     try {
-      const next = await projectSessions.archiveSession(decodeURIComponent(archiveSessionMatch[1]));
+      const sessionId = decodeURIComponent(archiveSessionMatch[1]);
+      if (runs.has(sessionId)) return sendJson(res, 409, { error: 'claude_is_busy' });
+      const next = await projectSessions.archiveSession(sessionId);
+      const catalog = projectSessions.catalog();
       if (next.session.id !== activeContext.session.id) {
         await selectActiveSession(next);
-        broadcastActiveSession();
+        broadcastActiveSession(catalog);
       } else {
         activeContext = next;
-        broadcastCatalog();
+        broadcastCatalog(catalog);
       }
-      sendJson(res, 200, { ok: true, ...projectSessions.catalog() });
+      sendJson(res, 200, { ok: true, ...catalog });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const status = message === 'session_not_found' ? 404
@@ -889,19 +940,20 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     if (!runFlight.tryBegin('mutate')) return sendJson(res, 409, { error: 'claude_is_busy' });
     try {
       const sessionId = decodeURIComponent(deleteSessionMatch[1]);
+      if (runs.has(sessionId)) return sendJson(res, 409, { error: 'claude_is_busy' });
       const existing = projectSessions.getSession(sessionId);
       if (!existing) return sendJson(res, 404, { error: 'session_not_found' });
       const result = await projectSessions.deleteSession(sessionId);
-      claudeHistoryReader.forget(existing.transcript.snapshot().engineSessionId || '');
+      claudeHistoryReader.forget(existing.transcript.meta().engineSessionId || '');
       historyErrors.delete(sessionId);
       await attachments.removeSessionDirectory(existing.project.id, sessionId);
       const next = projectSessions.active();
       if (next.session.id !== activeContext.session.id
         || next.project.id !== activeContext.project.id) {
         await selectActiveSession(next);
-        broadcastActiveSession();
+        broadcastActiveSession(result.catalog);
       } else {
-        broadcastCatalog();
+        broadcastCatalog(result.catalog);
       }
       sendJson(res, 200, { ok: true, deletedSessionId: result.deletedSessionId, ...result.catalog });
     } catch (error) {
@@ -945,7 +997,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       sessionId: context.session.id,
       title: context.session.title,
       archived: Boolean(context.session.archivedAt),
-      transcript,
+      transcript: { ...transcript, ...taskStatus(context) },
     });
     return;
   }
@@ -1056,15 +1108,9 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
   }
 
   if (req.method === 'POST' && url.pathname === '/api/stop') {
-    runFlight.requestStop();
-    const stopped = bridge.stop();
-    broadcast(sessionMessage({
-      type: 'status',
-      authenticated: true,
-      ...taskStatus(activeContext),
-      ...engineSessionStatus(activeContext),
-    }, activeContext, activeRunId));
-    sendJson(res, 200, { stopped });
+    const sessionId = url.searchParams.get('sessionId');
+    if (!sessionId && runs.size > 1) return sendJson(res, 400, { error: 'session_required' });
+    sendJson(res, 200, { stopped: stopRun(sessionId ?? activeContext.session.id, url.searchParams.get('runId') ?? undefined) });
     return;
   }
 
@@ -1076,9 +1122,16 @@ type WsSession = {
   authenticate(token: string | undefined, resume?: unknown): Promise<boolean>;
 };
 
-async function handleWsMessage(ws: WebSocket, raw: string, session: WsSession): Promise<void> {
+async function handleWsMessage(
+  ws: WebSocket,
+  raw: string,
+  parsed: Record<string, unknown> | undefined,
+  parseError: unknown,
+  session: WsSession,
+): Promise<void> {
   if (raw.length > MAX_BODY_BYTES) throw new Error('message_too_large');
-  const msg = JSON.parse(raw) as {
+  if (parseError) throw parseError;
+  const msg = (parsed ?? JSON.parse(raw)) as {
     type?: string;
     text?: string;
     token?: string;
@@ -1087,6 +1140,7 @@ async function handleWsMessage(ws: WebSocket, raw: string, session: WsSession): 
     requestId?: string;
     decision?: string;
     sessionId?: string;
+    runId?: string;
     promptId?: unknown;
     probeId?: unknown;
     model?: unknown;
@@ -1115,14 +1169,8 @@ async function handleWsMessage(ws: WebSocket, raw: string, session: WsSession): 
   }
 
   if (msg.type === 'stop') {
-    runFlight.requestStop();
-    bridge.stop();
-    broadcast(sessionMessage({
-      type: 'status',
-      authenticated: true,
-      ...taskStatus(activeContext),
-      ...engineSessionStatus(activeContext),
-    }, activeContext, activeRunId));
+    if (msg.sessionId === undefined && runs.size > 1) throw new Error('session_required');
+    stopRun(msg.sessionId ?? activeContext.session.id, msg.runId);
     return;
   }
 
@@ -1153,8 +1201,12 @@ async function handleWsMessage(ws: WebSocket, raw: string, session: WsSession): 
     if (typeof msg.requestId !== 'string' || (msg.decision !== 'allow' && msg.decision !== 'deny')) {
       throw new Error('invalid_permission_response');
     }
-    if (!bridge.respondToPermission(msg.requestId, msg.decision)) {
-      send(ws, { type: 'permission_expired', requestId: msg.requestId });
+    const context = projectSessions.getSession(msg.sessionId ?? activeContext.session.id);
+    if (!context) throw new Error('session_not_found');
+    const run = runs.get(context.session.id);
+    if (!run || (msg.runId !== undefined && msg.runId !== run.id)
+      || !run.bridge?.respondToPermission(msg.requestId, msg.decision)) {
+      send(ws, sessionMessage({ type: 'permission_expired', requestId: msg.requestId }, context, msg.runId));
     }
     return;
   }
@@ -1169,11 +1221,14 @@ async function handleWsMessage(ws: WebSocket, raw: string, session: WsSession): 
   const attachmentIds = (msg.attachmentIds ?? []) as string[];
   if (!prompt && attachmentIds.length === 0) return;
   if (prompt.length > MAX_BODY_BYTES) throw new Error('prompt_too_large');
+  if (nativeHistoryCommit) await nativeHistoryCommit;
+  if (shuttingDown) throw new Error('shutting_down');
   const promptId = parsePromptId(msg.promptId);
   const promptContext = msg.sessionId
     ? projectSessions.getSession(msg.sessionId)
     : activeContext;
   if (!promptContext) throw new Error('session_not_found');
+  if (promptContext.session.archivedAt) throw new Error('session_archived');
   const engine = normalizeAgentEngine(msg.engine, promptContext.session.engine);
   if (engine !== promptContext.session.engine) throw new Error('engine_mismatch');
   const sandboxMode = engine === 'codex'
@@ -1210,20 +1265,25 @@ async function handleWsMessage(ws: WebSocket, raw: string, session: WsSession): 
       return;
     }
   }
-  if (nativeHistoryCommit) await nativeHistoryCommit;
-  if (!runFlight.tryBegin('prompt')) {
+  const busy = runs.has(promptContext.session.id) || (engine === 'claude'
+    ? runs.size > 0 || !runFlight.tryBegin('prompt')
+    : runFlight.isBusy());
+  const atCodexLimit = engine === 'codex' && runs.size >= MAX_CODEX_RUNS;
+  if (busy || atCodexLimit) {
+    const message = busy ? 'claude_is_busy' : 'codex_concurrency_limit';
     if (promptId) {
       send(ws, sessionMessage({
         type: 'error',
-        message: 'claude_is_busy',
+        message,
         promptId,
       }, promptContext));
       return;
     }
-    throw new Error('claude_is_busy');
+    throw new Error(message);
   }
-  const runId = `run-${++nextRunId}`;
-  activeRunId = runId;
+  const run: SessionRun = { id: `run-${++nextRunId}`, context: promptContext, stopRequested: false };
+  const runId = run.id;
+  runs.set(promptContext.session.id, run);
   if (promptId) {
     const receipt = {
       signature,
@@ -1236,18 +1296,11 @@ async function handleWsMessage(ws: WebSocket, raw: string, session: WsSession): 
     sendPromptAccepted(ws, promptId, receipt);
   }
   try {
-    await runPromptFlight(
-      msg,
-      prompt,
-      attachmentIds,
-      runId,
-      engine,
-      sandboxMode,
-      serviceTier,
-    );
+    await runPromptFlight(run, msg, prompt, attachmentIds, engine, sandboxMode, serviceTier);
   } catch (error) {
-    if (activeRunStartedAt !== undefined) {
-      flushTextDeltaBatch();
+    if (run.stopRequested && run.startedAt === undefined) return;
+    if (run.startedAt !== undefined) {
+      flushTextDeltaBatch(run);
       const message = error instanceof Error ? error.message : String(error);
       await promptContext.transcript.finishError(message).catch(saveError => {
         console.warn('[transcript] Could not save failed run:', saveError);
@@ -1260,22 +1313,26 @@ async function handleWsMessage(ws: WebSocket, raw: string, session: WsSession): 
         ...engineSessionStatus(promptContext),
       }, promptContext, runId));
     }
-    if (promptId && !promptContext.transcript.snapshot().running) {
+    if (promptId && !promptContext.transcript.meta().running) {
       promptReceipts.delete(promptId);
     }
-    throw error;
+    send(ws, sessionMessage({
+      type: 'error', message: error instanceof Error ? error.message : String(error),
+      ...(promptId ? { promptId } : {}),
+    }, promptContext, runId));
   } finally {
-    if (activeRunId === runId) {
-      activeRunId = undefined;
-      activeRunStartedAt = undefined;
+    if (run.stopRequested && run.startedAt === undefined) {
+      broadcast(sessionMessage({ type: 'stopped' }, promptContext, runId));
     }
-    runFlight.end();
+    if (run.bridge !== bridge) run.bridge?.close();
+    runs.delete(promptContext.session.id);
+    if (engine === 'claude') runFlight.end();
   }
 }
 
 async function runPromptFlight(
+  run: SessionRun,
   msg: {
-    sessionId?: string;
     permissionMode?: string;
     model?: unknown;
     effort?: unknown;
@@ -1284,7 +1341,6 @@ async function runPromptFlight(
   },
   prompt: string,
   attachmentIds: string[],
-  runId: string,
   engine: AgentEngine,
   sandboxMode: CodexSandboxMode | undefined,
   serviceTier: CodexServiceTier | undefined,
@@ -1299,17 +1355,16 @@ async function runPromptFlight(
     && !ALLOW_BYPASS_PERMISSIONS) {
     throw new Error('bypass_permissions_disabled');
   }
-  if (msg.sessionId && msg.sessionId !== activeContext.session.id) {
-    const context = await projectSessions.selectSession(msg.sessionId);
+  const { context: runContext, id: runId } = run;
+  if (engine === 'claude' && runContext.session.id !== activeContext.session.id) {
+    const context = await projectSessions.selectSession(runContext.session.id);
     // Abort if stop arrived while we were switching sessions.
-    if (runFlight.isStopRequested()) return;
+    if (run.stopRequested) return;
     await selectActiveSession(context);
     broadcastActiveSession();
   }
 
-  const runContext = activeContext;
-  if (runContext.session.engine !== engine) throw new Error('engine_mismatch');
-  if (runFlight.isStopRequested()) return;
+  if (run.stopRequested) return;
   const promptAttachments = await attachments.resolveMany(
     runContext.project.id,
     runContext.session.id,
@@ -1325,7 +1380,7 @@ async function runPromptFlight(
         runContext.session.id,
       )
     : undefined;
-  if (runFlight.isStopRequested()) return;
+  if (run.stopRequested) return;
 
   const displayPrompt = prompt;
   const enginePrompt = engine === 'claude'
@@ -1343,9 +1398,9 @@ async function runPromptFlight(
     ).catch(() => undefined);
     throw error;
   }
-  if (runFlight.isStopRequested()) return;
+  if (run.stopRequested) return;
 
-  activeRunStartedAt = Date.now();
+  run.startedAt = Date.now();
   runContext.transcript.beginPrompt(
     displayPrompt,
     permissionMode,
@@ -1359,7 +1414,7 @@ async function runPromptFlight(
     runContext.session.id,
     prompt || promptAttachments[0]?.name || '附件会话',
   );
-  if (runFlight.isStopRequested()) {
+  if (run.stopRequested) {
     await runContext.transcript.finishStopped();
     broadcast(sessionMessage({ type: 'stopped' }, runContext, runId));
     broadcast(sessionMessage({
@@ -1379,7 +1434,9 @@ async function runPromptFlight(
     ...engineSessionStatus(runContext),
   }, runContext, runId));
 
-  const runEngine = (sessionId: string | undefined) => bridge.run({
+  const runBridge = run.bridge = runContext.session.id === activeContext.session.id
+    ? bridge : createBridge(runContext.project.path, engine);
+  const runEngine = (sessionId: string | undefined) => runBridge.run({
     prompt: enginePrompt,
     sessionId,
     onPrompt: prompt => runContext.transcript.setNativePrompt(prompt),
@@ -1395,23 +1452,21 @@ async function runPromptFlight(
     onEvent: event => {
       const commands = engine === 'claude' ? extractClaudeCommandCatalog(event) : [];
       const cacheKey = commandCacheKey(runContext);
-      const cachedCommands = commandCaches.get(cacheKey) || [];
+      const cachedCommands = commandCaches.get(cacheKey)?.commands || [];
       if (commands.length && JSON.stringify(commands) !== JSON.stringify(cachedCommands)) {
-        commandCaches.set(cacheKey, commands);
+        commandCaches.set(cacheKey, { commands, updatedAt: Date.now() });
         broadcast(sessionMessage({ type: 'commands', ...commandPayload(commands) }, runContext, runId));
       }
       const nextSessionInfo = engine === 'claude'
         ? extractClaudeSessionInfo(event)
         : extractCodexSessionInfo(event);
-      if (nextSessionInfo) {
-        sessionInfo = { ...sessionInfo, ...nextSessionInfo };
-        runContext.transcript.setSessionInfo(nextSessionInfo);
-        broadcast(sessionMessage({ type: 'session_info', ...sessionInfo }, runContext, runId));
+      if (nextSessionInfo && runContext.transcript.setSessionInfo(nextSessionInfo)) {
+        broadcast(sessionMessage({ type: 'session_info', ...runContext.transcript.meta().sessionInfo }, runContext, runId));
       }
       const activities = engine === 'claude'
         ? extractClaudeActivities(event)
         : extractCodexActivities(event);
-      if (activities.length) flushTextDeltaBatch();
+      if (activities.length) flushTextDeltaBatch(run);
       for (const activity of activities) {
         const publicActivity = redactAttachmentPaths(
           activity,
@@ -1423,7 +1478,7 @@ async function runPromptFlight(
       }
     },
     onText: (text, metadata) => {
-      enqueueTextDelta(runContext, text, runId, metadata);
+      enqueueTextDelta(run, text, metadata);
     },
     onSessionId: sessionId => {
       runContext.transcript.setEngineSessionId(sessionId);
@@ -1445,7 +1500,7 @@ async function runPromptFlight(
     },
   });
 
-  const previousSessionId = runContext.transcript.snapshot().engineSessionId;
+  const previousSessionId = runContext.transcript.meta().engineSessionId;
   let result = await runEngine(previousSessionId);
   if (engine === 'claude'
     && previousSessionId
@@ -1453,13 +1508,13 @@ async function runPromptFlight(
     && isMissingConversationError(result.stderr)) {
     await auth.setClaudeSessionId(undefined);
     runContext.transcript.setEngineSessionId(undefined);
-    result = runFlight.isStopRequested()
+    result = run.stopRequested
       ? { ...result, stopped: true }
       : await runEngine(undefined);
   }
 
   // Flush coalesced stream text before terminal events so clients never miss a tail.
-  flushTextDeltaBatch();
+  flushTextDeltaBatch(run);
 
   if (result.sessionId) {
     runContext.transcript.setEngineSessionId(result.sessionId);
@@ -1469,10 +1524,10 @@ async function runPromptFlight(
     await syncNativeClaudeHistory(runContext);
     const restored = await applyRestoredClaudeSessionInfo(
       runContext,
-      result.sessionId || runContext.transcript.snapshot().engineSessionId,
+      result.sessionId || runContext.transcript.meta().engineSessionId,
     );
     if (restored) {
-      broadcast(sessionMessage({ type: 'session_info', ...sessionInfo }, runContext, runId));
+      broadcast(sessionMessage({ type: 'session_info', ...runContext.transcript.meta().sessionInfo }, runContext, runId));
     }
   }
   const replyFilesChanged = await syncReplyFiles(runContext);
@@ -1589,22 +1644,30 @@ function sendStatus(ws: WebSocket, authenticated: boolean): void {
     type: 'status',
     authenticated,
     connectionProbe: true,
+    selection: true,
     multiDevice: true,
     peerTransport: Boolean(peerSettings),
+    codexConcurrentRuns: MAX_CODEX_RUNS,
     ...taskStatus(activeContext),
     ...engineSessionStatus(activeContext),
     workspaceDir: activeContext.project.path,
-  }, activeContext, activeRunId));
+  }, activeContext));
 }
 
 function commandPayload(commandEntries: EngineCommandOption[]) {
   return { commands: commandEntries.map(command => command.name), commandEntries };
 }
 
-function refreshCommands(): Promise<EngineCommandOption[]> {
+function refreshCommands(force = false): Promise<EngineCommandOption[]> {
   const project = activeContext.project;
   const context = activeContext;
   const cacheKey = commandCacheKey(context);
+  if (!force) {
+    const cached = commandCaches.get(cacheKey);
+    if (cached && Date.now() - cached.updatedAt < COMMAND_CACHE_TTL_MS) {
+      return Promise.resolve(cached.commands);
+    }
+  }
   const existing = commandDiscoveries.get(cacheKey);
   if (existing) return existing;
   const currentBridge = bridge;
@@ -1612,15 +1675,15 @@ function refreshCommands(): Promise<EngineCommandOption[]> {
     ? currentBridge.listCommandCatalog()
     : discoverClaudeCommands({ claudeBin: CLAUDE_BIN, workspaceDir: project.path }))
   .then(commands => {
+    commandCaches.set(cacheKey, { commands, updatedAt: Date.now() });
     if (bridge === currentBridge) {
-      commandCaches.set(cacheKey, commands);
       broadcast(sessionMessage({ type: 'commands', ...commandPayload(commands), loading: false }));
     }
     return commands;
   }).catch(error => {
     if (bridge === currentBridge) {
       broadcast(sessionMessage({
-        type: 'commands', ...commandPayload(commandCaches.get(cacheKey) || []),
+        type: 'commands', ...commandPayload(commandCaches.get(cacheKey)?.commands || []),
         loading: false, error: 'engine_catalog_unavailable',
       }));
     }
@@ -1649,7 +1712,7 @@ function createBridge(workspaceDir: string, engine: AgentEngine): EngineBridge {
 }
 
 async function syncNativeClaudeHistory(context: SessionContext): Promise<void> {
-  const sessionId = context.transcript.snapshot().engineSessionId;
+  const sessionId = context.transcript.meta().engineSessionId;
   if (context.session.engine !== 'claude' || !sessionId) return;
   try {
     const title = projectSessions.getSession(context.session.id)?.session.title ?? context.session.title;
@@ -1666,20 +1729,20 @@ function getHistoryBridge(): CodexBridge {
 }
 
 async function syncNativeMessages(context: SessionContext, required = false): Promise<boolean> {
-  const snapshot = context.transcript.snapshot();
-  if (snapshot.running) return false;
+  const meta = context.transcript.meta();
+  if (meta.running || (!required && runs.has(context.session.id))) return false;
   let history: NativeHistory | null | undefined;
   let restoredInfo: ClaudeSessionInfo | null = null;
   let historyError: unknown;
   try {
-    if (snapshot.engineSessionId) {
+    if (meta.engineSessionId) {
       if (context.session.engine === 'claude') {
         [history, restoredInfo] = await Promise.all([
-          claudeHistoryReader.read(snapshot.engineSessionId),
-          required ? Promise.resolve(null) : restoreClaudeSessionInfo({ sessionId: snapshot.engineSessionId }),
+          claudeHistoryReader.read(meta.engineSessionId),
+          required ? Promise.resolve(null) : restoreClaudeSessionInfo({ sessionId: meta.engineSessionId }),
         ]);
       } else {
-        history = await getHistoryBridge().readHistory(snapshot.engineSessionId);
+        history = await getHistoryBridge().readHistory(meta.engineSessionId);
       }
     }
   } catch (error) {
@@ -1687,15 +1750,15 @@ async function syncNativeMessages(context: SessionContext, required = false): Pr
   }
   // Slow history reads must not lock navigation; only serialize the saved update.
   if (!required && (!projectSessions.getSession(context.session.id)
-    || context.transcript.snapshot().revision !== snapshot.revision
+    || runs.has(context.session.id)
+    || context.transcript.meta().revision !== meta.revision
     || !runFlight.tryBegin('mutate'))) return false;
   const apply = async (): Promise<boolean> => {
     try {
       if (historyError) throw historyError;
       if (restoredInfo) {
-        const info = mergeClaudeSessionInfo(snapshot.sessionInfo, restoredInfo);
-        if (JSON.stringify(info) !== JSON.stringify(snapshot.sessionInfo)) context.transcript.setSessionInfo(info);
-        if (context.session.id === activeContext.session.id) sessionInfo = info;
+        const info = mergeClaudeSessionInfo(meta.sessionInfo, restoredInfo);
+        context.transcript.setSessionInfo(info);
       }
       const result = history ? await context.transcript.importNativeHistory(history)
         : { changed: false, external: false };
@@ -1703,7 +1766,7 @@ async function syncNativeMessages(context: SessionContext, required = false): Pr
       if (result.external && context.session.id === activeContext.session.id) bridge.close();
       historyErrors.delete(context.session.id);
       if (required && history?.running) throw new Error('native_session_is_busy');
-      return result.changed || filesChanged || context.transcript.snapshot().revision !== snapshot.revision;
+      return result.changed || filesChanged || context.transcript.meta().revision !== meta.revision;
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (required) {
@@ -1730,28 +1793,46 @@ async function syncNativeMessages(context: SessionContext, required = false): Pr
 }
 
 async function syncReplyFiles(context: SessionContext): Promise<boolean> {
-  const snapshot = context.transcript.snapshot();
-  if (replyFileRevisions.get(context.transcript) === snapshot.revision) return false;
+  const meta = context.transcript.meta();
+  if (replyFileRevisions.get(context.transcript) === meta.revision) return false;
+  const messages = context.transcript.messagesView();
+  const codexSessionId = context.session.engine === 'codex' ? meta.engineSessionId : undefined;
+  let resolvedRoots: ReplyFileRoots | undefined;
   let changed = false;
-  for (const [index, message] of snapshot.messages.entries()) {
+  for (let index = 0; index < messages.length; index += 1) {
+    const message = messages[index];
     if (message.role !== 'assistant') continue;
+    if (scannedReplyMessageText.get(message) === message.text) continue;
+    if (!message.text.includes('](') && !message.text.includes('visualize') && !message.attachments?.length) {
+      scannedReplyMessageText.set(message, message.text);
+      continue;
+    }
     try {
+      resolvedRoots ??= await resolveReplyFileRoots({
+        store: attachments,
+        projectId: context.project.id,
+        sessionId: context.session.id,
+        workspaceDir: context.project.path,
+        codexSessionId,
+      });
       const files = await collectReplyFiles({
         store: attachments,
         projectId: context.project.id,
         sessionId: context.session.id,
         workspaceDir: context.project.path,
-        codexSessionId: context.session.engine === 'codex' ? snapshot.engineSessionId : undefined,
+        codexSessionId,
         text: message.text,
         existing: message.attachments,
+        resolvedRoots,
       });
       changed = context.transcript.setAssistantAttachments(index, files) || changed;
+      scannedReplyMessageText.set(message, message.text);
     } catch (error) {
       console.warn('[reply-files] Could not attach reply files:', error);
     }
   }
   if (changed) await context.transcript.flush();
-  replyFileRevisions.set(context.transcript, context.transcript.snapshot().revision);
+  replyFileRevisions.set(context.transcript, context.transcript.meta().revision);
   return changed;
 }
 
@@ -1781,14 +1862,26 @@ async function refreshNativeHistory(context: SessionContext): Promise<void> {
 }
 
 async function selectActiveSession(context: SessionContext): Promise<void> {
-  bridge.close();
-  commandDiscoveries.clear();
+  const previousContext = activeContext;
+  const previousSessionId = previousContext.session.id;
+  if (previousSessionId !== context.session.id) {
+    const runningTargetBridge = runs.get(context.session.id)?.bridge;
+    if (bridge instanceof CodexBridge
+      && !runningTargetBridge
+      && !runs.has(previousSessionId)
+      && !bridge.isRunning()
+      && context.session.engine === 'codex'
+      && previousContext.project.path === context.project.path) {
+      bridge.clearThread();
+    } else {
+      if (runs.get(previousSessionId)?.bridge !== bridge) bridge.close();
+      bridge = runningTargetBridge ?? createBridge(context.project.path, context.session.engine);
+    }
+  }
   activeContext = context;
-  workspace = new WorkspaceService(context.project.path);
-  bridge = createBridge(context.project.path, context.session.engine);
-  sessionInfo = context.transcript.snapshot().sessionInfo;
+  workspace = getWorkspaceService(context.project.path);
   setImmediate(() => { void refreshNativeHistory(context); });
-  if (context.session.engine === 'claude') void refreshCommands().catch(() => {});
+  if (context.session.engine === 'claude') void refreshCommands(false).catch(() => {});
 }
 
 async function applyRestoredClaudeSessionInfo(
@@ -1798,34 +1891,40 @@ async function applyRestoredClaudeSessionInfo(
   if (context.session.engine !== 'claude' || !sessionId) return false;
   const restored = await restoreClaudeSessionInfo({ sessionId });
   if (!restored) return false;
-  sessionInfo = mergeClaudeSessionInfo(sessionInfo, restored);
-  context.transcript.setSessionInfo(sessionInfo);
-  await context.transcript.flush();
-  return true;
+  const updated = context.transcript.setSessionInfo(
+    mergeClaudeSessionInfo(context.transcript.meta().sessionInfo, restored),
+  );
+  if (updated) await context.transcript.flush();
+  return updated;
 }
 
-function broadcastCatalog(): void {
-  broadcast({ type: 'catalog', ...projectSessions.catalog() });
+function broadcastCatalog(catalog: ProjectSessionCatalog = projectSessions.catalog()): void {
+  broadcast({ type: 'catalog', ...catalog });
 }
 
-function broadcastActiveSession(): void {
-  broadcastCatalog();
+function broadcastActiveSession(
+  catalog?: ProjectSessionCatalog,
+  transcriptPayload?: Record<string, unknown>,
+): void {
+  broadcastCatalog(catalog);
   broadcast(sessionMessage({
     type: 'status',
     authenticated: true,
+    selection: true,
     ...taskStatus(activeContext),
     ...engineSessionStatus(activeContext),
     workspaceDir: activeContext.project.path,
-  }, activeContext, activeRunId));
-  broadcast(sessionMessage({ type: 'session_info', ...sessionInfo }, activeContext, activeRunId));
-  broadcast(sessionMessage({
+  }, activeContext));
+  broadcast(sessionMessage({ type: 'session_info', ...activeContext.transcript.meta().sessionInfo }, activeContext));
+  broadcast(transcriptPayload ?? sessionMessage({
     type: 'transcript_snapshot',
     ...activeContext.transcript.snapshot({}),
     ...taskStatus(activeContext),
-  }, activeContext, activeRunId));
+  }, activeContext));
   broadcast(sessionMessage(permissionCapabilities(activeContext)));
-  const commands = commandCaches.get(commandCacheKey(activeContext)) || [];
-  broadcast(sessionMessage({ type: 'commands', ...commandPayload(commands), loaded: commandCaches.has(commandCacheKey(activeContext)) }));
+  const cacheEntry = commandCaches.get(commandCacheKey(activeContext));
+  const commands = cacheEntry?.commands || [];
+  broadcast(sessionMessage({ type: 'commands', ...commandPayload(commands), loaded: Boolean(cacheEntry) }));
 }
 
 function sessionMessage(
@@ -1907,16 +2006,29 @@ function sendPromptAccepted(ws: WebSocket, promptId: string, receipt: PromptRece
 }
 
 function taskStatus(context: SessionContext): Record<string, unknown> {
-  const running = context.transcript.snapshot().running;
+  const running = context.transcript.meta().running;
+  const run = runs.get(context.session.id);
   return {
     running,
-    stopping: running && runFlight.isStopRequested(),
-    ...(running && activeRunStartedAt ? { startedAt: activeRunStartedAt } : {}),
+    stopping: running && run?.stopRequested === true,
+    ...(run ? { runId: run.id } : {}),
+    ...(running && run?.startedAt ? { startedAt: run.startedAt } : {}),
   };
 }
 
+function stopRun(sessionId: string, expectedRunId?: string): boolean {
+  const run = runs.get(sessionId);
+  if (!run || (expectedRunId !== undefined && run.id !== expectedRunId)) return false;
+  run.stopRequested = true;
+  run.bridge?.stop();
+  broadcast(sessionMessage({
+    type: 'status', authenticated: true, ...taskStatus(run.context), ...engineSessionStatus(run.context),
+  }, run.context, run.id));
+  return true;
+}
+
 function engineSessionStatus(context: SessionContext): Record<string, unknown> {
-  const hasEngineSessionId = Boolean(context.transcript.snapshot().engineSessionId);
+  const hasEngineSessionId = Boolean(context.transcript.meta().engineSessionId);
   return {
     hasEngineSessionId,
     hasClaudeSessionId: context.session.engine === 'claude' && hasEngineSessionId,
@@ -1938,70 +2050,43 @@ function permissionCapabilities(context: SessionContext): Record<string, unknown
   };
 }
 
-// ponytail: 30ms text coalesce is enough for mobile/tunnel; drop if first-byte latency matters more
 const TEXT_BATCH_MS = 30;
-let textBatch = '';
-let textBatchContext: SessionContext | undefined;
-let textBatchRunId: string | undefined;
-let textBatchMetadata: EngineTextMetadata | undefined;
-let textBatchTimer: NodeJS.Timeout | undefined;
 
-function enqueueTextDelta(context: SessionContext, text: string, runId: string, metadata?: EngineTextMetadata): void {
+function enqueueTextDelta(run: SessionRun, text: string, metadata?: EngineTextMetadata): void {
   if (metadata?.replace) {
-    flushTextDeltaBatch();
-    context.transcript.appendText(text, metadata);
-    broadcast(sessionMessage({ type: 'text', text, ...metadata }, context, runId));
+    flushTextDeltaBatch(run);
+    run.context.transcript.appendText(text, metadata);
+    broadcast(sessionMessage({ type: 'text', text, ...metadata }, run.context, run.id));
     return;
   }
   if (!text) return;
-  if (textBatchContext && (textBatchContext.session.id !== context.session.id
-    || textBatchRunId !== runId || textBatchMetadata?.messageId !== metadata?.messageId
-    || textBatchMetadata?.phase !== metadata?.phase)) {
-    flushTextDeltaBatch();
-  }
-  textBatchContext = context;
-  textBatchRunId = runId;
-  textBatchMetadata = metadata;
-  textBatch += text;
-  if (!textBatchTimer) {
-    textBatchTimer = setTimeout(() => {
-      textBatchTimer = undefined;
-      flushTextDeltaBatch();
-    }, TEXT_BATCH_MS);
-    textBatchTimer.unref();
-  }
-}
-
-function flushTextDeltaBatch(): void {
-  if (textBatchTimer) {
-    clearTimeout(textBatchTimer);
-    textBatchTimer = undefined;
-  }
-  if (!textBatch || !textBatchContext) {
-    textBatch = '';
-    textBatchContext = undefined;
-    textBatchRunId = undefined;
-    textBatchMetadata = undefined;
+  const batch = run.textBatch;
+  if (batch && batch.metadata?.messageId === metadata?.messageId && batch.metadata?.phase === metadata?.phase) {
+    batch.text += text;
     return;
   }
-  const text = textBatch;
-  const context = textBatchContext;
-  const runId = textBatchRunId;
-  const metadata = textBatchMetadata;
-  textBatch = '';
-  textBatchContext = undefined;
-  textBatchRunId = undefined;
-  textBatchMetadata = undefined;
-  context.transcript.appendText(text, metadata);
-  broadcast(sessionMessage({ type: 'text', text, ...metadata }, context, runId));
+  flushTextDeltaBatch(run);
+  const timer = setTimeout(() => flushTextDeltaBatch(run), TEXT_BATCH_MS).unref();
+  run.textBatch = { text, metadata, timer };
+}
+
+function flushTextDeltaBatch(run: SessionRun): void {
+  const batch = run.textBatch;
+  if (!batch) return;
+  clearTimeout(batch.timer);
+  run.textBatch = undefined;
+  run.context.transcript.appendText(batch.text, batch.metadata);
+  broadcast(sessionMessage({ type: 'text', text: batch.text, ...batch.metadata }, run.context, run.id));
 }
 
 function broadcast(data: unknown): void {
+  if (authedSockets.size === 0) return;
   const payload = serializePayload(data);
   if (payload === undefined) return;
-  for (const client of [...authedSockets.keys()]) {
+  const payloadBytes = Buffer.byteLength(payload);
+  for (const client of authedSockets.keys()) {
     try {
-      sendPayload(client, payload);
+      sendPayload(client, payload, payloadBytes);
     } catch {
       if (client.readyState !== WebSocket.CLOSED) client.terminate();
     }
@@ -2070,11 +2155,10 @@ function serializePayload(data: unknown): string | undefined {
   }
 }
 
-function sendPayload(ws: WebSocket, payload: string): void {
+function sendPayload(ws: WebSocket, payload: string, payloadBytes = Buffer.byteLength(payload)): void {
   if (ws.readyState !== WebSocket.OPEN) return;
   if (peerTransports.get(ws)?.sendMessage(payload)) return;
 
-  const payloadBytes = Buffer.byteLength(payload);
   const oversized = payloadBytes > MAX_WS_BUFFERED_BYTES;
   const largePayloadBytes = wsLargePayloadBytes.get(ws) ?? 0;
   if ((oversized && largePayloadBytes > 0)

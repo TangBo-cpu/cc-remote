@@ -111,6 +111,12 @@ final _workspacePathCandidate = RegExp(
 );
 
 final _schemePrefix = RegExp(r'(?:^|[^a-z0-9+.-])[a-z][a-z0-9+.-]*:$');
+final _leadingPathPunctuation = RegExp('^[\\s`\'"(\\[{<]+');
+final _trailingPathPunctuation = RegExp('[`\'",.;:)\\]}>\\s]+\$');
+final _trailingSlashes = RegExp(r'/+$');
+final _windowsDrivePrefix = RegExp(r'^[A-Za-z]:/');
+final _dotNameLetter = RegExp(r'[A-Za-z_]');
+final _rejectedPathPrevChar = RegExp(r'[\w./\\+\-]');
 
 @immutable
 class WorkspacePathMatch {
@@ -199,8 +205,8 @@ String? normalizeWorkspacePath(String raw, {String? workspaceDir}) {
   var path = raw.trim();
   if (path.length < 2 || path.length > 240) return null;
   path = path.replaceAll(r'\', '/');
-  path = path.replaceFirst(RegExp('^[\\s`\'"(\\[{<]+'), '');
-  path = path.replaceFirst(RegExp('[`\'",.;:)\\]}>\\s]+\$'), '');
+  path = path.replaceFirst(_leadingPathPunctuation, '');
+  path = path.replaceFirst(_trailingPathPunctuation, '');
   if (path.startsWith('./')) path = path.substring(2);
   final lower = path.toLowerCase();
   if (lower.contains('://') ||
@@ -212,13 +218,13 @@ String? normalizeWorkspacePath(String raw, {String? workspaceDir}) {
   final root = workspaceDir
       ?.trim()
       .replaceAll(r'\', '/')
-      .replaceFirst(RegExp(r'/+$'), '');
+      .replaceFirst(_trailingSlashes, '');
   if (root != null &&
       root.isNotEmpty &&
       path.toLowerCase().startsWith('${root.toLowerCase()}/')) {
     path = path.substring(root.length + 1);
   }
-  if (RegExp(r'^[A-Za-z]:/').hasMatch(path) || path.startsWith('/')) {
+  if (_windowsDrivePrefix.hasMatch(path) || path.startsWith('/')) {
     return null;
   }
   if (path.startsWith('../') || path.contains('/../')) return null;
@@ -235,7 +241,7 @@ bool looksLikeNormalizedWorkspacePath(String path) {
   if (path.isEmpty || path.contains('://')) return false;
   final name = path.split('/').last;
   if (name.isEmpty || name == '.' || name == '..') return false;
-  if (name.startsWith('.') && RegExp(r'[A-Za-z_]').hasMatch(name)) return true;
+  if (name.startsWith('.') && _dotNameLetter.hasMatch(name)) return true;
   final dot = name.lastIndexOf('.');
   if (dot > 0 && dot < name.length - 1) {
     final ext = name.substring(dot + 1).toLowerCase();
@@ -298,7 +304,7 @@ bool _looksLikeHostSegment(String segment) {
 bool _hasRejectedPathContext(String text, int start) {
   if (start <= 0) return false;
   final prev = text[start - 1];
-  if (RegExp(r'[\w./\\+\-]').hasMatch(prev)) return true;
+  if (_rejectedPathPrevChar.hasMatch(prev)) return true;
   if (prev != ':') return false;
   return _schemePrefix.hasMatch(text.substring(0, start).toLowerCase());
 }
@@ -393,32 +399,52 @@ class WorkspacePathText extends StatefulWidget {
 
 class _WorkspacePathTextState extends State<WorkspacePathText> {
   final recognizers = <TapGestureRecognizer>[];
+  (String, TextStyle?, String?, bool, Color)? _spanKey;
+  TextSpan? _cachedSpan;
 
-  @override
-  void dispose() {
+  void _clearRecognizers() {
     for (final recognizer in recognizers) {
       recognizer.dispose();
     }
+    recognizers.clear();
+  }
+
+  @override
+  void dispose() {
+    _clearRecognizers();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    for (final recognizer in recognizers) {
-      recognizer.dispose();
-    }
-    recognizers.clear();
     final portal = WorkspacePortal.of(context);
-    final span = workspacePathInlineSpan(
+    final linkColor = AppPalette.of(context).link;
+    final interactive = portal?.onOpenPath != null;
+    final key = (
       widget.text,
-      style: widget.style,
-      workspaceDir: portal?.workspaceDir,
-      onOpenPath: portal?.onOpenPath == null
-          ? null
-          : (path) => WorkspacePortal.openPath(context, path),
-      recognizers: recognizers,
-      linkColor: AppPalette.of(context).link,
+      widget.style,
+      portal?.workspaceDir,
+      interactive,
+      linkColor,
     );
+    final TextSpan span;
+    if (_cachedSpan != null && _spanKey == key) {
+      span = _cachedSpan!;
+    } else {
+      _clearRecognizers();
+      span = workspacePathInlineSpan(
+        widget.text,
+        style: widget.style,
+        workspaceDir: portal?.workspaceDir,
+        onOpenPath: interactive
+            ? (path) => WorkspacePortal.openPath(context, path)
+            : null,
+        recognizers: recognizers,
+        linkColor: linkColor,
+      );
+      _spanKey = key;
+      _cachedSpan = span;
+    }
     if (widget.selectable) {
       return SelectableText.rich(span, maxLines: widget.maxLines);
     }

@@ -441,7 +441,7 @@ void main() {
     ]);
   });
 
-  test('resends an unacknowledged prompt after reconnect only', () async {
+  test('resends unacknowledged prompts per session after reconnect only', () async {
     final first = FakeWebSocketChannel();
     final second = FakeWebSocketChannel();
     final third = FakeWebSocketChannel();
@@ -457,6 +457,7 @@ void main() {
       'text': 'keep this prompt',
       'permissionMode': 'manual',
     };
+    final otherPrompt = {...prompt, 'promptId': 'prompt-2', 'sessionId': 'session-2'};
 
     client.connect(
       origin: Uri.parse('https://example.test'),
@@ -467,6 +468,8 @@ void main() {
     );
     await Future<void>.delayed(Duration.zero);
     expect(client.sendPrompt(prompt, expectedConnection: first), isTrue);
+    expect(client.sendPrompt({...prompt, 'promptId': 'duplicate-session'}), isFalse);
+    expect(client.sendPrompt(otherPrompt, expectedConnection: first), isTrue);
 
     await first.incoming.close();
     await Future<void>.delayed(Duration.zero);
@@ -477,6 +480,7 @@ void main() {
     expect(second.sent, [
       jsonEncode({'type': 'auth', 'token': 'secret'}),
       jsonEncode(prompt),
+      jsonEncode(otherPrompt),
     ]);
 
     second.incoming.add(
@@ -491,6 +495,7 @@ void main() {
 
     expect(third.sent, [
       jsonEncode({'type': 'auth', 'token': 'secret'}),
+      jsonEncode(otherPrompt),
     ]);
     client.close();
   });

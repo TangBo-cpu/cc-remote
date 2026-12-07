@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { once } from 'node:events';
 import { createReadStream } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -241,13 +241,17 @@ export class ClaudeBridge implements EngineBridge {
     if (this.current) this.current.process = state;
 
     child.stdout.on('data', (chunk: Buffer) => {
+      let searchFrom = state.stdoutBuffer.length;
       state.stdoutBuffer += state.decoder.write(chunk);
+      let start = 0;
       let index: number;
-      while ((index = state.stdoutBuffer.indexOf('\n')) >= 0) {
-        const line = state.stdoutBuffer.slice(0, index);
-        state.stdoutBuffer = state.stdoutBuffer.slice(index + 1);
+      while ((index = state.stdoutBuffer.indexOf('\n', searchFrom)) >= 0) {
+        const line = state.stdoutBuffer.slice(start, index);
+        start = index + 1;
+        searchFrom = start;
         this.handleLine(state, line);
       }
+      if (start > 0) state.stdoutBuffer = state.stdoutBuffer.slice(start);
     });
     child.stderr.on('data', (chunk: Buffer) => {
       const text = chunk.toString('utf8');
@@ -330,7 +334,9 @@ export class ClaudeBridge implements EngineBridge {
     }
 
     run.options.onEvent(event);
-    const foundSessionId = findSessionId(event);
+    const foundSessionId = isRecord(event) && event.type === 'stream_event'
+      ? (typeof event.session_id === 'string' ? event.session_id : undefined)
+      : findSessionId(event);
     if (foundSessionId && foundSessionId !== run.sessionId) {
       run.sessionId = foundSessionId;
       state.sessionId = foundSessionId;
@@ -706,6 +712,9 @@ function claudeContextWindowForRequest(
   return contextWindowForModel(typeof model === 'string' ? model : '');
 }
 
+const MAX_RESTORED_SESSION_INFO_CACHE = 64;
+const restoredSessionInfoCache = new Map<string, { stamp: string; info: ClaudeSessionInfo | null }>();
+
 export async function restoreClaudeSessionInfo({
   sessionId,
   projectsDir = join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'projects'),
@@ -716,14 +725,34 @@ export async function restoreClaudeSessionInfo({
   const transcriptPath = await findSessionTranscript(projectsDir, `${sessionId}.jsonl`);
   if (!transcriptPath) return null;
 
+  const [transcriptStat, settingsStat] = await Promise.all([
+    stat(transcriptPath).catch(() => undefined),
+    environment.ANTHROPIC_MODEL ? Promise.resolve(undefined) : stat(settingsPath).catch(() => undefined),
+  ]);
+  if (!transcriptStat) return null;
+  const stamp = [
+    transcriptStat.size,
+    transcriptStat.mtimeMs,
+    transcriptStat.ctimeMs,
+    environment.ANTHROPIC_MODEL ?? '',
+    settingsStat ? `${settingsStat.size}:${settingsStat.mtimeMs}` : '',
+  ].join('|');
+  const cacheKey = `${transcriptPath}\0${settingsPath}`;
+  const cached = restoredSessionInfoCache.get(cacheKey);
+  if (cached && cached.stamp === stamp) {
+    restoredSessionInfoCache.delete(cacheKey);
+    restoredSessionInfoCache.set(cacheKey, cached);
+    return cached.info ? { ...cached.info } : null;
+  }
+
   const configuredModel = await readConfiguredClaudeModel(settingsPath, environment);
   let latestModel: string | undefined;
   let latestUsedTokens: number | undefined;
   let bestWindow = 0;
-  const modelNames: string[] = [];
+  const modelNameSet = new Set<string>();
   const considerModel = (name: unknown, window?: unknown) => {
     if (typeof name !== 'string' || !name || name === '<synthetic>') return;
-    modelNames.push(name);
+    modelNameSet.add(name);
     const explicit = tokenValue(window);
     const nextWindow = explicit > 0 ? explicit : contextWindowForModel(name);
     if (nextWindow > bestWindow) bestWindow = nextWindow;
@@ -733,6 +762,7 @@ export async function restoreClaudeSessionInfo({
     crlfDelay: Infinity,
   });
   for await (const line of lines) {
+    if (!line.includes('modelUsage') && !line.includes('assistant')) continue;
     try {
       const entry = JSON.parse(line) as unknown;
       if (!isRecord(entry)) continue;
@@ -755,15 +785,24 @@ export async function restoreClaudeSessionInfo({
     } catch {}
   }
 
-  const model = pickRestoredClaudeModel(latestModel, configuredModel, modelNames);
-  if (!model) return null;
-  const contextWindow = bestWindow || contextWindowForModel(model);
-  const info: ClaudeSessionInfo = { model, contextWindow };
-  if (latestUsedTokens !== undefined) {
-    info.usedTokens = latestUsedTokens;
-    info.remainingTokens = Math.max(0, contextWindow - latestUsedTokens);
+  const model = pickRestoredClaudeModel(latestModel, configuredModel, [...modelNameSet]);
+  let info: ClaudeSessionInfo | null = null;
+  if (model) {
+    const contextWindow = bestWindow || contextWindowForModel(model);
+    info = { model, contextWindow };
+    if (latestUsedTokens !== undefined) {
+      info.usedTokens = latestUsedTokens;
+      info.remainingTokens = Math.max(0, contextWindow - latestUsedTokens);
+    }
   }
-  return info;
+  if (restoredSessionInfoCache.has(cacheKey)) restoredSessionInfoCache.delete(cacheKey);
+  restoredSessionInfoCache.set(cacheKey, { stamp, info });
+  while (restoredSessionInfoCache.size > MAX_RESTORED_SESSION_INFO_CACHE) {
+    const oldest = restoredSessionInfoCache.keys().next().value as string | undefined;
+    if (oldest === undefined) break;
+    restoredSessionInfoCache.delete(oldest);
+  }
+  return info ? { ...info } : null;
 }
 
 
@@ -810,18 +849,27 @@ export async function discoverClaudeCommands(options: ClaudeBridgeOptions): Prom
   let commands: EngineCommandOption[] = [];
 
   const handleLine = (line: string) => {
+    if (commands.length > 0) return;
     try {
       const found = extractClaudeCommandCatalog(JSON.parse(line));
-      if (found.length) commands = found;
+      if (found.length) {
+        commands = found;
+        try { child.kill(); } catch {}
+      }
     } catch {}
   };
   child.stdout.on('data', (chunk: Buffer) => {
+    let searchFrom = buffer.length;
     buffer += decoder.write(chunk);
+    let start = 0;
     let index: number;
-    while ((index = buffer.indexOf('\n')) >= 0) {
-      handleLine(buffer.slice(0, index));
-      buffer = buffer.slice(index + 1);
+    while ((index = buffer.indexOf('\n', searchFrom)) >= 0) {
+      handleLine(buffer.slice(start, index));
+      start = index + 1;
+      searchFrom = start;
+      if (commands.length > 0) break;
     }
+    if (start > 0) buffer = buffer.slice(start);
   });
   child.stderr.resume();
 
@@ -859,17 +907,20 @@ function extractResultText(event: unknown): string {
 }
 
 function findSessionId(value: unknown): string | undefined {
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i += 1) {
+      const found = findSessionId(value[i]);
+      if (found) return found;
+    }
+    return undefined;
+  }
   if (!isRecord(value)) return undefined;
   if (typeof value.session_id === 'string') return value.session_id;
-  for (const item of Object.values(value)) {
-    if (isRecord(item)) {
+  for (const key in value) {
+    const item = value[key];
+    if (typeof item === 'object' && item !== null) {
       const found = findSessionId(item);
       if (found) return found;
-    } else if (Array.isArray(item)) {
-      for (const nested of item) {
-        const found = findSessionId(nested);
-        if (found) return found;
-      }
     }
   }
   return undefined;

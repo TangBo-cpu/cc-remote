@@ -84,6 +84,7 @@ class _EffortGaugeOverlay extends StatefulWidget {
 }
 
 class _EffortGaugeOverlayState extends State<_EffortGaugeOverlay> {
+  static final _blurFilter = ui.ImageFilter.blur(sigmaX: 4, sigmaY: 4);
   late ClaudeEffortPreference current = widget.selected;
   late ClaudeEffortPreference committed = widget.selected;
   bool showFocusHighlight = false;
@@ -161,26 +162,28 @@ class _EffortGaugeOverlayState extends State<_EffortGaugeOverlay> {
                   key: const ValueKey('effort-gauge-dismiss'),
                   behavior: HitTestBehavior.opaque,
                   onTap: () => Navigator.pop(context),
-                  child: ClipRect(
-                    child: BackdropFilter(
-                      key: const ValueKey('effort-gauge-blur'),
-                      filter: ui.ImageFilter.blur(sigmaX: 4, sigmaY: 4),
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          color: palette.surfaceElevated.withValues(
-                            alpha: 0.12,
-                          ),
-                          gradient: RadialGradient(
-                            center: const Alignment(0.40, 0.34),
-                            radius: 1.08,
-                            colors: [
-                              palette.surfaceElevated.withValues(alpha: 0.02),
-                              palette.paper.withValues(alpha: 0.08),
-                              palette.composerControlFill.withValues(
-                                alpha: 0.20,
-                              ),
-                            ],
-                            stops: const [0, 0.62, 1],
+                  child: RepaintBoundary(
+                    child: ClipRect(
+                      child: BackdropFilter(
+                        key: const ValueKey('effort-gauge-blur'),
+                        filter: _blurFilter,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: palette.surfaceElevated.withValues(
+                              alpha: 0.12,
+                            ),
+                            gradient: RadialGradient(
+                              center: const Alignment(0.40, 0.34),
+                              radius: 1.08,
+                              colors: [
+                                palette.surfaceElevated.withValues(alpha: 0.02),
+                                palette.paper.withValues(alpha: 0.08),
+                                palette.composerControlFill.withValues(
+                                  alpha: 0.20,
+                                ),
+                              ],
+                              stops: const [0, 0.62, 1],
+                            ),
                           ),
                         ),
                       ),
@@ -530,6 +533,7 @@ class _EffortGaugePainter extends CustomPainter {
         textDirection: TextDirection.ltr,
       )..layout();
       text.paint(canvas, hub - Offset(text.width / 2, text.height / 2));
+      text.dispose();
     }
   }
 

@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
@@ -43,11 +44,14 @@ class _WakeSliderState extends State<WakeSlider>
     stiffness: 400,
     damping: 22,
   );
+  static const _emptyTrack = _EmptyWakeTrack();
   late List<SpringSimulation?> _springs = List<SpringSimulation?>.filled(
     widget.bars,
     null,
   );
-  late List<double> _started = List<double>.filled(widget.bars, 0);
+  late Float64List _started = Float64List(widget.bars);
+  late Float64List _heights = Float64List(widget.bars);
+  final ValueNotifier<int> _paintRevision = ValueNotifier<int>(0);
   late final Ticker _ticker;
   double _time = 0;
   double? _previousValue;
@@ -82,7 +86,9 @@ class _WakeSliderState extends State<WakeSlider>
     if (oldWidget.bars != widget.bars) {
       _clear();
       _springs = List<SpringSimulation?>.filled(widget.bars, null);
-      _started = List<double>.filled(widget.bars, 0);
+      _started = Float64List(widget.bars);
+      _heights = Float64List(widget.bars);
+      _paintRevision.value++;
     } else if (widget.onChanged == null) {
       _clear();
     }
@@ -91,8 +97,10 @@ class _WakeSliderState extends State<WakeSlider>
   void _clear() {
     _ticker.stop();
     _springs.fillRange(0, _springs.length, null);
+    _heights.fillRange(0, _heights.length, 0);
     _previousValue = null;
     _pointer = null;
+    _paintRevision.value++;
   }
 
   void _tick(Duration elapsed) {
@@ -100,15 +108,21 @@ class _WakeSliderState extends State<WakeSlider>
     var moving = false;
     for (var i = 0; i < _springs.length; i++) {
       final spring = _springs[i];
-      if (spring == null) continue;
-      if (spring.isDone(_time - _started[i])) {
+      if (spring == null) {
+        _heights[i] = 0;
+        continue;
+      }
+      final age = _time - _started[i];
+      if (spring.isDone(age)) {
         _springs[i] = null;
+        _heights[i] = 0;
       } else {
+        _heights[i] = spring.x(age);
         moving = true;
       }
     }
     if (!moving) _ticker.stop();
-    setState(() {});
+    _paintRevision.value++;
   }
 
   void _change(double rawValue) {
@@ -144,15 +158,18 @@ class _WakeSliderState extends State<WakeSlider>
         if (influence == 0) continue;
         final old = _springs[i];
         final age = _time - _started[i];
+        final currentHeight = old?.x(age) ?? 0;
         _springs[i] = SpringSimulation(
           _spring,
-          old?.x(age) ?? 0,
+          currentHeight,
           0,
           math.min(420, (old?.dx(age) ?? 0) + impulse * influence),
           tolerance: const Tolerance(distance: 0.05, velocity: 0.5),
         );
         _started[i] = _time;
+        _heights[i] = currentHeight;
       }
+      _paintRevision.value++;
     }
     _previousValue = value;
     _previousTime = time;
@@ -162,6 +179,7 @@ class _WakeSliderState extends State<WakeSlider>
   @override
   void dispose() {
     _ticker.dispose();
+    _paintRevision.dispose();
     super.dispose();
   }
 
@@ -169,6 +187,8 @@ class _WakeSliderState extends State<WakeSlider>
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final normalizedValue = _normalize(widget.value);
+    final enabled = widget.onChanged != null;
+    final textDirection = Directionality.of(context);
     return Listener(
       onPointerDown: (event) {
         if (_pointer != null || widget.onChanged == null) return;
@@ -187,50 +207,63 @@ class _WakeSliderState extends State<WakeSlider>
       },
       child: SizedBox(
         height: AppSizes.touchTarget,
-        child: SliderTheme(
-          data: SliderTheme.of(context).copyWith(
-            trackShape: _WakeTrack(
-              value: normalizedValue,
-              heights: List.generate(
-                _springs.length,
-                (i) => _springs[i]?.x(_time - _started[i]) ?? 0,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            IgnorePointer(
+              child: RepaintBoundary(
+                child: CustomPaint(
+                  painter: _WakeBarsPainter(
+                    repaint: _paintRevision,
+                    value: normalizedValue,
+                    heights: _heights,
+                    activeColor: enabled ? palette.iconAccent : palette.inactive,
+                    inactiveColor: enabled
+                        ? palette.inactive
+                        : palette.inactiveLight,
+                    rtl: textDirection == TextDirection.rtl,
+                  ),
+                ),
               ),
             ),
-            thumbShape: SliderComponentShape.noThumb,
-            tickMarkShape: SliderTickMarkShape.noTickMark,
-            overlayShape: const RoundSliderOverlayShape(overlayRadius: 18),
-            activeTrackColor: palette.iconAccent,
-            inactiveTrackColor: palette.inactive,
-            disabledActiveTrackColor: palette.inactive,
-            disabledInactiveTrackColor: palette.inactiveLight,
-          ),
-          child: Slider(
-            key: widget.sliderKey,
-            value: widget.value.clamp(widget.min, widget.max),
-            min: widget.min,
-            max: widget.max,
-            divisions: widget.divisions,
-            label: widget.label,
-            padding: EdgeInsets.zero,
-            overlayColor: WidgetStateProperty.resolveWith(
-              (states) => states.contains(WidgetState.focused)
-                  ? palette.iconAccent.withValues(alpha: 0.12)
-                  : Colors.transparent,
+            SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                trackShape: _emptyTrack,
+                thumbShape: SliderComponentShape.noThumb,
+                tickMarkShape: SliderTickMarkShape.noTickMark,
+                overlayShape: const RoundSliderOverlayShape(overlayRadius: 18),
+                activeTrackColor: palette.iconAccent,
+                inactiveTrackColor: palette.inactive,
+                disabledActiveTrackColor: palette.inactive,
+                disabledInactiveTrackColor: palette.inactiveLight,
+              ),
+              child: Slider(
+                key: widget.sliderKey,
+                value: widget.value.clamp(widget.min, widget.max),
+                min: widget.min,
+                max: widget.max,
+                divisions: widget.divisions,
+                label: widget.label,
+                padding: EdgeInsets.zero,
+                overlayColor: WidgetStateProperty.resolveWith(
+                  (states) => states.contains(WidgetState.focused)
+                      ? palette.iconAccent.withValues(alpha: 0.12)
+                      : Colors.transparent,
+                ),
+                onChanged: widget.onChanged == null ? null : _change,
+                onChangeEnd: widget.onChangeEnd,
+                semanticFormatterCallback: widget.semanticFormatterCallback,
+              ),
             ),
-            onChanged: widget.onChanged == null ? null : _change,
-            onChangeEnd: widget.onChangeEnd,
-            semanticFormatterCallback: widget.semanticFormatterCallback,
-          ),
+          ],
         ),
       ),
     );
   }
 }
 
-class _WakeTrack extends SliderTrackShape {
-  const _WakeTrack({required this.value, required this.heights});
-  final double value;
-  final List<double> heights;
+class _EmptyWakeTrack extends SliderTrackShape {
+  const _EmptyWakeTrack();
 
   @override
   Rect getPreferredRect({
@@ -258,46 +291,57 @@ class _WakeTrack extends SliderTrackShape {
     bool isEnabled = false,
     bool isDiscrete = false,
     required TextDirection textDirection,
-  }) {
-    final rect = getPreferredRect(
-      parentBox: parentBox,
-      offset: offset,
-      sliderTheme: sliderTheme,
-    );
-    final active = Color.lerp(
-      sliderTheme.disabledActiveTrackColor,
-      sliderTheme.activeTrackColor,
-      enableAnimation.value,
-    )!;
-    final inactive = Color.lerp(
-      sliderTheme.disabledInactiveTrackColor,
-      sliderTheme.inactiveTrackColor,
-      enableAnimation.value,
-    )!;
+  }) {}
+}
+
+class _WakeBarsPainter extends CustomPainter {
+  _WakeBarsPainter({
+    required Listenable repaint,
+    required this.value,
+    required this.heights,
+    required this.activeColor,
+    required this.inactiveColor,
+    required this.rtl,
+  }) : super(repaint: repaint);
+
+  final double value;
+  final Float64List heights;
+  final Color activeColor;
+  final Color inactiveColor;
+  final bool rtl;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final trackLeft = 12.0;
+    final trackWidth = math.max(0.0, size.width - 24);
+    final centerY = size.height / 2;
     final paint = Paint()..strokeCap = StrokeCap.round;
-    final rtl = textDirection == TextDirection.rtl;
     for (var i = 0; i < heights.length; i++) {
       final position = heights.length > 1 ? i / (heights.length - 1) : 0.0;
       final selected = position <= value;
-      final x = rect.left + (rtl ? 1 - position : position) * rect.width;
+      final x = trackLeft + (rtl ? 1 - position : position) * trackWidth;
       final height = (selected ? 14 : 10) + heights[i].clamp(-3.0, 22.0);
       paint
-        ..color = selected ? active : inactive
+        ..color = selected ? activeColor : inactiveColor
         ..strokeWidth = 2;
-      context.canvas.drawLine(
-        Offset(x, rect.center.dy - height / 2),
-        Offset(x, rect.center.dy + height / 2),
+      canvas.drawLine(
+        Offset(x, centerY - height / 2),
+        Offset(x, centerY + height / 2),
         paint,
       );
     }
-    final x = rect.left + (rtl ? 1 - value : value) * rect.width;
+    final x = trackLeft + (rtl ? 1 - value : value) * trackWidth;
     paint
-      ..color = active
+      ..color = activeColor
       ..strokeWidth = 3;
-    context.canvas.drawLine(
-      Offset(x, rect.center.dy - 12),
-      Offset(x, rect.center.dy + 12),
-      paint,
-    );
+    canvas.drawLine(Offset(x, centerY - 12), Offset(x, centerY + 12), paint);
   }
+
+  @override
+  bool shouldRepaint(covariant _WakeBarsPainter oldDelegate) =>
+      oldDelegate.value != value ||
+      oldDelegate.heights != heights ||
+      oldDelegate.activeColor != activeColor ||
+      oldDelegate.inactiveColor != inactiveColor ||
+      oldDelegate.rtl != rtl;
 }
