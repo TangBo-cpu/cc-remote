@@ -1797,7 +1797,7 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
                           )
                         else ...[
                           if (showArchived) projectSwitcher(),
-                          if (!showArchived && signalSessions.isNotEmpty)
+                          if (!showArchived)
                             Row(
                               spacing: 6,
                               children: [

@@ -320,6 +320,88 @@ void main() {
     );
   });
 
+  testWidgets('background Codex questions notify once for the source session', (
+    tester,
+  ) async {
+    final service = FakeBackgroundNotificationService();
+    await tester.pumpWidget(
+      CcRemoteApp(enableCamera: false, notificationService: service),
+    );
+    await tester.pumpAndSettle();
+    final dynamic state = tester.state(find.byType(DemoShell));
+    final catalog = {
+      'type': 'catalog',
+      'activeProjectId': 'p1',
+      'activeSessionId': 'a',
+      'projects': [
+        {'id': 'p1', 'name': '第一组', 'path': '/one'},
+        {'id': 'p2', 'name': '第二组', 'path': '/two'},
+      ],
+      'sessions': [
+        for (final (id, project) in [('a', 'p1'), ('b', 'p2')])
+          {
+            'id': id,
+            'projectId': project,
+            'title': '对话 $id',
+            'engine': 'codex',
+            'running': true,
+          },
+      ],
+    };
+    void ask(String session, String question, {String run = 'run-1'}) {
+      state.handleWsMessage({
+        'type': 'codex_question',
+        'engine': 'codex',
+        'sessionId': session,
+        'runId': run,
+        'questionId': question,
+        'question': '请选择\n一个方案',
+      });
+    }
+
+    state.handleWsMessage(catalog);
+    state.activeRunId = 'run-1';
+    state.notificationController.lifecycleState = AppLifecycleState.resumed;
+    ask('a', 'seen');
+    state.didChangeAppLifecycleState(AppLifecycleState.paused);
+    ask('a', 'seen');
+    ask('a', 'stale', run: 'old');
+    ask('unknown', 'missing');
+    expect(service.notifications, isEmpty);
+    ask('b', 'q1', run: 'run-2');
+    state.handleWsMessage(catalog);
+    ask('b', 'q1', run: 'run-2');
+    final alert = service.notifications.single;
+    expect(alert.title, 'Codex 有问题需要你回答');
+    expect(alert.body, '第二组 · 对话 b\n请选择 一个方案');
+    expect(alert.sessionId, 'b');
+    expect(state.activeSessionId, 'a');
+    expect(state.activeRunId, 'run-1');
+    expect(state.messages, isEmpty);
+    ask('a', 'q1');
+    expect(service.notifications.last.sessionId, 'a');
+    expect(service.notifications.last.key, isNot(alert.key));
+    await state.setNotificationsEnabled(false);
+    ask('a', 'q2');
+    expect(service.notifications, hasLength(2));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('a notification initialization error preserves the preference', (
+    tester,
+  ) async {
+    final service = FakeBackgroundNotificationService()
+      ..onRequestPermission = () => throw StateError('not initialized');
+    await tester.pumpWidget(
+      CcRemoteApp(enableCamera: false, notificationService: service),
+    );
+    await tester.pumpAndSettle();
+    expect(service.onTap, isNotNull);
+    expect(await NotificationPreferenceStore().load(), isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   test('transcript store round-trip and clear', () async {
     final store = TranscriptStore();
     final snapshot = TranscriptSnapshot(

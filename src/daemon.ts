@@ -41,6 +41,7 @@ import {
 import {
   CodexBridge,
   extractCodexActivities,
+  extractCodexQuestion,
   extractCodexSessionInfo,
 } from './codexBridge.js';
 import {
@@ -196,6 +197,7 @@ type SessionRun = {
   bridge?: EngineBridge;
   startedAt?: number;
   stopRequested: boolean;
+  latestQuestion?: Record<string, unknown>;
   textBatch?: { text: string; metadata?: EngineTextMetadata; timer: NodeJS.Timeout };
 };
 const runs = new Map<string, SessionRun>();
@@ -383,6 +385,10 @@ wss.on('connection', ws => {
         authedSockets.set(ws, deviceId);
         sendStatus(ws, true);
         send(ws, { type: 'catalog', ...projectSessions.catalog() });
+        // A brief disconnect can span a question while Codex keeps working.
+        for (const run of runs.values()) {
+          if (run.latestQuestion && !run.stopRequested) send(ws, run.latestQuestion);
+        }
         const cacheEntry = commandCaches.get(commandCacheKey(activeContext));
         const commands = cacheEntry?.commands || [];
         send(ws, sessionMessage({ type: 'commands', ...commandPayload(commands), loaded: Boolean(cacheEntry) }));
@@ -1450,6 +1456,13 @@ async function runPromptFlight(
     effort,
     serviceTier,
     onEvent: event => {
+      if (engine === 'codex' && !run.stopRequested) {
+        const question = extractCodexQuestion(event);
+        if (question && question.questionId !== run.latestQuestion?.questionId) {
+          run.latestQuestion = sessionMessage({ type: 'codex_question', ...question }, runContext, runId);
+          broadcast(run.latestQuestion);
+        }
+      }
       const commands = engine === 'claude' ? extractClaudeCommandCatalog(event) : [];
       const cacheKey = commandCacheKey(runContext);
       const cachedCommands = commandCaches.get(cacheKey)?.commands || [];

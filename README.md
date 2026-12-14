@@ -4,9 +4,9 @@
 
 扫码或输入配对码后，你就能在手机上发指令、看流式回复、审批工具权限、浏览工作区与 Git 变更。电脑端 daemon 继续运行 Claude Code CLI 或 Codex CLI，手机负责远程控制与阅读。
 
-[下载 Android APK · v4.4.0](https://github.com/TangBo-cpu/cc-remote/releases/download/v4.4.0/cc-remote-v4.4.0-android.apk)
+[下载 Android APK · v4.4.1](https://github.com/TangBo-cpu/cc-remote/releases/download/v4.4.1/cc-remote-v4.4.1-android.apk)
 ·
-[Release 说明](https://github.com/TangBo-cpu/cc-remote/releases/tag/v4.4.0)
+[Release 说明](https://github.com/TangBo-cpu/cc-remote/releases/tag/v4.4.1)
 
 ```text
 手机 App  ──HTTPS / WSS──▶  Cloudflare Tunnel  ──▶  本机 daemon (:8787)  ──▶  Claude Code CLI / Codex CLI
@@ -109,11 +109,11 @@ npm run cc-remote -- -WorkspaceDir "C:\path\to\your-project"
 
 ### 3. 手机端
 
-1. 安装 [v4.4.0 APK](https://github.com/TangBo-cpu/cc-remote/releases/download/v4.4.0/cc-remote-v4.4.0-android.apk)（测试签名，个人使用；覆盖更新时不要卸载旧版）
+1. 安装 [v4.4.1 APK](https://github.com/TangBo-cpu/cc-remote/releases/download/v4.4.1/cc-remote-v4.4.1-android.apk)（测试签名，个人使用；覆盖更新时不要卸载旧版）
 2. 允许「未知来源」安装
 3. 打开 App → 扫启动器窗口或终端中的二维码 → 确认电脑名与服务地址 → 进入控制台
 
-Android App 版本为 `4.4.0+4049`。已使用 v4.3.0 的用户只需覆盖安装新版 APK，保留已有配对与设置。更早版本如需并行运行 Codex 会话，请同时更新电脑端代码并重启 daemon。
+Android App 版本为 `4.4.1+4050`。请直接覆盖安装，保留已有配对与设置。要接收 Codex 提问通知，请同时更新电脑端代码并重启 daemon，在手机「设置 → 后台通知」中打开提醒，并允许 Android 发送通知。
 
 ### 4. 开始对话
 
@@ -158,7 +158,7 @@ Android App 版本为 `4.4.0+4049`。已使用 v4.3.0 的用户只需覆盖安�
 
 **通知与偏好**
 
-- Android 后台本地通知（完成 / 失败 / 等待权限）
+- Android 后台本地通知（Codex 提问、等待权限、完成、失败和停止）。提问提醒需要同时更新手机端和电脑端并重启 daemon，详见[通知设置](mobile/README.md#通知)。
 - 字号滑杆（90%–110%，步进 1%，默认 100%）
 - 外观：跟随系统 / 浅色 / 深色，选择本地持久化
 
@@ -263,7 +263,7 @@ cc-remote -DisableBypassPermissions
 
 ## 版本
 
-当前公开版：**[v4.4.0](https://github.com/TangBo-cpu/cc-remote/releases/tag/v4.4.0)**
-APK：[`cc-remote-v4.4.0-android.apk`](https://github.com/TangBo-cpu/cc-remote/releases/download/v4.4.0/cc-remote-v4.4.0-android.apk)
+当前公开版：**[v4.4.1](https://github.com/TangBo-cpu/cc-remote/releases/tag/v4.4.1)**
+APK：[`cc-remote-v4.4.1-android.apk`](https://github.com/TangBo-cpu/cc-remote/releases/download/v4.4.1/cc-remote-v4.4.1-android.apk)
 
-v4.4.0 将所有项目的运行中任务和待授权任务固定在对话列表顶部，显示项目名和引擎。任务结束后，会话回到原来的置顶或最近列表。本版还修复了 Android 上 Codex 可视化卡片空白或报错的问题。Android 版本为 `4.4.0+4049`，电脑端 package 版本为 `4.4.0`。
+v4.4.1 支持跨项目接收 Codex 提问通知，点击即可回到对应会话。本版还修复了 Android 发布包缺少通知图标导致提醒失效的问题。普通对话列表顶部始终显示「待授权」和「运行中」的数量，空闲时显示 0。Android 版本为 `4.4.1+4050`，电脑端版本为 `4.4.1`。

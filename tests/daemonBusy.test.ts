@@ -180,6 +180,11 @@ test('two Codex sessions stream independently and can be selected, resumed and s
     const b = await create();
     prompt(b, 'B');
     const startedB = await event(b, 'text', message => message.text === 'B started');
+    const question = await event(b, 'codex_question');
+    assert.deepEqual(question, {
+      type: 'codex_question', sessionId: b, projectId: activeProjectId, engine: 'codex',
+      runId: startedB.runId, questionId: 'question-b', question: '选择哪个方案？',
+    });
     assert.notEqual(startedA.runId, startedB.runId);
     prompt(a, 'repeated-A');
     assert.equal((await event(a, 'error')).message, 'claude_is_busy');
@@ -202,6 +207,7 @@ test('two Codex sessions stream independently and can be selected, resumed and s
     await once(socket, 'close');
     reconnected = await connectWithToken(token);
     const snapshotA = await event(a, 'transcript_snapshot');
+    assert.deepEqual(await event(b, 'codex_question'), question);
     assert.equal(snapshotA.runId, startedA.runId);
     assert.equal(snapshotA.running, true);
     send({ type: 'get_transcript', sessionId: b });
@@ -211,6 +217,7 @@ test('two Codex sessions stream independently and can be selected, resumed and s
     assert.match(JSON.stringify(snapshotA.messages), /A started/);
     assert.doesNotMatch(JSON.stringify(snapshotA.messages), /B started/);
     assert.match(JSON.stringify(snapshotB.messages), /B started/);
+    assert.match(JSON.stringify(snapshotB.messages), /选择哪个方案/);
     assert.doesNotMatch(JSON.stringify(snapshotB.messages), /A started/);
 
     const staleStop = await request(`/api/stop?sessionId=${a}&runId=${startedB.runId}`, { method: 'POST' });

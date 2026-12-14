@@ -173,6 +173,13 @@ input.on('line', line => {
     const label = message.params.input.find(item => item.type === 'text').text;
     const itemId = `${turnId}-message`;
     notify('item/agentMessage/delta', { threadId, turnId, itemId, delta: `${label} started` });
+    if (label === 'B') {
+      notify('item/completed', { threadId, turnId, item: {
+        type: 'agentMessage', id: 'question-b', phase: 'final_answer', delivery: 'async',
+        questions: [{ title: '选择哪个方案？', options: ['一', '二'] }],
+        text: '选择哪个方案？\n- 一\n- 二',
+      } });
+    }
     const timer = setInterval(() => {
       if (!existsSync(`${label}.finish`)) return;
       clearInterval(timer);

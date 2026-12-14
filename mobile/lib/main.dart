@@ -457,6 +457,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
   late final ClaudeEffortPreferenceStore effortPreferenceStore;
   late final CameraPermissionService cameraPermissionService;
   String? pendingNotificationSessionId;
+  final lastCodexQuestion = <String, (String, String)>{};
   QueuedPrompt? queuedPrompt;
   int peekGeneration = 0;
   String? viewingSessionId;
@@ -520,6 +521,8 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         widget.cameraPermissionService ?? const SystemCameraPermissionService();
     notificationController = BackgroundNotificationController(
       service: notificationService,
+      lifecycleState:
+          WidgetsBinding.instance.lifecycleState ?? AppLifecycleState.resumed,
     );
     WidgetsBinding.instance.addObserver(this);
     promptController.addListener(handlePromptChanged);
@@ -613,12 +616,14 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
     var enabled = storedEnabled;
     try {
       await notificationService.initialize(onTap: handleNotificationTap);
-      if (enabled) enabled = await notificationService.requestPermission();
+      if (enabled) {
+        enabled = await notificationService.requestPermission();
+        if (!enabled) await notificationPreferenceStore.save(false);
+      }
     } catch (_) {
       enabled = false;
     }
     notificationController.enabled = enabled;
-    await notificationPreferenceStore.save(enabled);
     if (!mounted) return;
     setState(() {
       notificationsEnabled = enabled;
@@ -909,6 +914,11 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
     final sessionId = pendingNotificationSessionId;
     if (sessionId == null || route != ShellRoute.chat) return;
     if (uploadingAttachments) return;
+    // A notification tap can arrive before authentication and the catalog.
+    if (sessionId != activeSessionId &&
+        ((!wsReady && !running) || remoteSessions.isEmpty)) {
+      return;
+    }
     pendingNotificationSessionId = null;
     if (sessionId == activeSessionId) {
       if (viewingSessionId != null) {
@@ -916,7 +926,6 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       }
       return;
     }
-    if (!wsReady && !running) return;
     selectRemoteSession(sessionId);
   }
 
@@ -924,16 +933,14 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
     required String key,
     required String title,
     String? detail,
+    RemoteSessionSummary? source,
   }) {
     if (!notificationsReady) return;
-    RemoteProjectSummary? project;
-    for (final item in projects) {
-      if (item.id == activeProjectId) project = item;
-    }
-    RemoteSessionSummary? remoteSession;
-    for (final item in remoteSessions) {
-      if (item.id == activeSessionId) remoteSession = item;
-    }
+    final remoteSession = source ??
+        remoteSessions.where((s) => s.id == activeSessionId).firstOrNull;
+    final target = remoteSession?.id ?? activeSessionId;
+    final projectId = remoteSession?.projectId ?? activeProjectId;
+    final project = projects.where((p) => p.id == projectId).firstOrNull;
     unawaited(
       notificationController
           .notify(
@@ -941,11 +948,13 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
               key: key,
               title: title,
               body: notificationBody(
-                projectName: project?.name ?? session?.workspaceName,
+                projectName:
+                    project?.name ??
+                    (target == activeSessionId ? session?.workspaceName : null),
                 sessionTitle: remoteSession?.title,
                 detail: detail,
               ),
-              sessionId: activeSessionId,
+              sessionId: target,
             ),
           )
           .catchError((_) {}),
@@ -1011,6 +1020,8 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
   }
 
   Future<void> clearTranscriptStore() async {
+    lastCodexQuestion.clear();
+    pendingNotificationSessionId = null;
     clearStreamTextBatch(apply: false);
     streamPersistTimer?.cancel();
     streamPersistTimer = null;
@@ -1513,6 +1524,33 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
     if (!acceptWsMessage(decoded)) return;
 
     switch (decoded['type']) {
+      case 'codex_question':
+        // This is a notification for any running session, never a chat mutation.
+        final id = decoded['sessionId'];
+        final run = decoded['runId'];
+        final questionId = decoded['questionId'];
+        if (decoded['engine'] != 'codex' ||
+            id is! String ||
+            run is! String ||
+            run.isEmpty ||
+            questionId is! String ||
+            questionId.isEmpty ||
+            (id == activeSessionId &&
+                activeRunId != null &&
+                run != activeRunId) ||
+            lastCodexQuestion[id] == (run, questionId)) {
+          return;
+        }
+        final source = remoteSessions.where((s) => s.id == id).firstOrNull;
+        if (source == null || source.engine != SessionEngine.codex) return;
+        lastCodexQuestion[id] = (run, questionId);
+        final question = decoded['question'];
+        showBackgroundNotification(
+          key: 'question-$id-$run-$questionId',
+          title: 'Codex 有问题需要你回答',
+          detail: question is String ? question : null,
+          source: source,
+        );
       case 'catalog':
         final catalog = RemoteProjectCatalog.tryParse(decoded);
 
@@ -2833,6 +2871,9 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
     remoteSessions
       ..clear()
       ..addAll(catalog.sessions);
+    lastCodexQuestion.removeWhere(
+      (id, _) => !remoteSessions.any((s) => s.id == id && s.running),
+    );
     final project = catalog.activeProject;
     if (project != null && session != null) {
       session = session!.copyWith(workspaceDir: project.path);
@@ -7656,7 +7697,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                           ),
                         ),
                         subtitle: Text(
-                          '任务完成、失败或等待权限时提醒',
+                          'Codex 提问、权限确认及任务完成、失败或停止时提醒',
                           style: TextStyle(
                             color: palette.muted,
                             fontSize: 11.5,

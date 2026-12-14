@@ -31,8 +31,8 @@ class LocalBackgroundNotificationService
     : plugin = plugin ?? FlutterLocalNotificationsPlugin();
 
   static const channelId = 'cc_remote_tasks';
-  static const channelName = 'Claude 任务';
-  static const channelDescription = '任务完成、执行失败和权限确认通知';
+  static const channelName = 'CC Remote 任务';
+  static const channelDescription = 'Codex 提问、权限确认和任务结果通知';
 
   final FlutterLocalNotificationsPlugin plugin;
 
@@ -69,7 +69,7 @@ class LocalBackgroundNotificationService
       payload: notification.sessionId == null
           ? null
           : 'session:${notification.sessionId}',
-      notificationDetails: const NotificationDetails(
+      notificationDetails: NotificationDetails(
         android: AndroidNotificationDetails(
           channelId,
           channelName,
@@ -77,6 +77,7 @@ class LocalBackgroundNotificationService
           importance: Importance.high,
           priority: Priority.high,
           category: AndroidNotificationCategory.status,
+          styleInformation: BigTextStyleInformation(notification.body),
         ),
       ),
     );

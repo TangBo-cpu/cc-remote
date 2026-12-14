@@ -18,6 +18,10 @@ def verify(apk: Path) -> int:
 
         require("AssetManifest.bin")
         require("FontManifest.json")
+        # The notification plugin resolves this drawable by name at runtime.
+        resources = archive.read("resources.arsc")
+        if not any("ic_notification".encode(enc) in resources for enc in ("utf-8", "utf-16le")):
+            raise ValueError("Missing Android notification icon: ic_notification")
         fonts = json.loads(archive.read(prefix + "FontManifest.json"))
         families = {font["family"] for font in fonts}
         for family in (

@@ -430,10 +430,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(
-        find.byKey(const ValueKey('session-signal-running')),
-        findsNothing,
-      );
+      expect(find.byKey(const ValueKey('session-tasks-all')), findsNothing);
+      expect(find.bySemanticsLabel('0 条运行中会话'), findsOneWidget);
+      expect(find.bySemanticsLabel('0 条待授权会话'), findsOneWidget);
       expect(
         tester.getTopLeft(current).dy,
         greaterThan(tester.getTopLeft(find.text('置顶')).dy),
@@ -547,7 +546,8 @@ void main() {
       page(sessions: [current, waiting, item('working'), other, archive]),
     );
     await tester.pumpAndSettle();
-    expect(running, findsNothing);
+    expect(tester.widget<FilledButton>(running).onPressed, isNull);
+    expect(find.bySemanticsLabel('0 条运行中会话'), findsOneWidget);
     expect(find.text('current'), findsOneWidget);
 
     await chooseProject(tester, 'p2');
@@ -579,6 +579,12 @@ void main() {
           select: (id) => selected = id,
         ),
       );
+      final running = find.byKey(const ValueKey('session-signal-running'));
+      final attention = find.byKey(const ValueKey('session-signal-attention'));
+      expect(tester.widget<FilledButton>(running).onPressed, isNull);
+      expect(tester.widget<FilledButton>(attention).onPressed, isNull);
+      final statusY = tester.getTopLeft(running).dy;
+      await capture(tester, 'idle');
       expect(
         tester.getSize(find.byKey(const ValueKey('session-current'))).height,
         greaterThanOrEqualTo(58),
@@ -603,7 +609,9 @@ void main() {
         ),
       );
       expect(last.hitTestable(), findsOneWidget);
+      expect(tester.getTopLeft(running).dy, statusY);
       await chooseProject(tester, 'p2');
+      expect(tester.getTopLeft(running).dy, statusY);
       expect(find.byKey(const ValueKey('session-other')), findsOneWidget);
       expect(selected, isNull);
       await chooseProject(tester, 'all');
@@ -1298,6 +1306,19 @@ void main() {
       );
       await tester.tap(find.text('open'));
       await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel('0 条运行中会话'), findsOneWidget);
+      catalog.value = RemoteProjectCatalog(
+        activeProjectId: 'p1',
+        activeSessionId: 'current',
+        projects: projects,
+        sessions: [
+          item('current'),
+          item('live', project: 'p2', running: true),
+        ],
+      );
+      await tester.pump();
+      expect(find.bySemanticsLabel('1 条运行中会话'), findsOneWidget);
+      expect(find.text('移动端应用 · Claude'), findsOneWidget);
       catalog.value = RemoteProjectCatalog(
         activeProjectId: 'p1',
         activeSessionId: 'current',
@@ -1305,6 +1326,7 @@ void main() {
         sessions: [item('current', title: 'updated title', pinned: true)],
       );
       await tester.pumpAndSettle();
+      expect(find.bySemanticsLabel('0 条运行中会话'), findsOneWidget);
       expect(find.text('updated title'), findsOneWidget);
       expect(find.text('置顶'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('create-session')));

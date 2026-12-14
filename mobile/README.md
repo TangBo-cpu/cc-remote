@@ -30,9 +30,9 @@ flutter run
 
 ## Android 安装
 
-当前公开版本为 [`v4.4.0`](https://github.com/TangBo-cpu/cc-remote/releases/tag/v4.4.0)。
+当前公开版本为 [`v4.4.1`](https://github.com/TangBo-cpu/cc-remote/releases/tag/v4.4.1)。
 
-- [直接下载 Android APK](https://github.com/TangBo-cpu/cc-remote/releases/download/v4.4.0/cc-remote-v4.4.0-android.apk)
+- [直接下载 Android APK](https://github.com/TangBo-cpu/cc-remote/releases/download/v4.4.1/cc-remote-v4.4.1-android.apk)
 
 下载后在 Android 手机上允许当前来源安装未知应用，并打开 APK 完成安装。当前 APK 使用测试签名，适合个人测试，不应作为应用商店正式包分发。
 
@@ -104,9 +104,11 @@ WebSocket 鉴权后，App 接收项目 catalog、当前 transcript、权限能�
 
 ## 通知
 
-App 在后台或锁屏时可以发送任务完成、失败、停止和等待权限通知。设置中可以关闭通知，点击通知会返回对应会话。
+应用在后台或锁屏时，会提醒你处理 Codex 提问和权限请求，也会通知任务完成、失败或停止。点击通知可回到对应会话。通知可能显示项目名、会话标题和问题摘要，锁屏预览由 Android 设置控制。
 
-通知依赖 App 仍有 WebSocket 连接。进程被系统彻底杀死后无法继续接收事件，后续需要 FCM。
+Codex 提问提醒需要更新手机端和电脑端并重启 daemon。应用会识别 Codex 发出的结构化提问，包括其他项目中仍在运行的会话。普通回复中的问号不会单独触发提醒。短暂断线后，电脑端会在重连时补发每个运行中任务的最近一条提问。
+
+升级后请在「设置 → 后台通知」确认开关已开启，并允许 Android 发送通知。部分旧版可能因通知初始化失败保存了关闭状态。提醒依赖应用进程和连接，系统暂停联网或结束进程时无法实时送达。
 
 ## 连接状态
 
@@ -127,7 +129,7 @@ App 在后台或锁屏时可以发送任务完成、失败、停止和等待权�
 
 ## 验证与发布状态
 
-v4.4.0 安装包版本为 `4.4.0+4049`，电脑端 package 版本为 `4.4.0`。发布包使用 release 模式并沿用测试签名。请直接覆盖安装，以保留配对数据。日常调试构建产物为 `app-debug.apk`。
+v4.4.1 安装包版本为 `4.4.1+4050`，电脑端 package 版本为 `4.4.1`。发布包使用 release 模式并沿用测试签名。请直接覆盖安装，以保留配对数据。日常调试构建产物为 `app-debug.apk`。
 
 连接恢复回归位于 `test/connection_stability_test.dart`、`test/websocket_client_test.dart` 和 `test/websocket_transport_test.dart`，覆盖启动离线、前后台恢复、HTTP 与 WebSocket 状态竞争、鉴权就绪及真实回环连接。可在 `mobile` 目录运行：
 

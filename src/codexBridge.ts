@@ -749,6 +749,21 @@ export class CodexBridge implements EngineBridge {
   }
 }
 
+export function extractCodexQuestion(event: unknown): { questionId: string; question?: string } | null {
+  if (!isRecord(event)) return null;
+  const request = event.type === 'item.tool.requestUserInput';
+  const item = request ? event : event.item;
+  if (!isRecord(item) || !Array.isArray(item.questions)) return null;
+  if (!request && (event.type !== 'item.completed'
+    || (item.type !== 'agentMessage' && item.type !== 'agent_message'))) return null;
+  const questionId = stringValue(request ? item.itemId : item.id);
+  const first = item.questions[0];
+  if (!questionId || !isRecord(first)) return null;
+  if (first.isSecret === true) return { questionId };
+  const question = stringValue(request ? first.question : first.title);
+  return question ? { questionId, question: truncate(question, 180) } : null;
+}
+
 export function extractCodexActivities(event: unknown): EngineActivity[] {
   if (!isRecord(event)
     || (event.type !== 'item.started' && event.type !== 'item.completed')

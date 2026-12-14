@@ -3,8 +3,21 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { CodexBridge, extractCodexSessionInfo } from '../src/codexBridge.js';
+import { CodexBridge, extractCodexQuestion, extractCodexSessionInfo } from '../src/codexBridge.js';
 import { createTranscriptState } from '../src/transcriptState.js';
+
+test('only structured Codex questions trigger previews and secret prompts stay private', () => {
+  const item = { type: 'agentMessage', id: 'q', text: '还需要什么？', phase: 'final_answer' };
+  assert.equal(extractCodexQuestion({ type: 'item.completed', item }), null);
+  const questions = [{ title: '请选一个方案', options: ['一', '二'] }];
+  assert.equal(extractCodexQuestion({ type: 'item.started', item: { ...item, questions } }), null);
+  assert.equal(extractCodexQuestion({ type: 'item.completed', item: { ...item, questions: [] } }), null);
+  const request = { type: 'item.tool.requestUserInput', itemId: 'tool-q' };
+  assert.deepEqual(extractCodexQuestion({ ...request, questions: [{ question: '确认吗？' }] }),
+    { questionId: 'tool-q', question: '确认吗？' });
+  assert.deepEqual(extractCodexQuestion({ ...request, questions: [{ question: 'PRIVATE', isSecret: true }] }),
+    { questionId: 'tool-q' });
+});
 
 test('codex token usage prefers the latest request over the thread total', () => {
   // tokenUsage.total accumulates across every turn; last is the most recent
