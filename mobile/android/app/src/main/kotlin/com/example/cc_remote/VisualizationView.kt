@@ -41,11 +41,17 @@ private class VisualizationView(context: Context, html: String) : PlatformView {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) safeBrowsingEnabled = true
         }
         CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+        // Serve the shell locally. WebView can route loadDataWithBaseURL through the blocked data: scheme.
+        val documentUrl = "https://visualization.invalid/"
+        val document = html.toByteArray()
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
 
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
                 val uri = request.url
+                if (request.isForMainFrame && request.method == "GET" && uri.toString() == documentUrl) {
+                    return WebResourceResponse("text/html", "utf-8", ByteArrayInputStream(document))
+                }
                 val allowedHost = uri.host in setOf(
                     "cdnjs.cloudflare.com", "cdn.jsdelivr.net", "esm.sh", "fonts.bunny.net",
                     "fonts.googleapis.com", "fonts.gstatic.com", "unpkg.com",
@@ -56,7 +62,7 @@ private class VisualizationView(context: Context, html: String) : PlatformView {
             }
         }
         // No native JS interface, file access, navigation, or authenticated app origin.
-        loadDataWithBaseURL("https://visualization.invalid/", html, "text/html", "utf-8", null)
+        loadUrl(documentUrl)
     }
 
     override fun getView(): View = webView

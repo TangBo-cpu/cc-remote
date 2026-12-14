@@ -4,19 +4,13 @@
 
 扫码或输入配对码后，你就能在手机上发指令、看流式回复、审批工具权限、浏览工作区与 Git 变更。电脑端 daemon 继续运行 Claude Code CLI 或 Codex CLI，手机负责远程控制与阅读。
 
-[下载 Android APK · v4.3.0](https://github.com/TangBo-cpu/cc-remote/releases/download/v4.3.0/cc-remote-v4.3.0-android.apk)
+[下载 Android APK · v4.4.0](https://github.com/TangBo-cpu/cc-remote/releases/download/v4.4.0/cc-remote-v4.4.0-android.apk)
 ·
-[Release 说明](https://github.com/TangBo-cpu/cc-remote/releases/tag/v4.3.0)
+[Release 说明](https://github.com/TangBo-cpu/cc-remote/releases/tag/v4.4.0)
 
 ```text
 手机 App  ──HTTPS / WSS──▶  Cloudflare Tunnel  ──▶  本机 daemon (:8787)  ──▶  Claude Code CLI / Codex CLI
 ```
-
-<p align="center">
-  <img src="docs/images/01-chat.png" alt="Android 实机对话界面" width="280" />
-</p>
-
-<p align="center"><sub>当前 Android 实机界面预览；字体与系统栏以设备设置为准</sub></p>
 
 ---
 
@@ -115,11 +109,11 @@ npm run cc-remote -- -WorkspaceDir "C:\path\to\your-project"
 
 ### 3. 手机端
 
-1. 安装 [v4.3.0 APK](https://github.com/TangBo-cpu/cc-remote/releases/download/v4.3.0/cc-remote-v4.3.0-android.apk)（测试签名，个人使用；覆盖更新时不要卸载旧版）
+1. 安装 [v4.4.0 APK](https://github.com/TangBo-cpu/cc-remote/releases/download/v4.4.0/cc-remote-v4.4.0-android.apk)（测试签名，个人使用；覆盖更新时不要卸载旧版）
 2. 允许「未知来源」安装
 3. 打开 App → 扫启动器窗口或终端中的二维码 → 确认电脑名与服务地址 → 进入控制台
 
-Android App 版本为 `4.3.0+4048`。并行运行 Codex 会话需要更新电脑端代码并重启 daemon。手机端可直接覆盖安装 v4.2.0，保留已有配对与设置。
+Android App 版本为 `4.4.0+4049`。已使用 v4.3.0 的用户只需覆盖安装新版 APK，保留已有配对与设置。更早版本如需并行运行 Codex 会话，请同时更新电脑端代码并重启 daemon。
 
 ### 4. 开始对话
 
@@ -269,7 +263,7 @@ cc-remote -DisableBypassPermissions
 
 ## 版本
 
-当前公开版：**[v4.3.0](https://github.com/TangBo-cpu/cc-remote/releases/tag/v4.3.0)**
-APK：[`cc-remote-v4.3.0-android.apk`](https://github.com/TangBo-cpu/cc-remote/releases/download/v4.3.0/cc-remote-v4.3.0-android.apk)
+当前公开版：**[v4.4.0](https://github.com/TangBo-cpu/cc-remote/releases/tag/v4.4.0)**
+APK：[`cc-remote-v4.4.0-android.apk`](https://github.com/TangBo-cpu/cc-remote/releases/download/v4.4.0/cc-remote-v4.4.0-android.apk)
 
-v4.3.0 支持最多两个 Codex 会话并行运行，可在运行期间切换、新建并按会话单独停止任务；同时优化了电脑端、Web 与 Android 客户端的响应、内存占用和滚动绘制性能。Android 版本为 `4.3.0+4048`，电脑端 package 版本为 `4.3.0`。
+v4.4.0 将所有项目的运行中任务和待授权任务固定在对话列表顶部，显示项目名和引擎。任务结束后，会话回到原来的置顶或最近列表。本版还修复了 Android 上 Codex 可视化卡片空白或报错的问题。Android 版本为 `4.4.0+4049`，电脑端 package 版本为 `4.4.0`。

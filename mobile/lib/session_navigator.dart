@@ -423,7 +423,7 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
   List<RemoteSessionSummary>? filteredSessions;
   List<RemoteSessionSummary> pinnedSessions = [];
   List<RemoteSessionSummary> unpinnedSessions = [];
-  final signalCounts = <_SessionSignal, int>{};
+  final signalSessions = <_SessionSignal, List<RemoteSessionSummary>>{};
   Map<String, RemoteProjectSummary>? projectIndex;
   Map<String, int>? unarchivedSessionCounts;
 
@@ -777,6 +777,19 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
     final palette = AppPalette.of(context);
     final active = item.id == widget.activeSessionId;
     final signal = _SessionSignal.of(item);
+    final live = signal != null && !searchOpen && !showArchived;
+    final engine = item.engine == SessionEngine.codex ? 'Codex' : 'Claude';
+    final title = Text(
+      item.title,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: TextStyle(
+        fontSize: 15,
+        color: palette.ink,
+        height: live ? 1.25 : null,
+        fontWeight: active || live ? FontWeight.w600 : FontWeight.w500,
+      ),
+    );
     return _SessionGroupRow(
       first: first,
       last: last,
@@ -827,6 +840,13 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
                         ),
                         child: Row(
                           children: [
+                            if (live) ...[
+                              _TaskDisplay(
+                                key: ValueKey(item.id),
+                                signal: signal,
+                              ),
+                              const SizedBox(width: 10),
+                            ],
                             Expanded(
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(
@@ -836,86 +856,81 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    LayoutBuilder(
-                                      builder: (context, constraints) => Row(
-                                        children: [
-                                          Expanded(
-                                            child: Text(
-                                              item.title,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: TextStyle(
-                                                fontSize: 15,
-                                                color: palette.ink,
-                                                fontWeight: active
-                                                    ? FontWeight.w600
-                                                    : FontWeight.w500,
+                                    if (live)
+                                      title
+                                    else
+                                      LayoutBuilder(
+                                        builder: (context, constraints) => Row(
+                                          children: [
+                                            Expanded(child: title),
+                                            const SizedBox(width: 6),
+                                            ConstrainedBox(
+                                              constraints: BoxConstraints(
+                                                maxWidth:
+                                                    constraints.maxWidth * 0.4,
+                                              ),
+                                              child: Text(
+                                                updatedLabel(item.updatedAt),
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                textAlign: TextAlign.end,
+                                                style: TextStyle(
+                                                  fontSize: 11.5,
+                                                  color: palette.inactive,
+                                                  fontFeatures: const [
+                                                    ui.FontFeature.tabularFigures(),
+                                                  ],
+                                                ),
                                               ),
                                             ),
-                                          ),
-                                          const SizedBox(width: 6),
-                                          ConstrainedBox(
-                                            constraints: BoxConstraints(
-                                              maxWidth:
-                                                  constraints.maxWidth * 0.4,
+                                          ],
+                                        ),
+                                      ),
+                                    const SizedBox(height: 3),
+                                    if (live)
+                                      taskMetadata(
+                                        signal,
+                                        engine,
+                                        item.projectId,
+                                      )
+                                    else
+                                      Wrap(
+                                        spacing: 5,
+                                        runSpacing: 3,
+                                        crossAxisAlignment:
+                                            WrapCrossAlignment.center,
+                                        children: [
+                                          metadataPill(
+                                            engine,
+                                            fill: palette.settingsControlFill,
+                                            style: TextStyle(
+                                              color: palette.muted,
+                                              fontFamily:
+                                                  AppTypography.codeFontFamily,
+                                              fontFamilyFallback: AppTypography
+                                                  .codeFontFamilyFallback,
                                             ),
-                                            child: Text(
-                                              updatedLabel(item.updatedAt),
+                                          ),
+                                          if (projectFilter == null)
+                                            Text(
+                                              projectName(item.projectId),
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
-                                              textAlign: TextAlign.end,
                                               style: TextStyle(
                                                 fontSize: 11.5,
-                                                color: palette.inactive,
-                                                fontFeatures: const [
-                                                  ui.FontFeature.tabularFigures(),
-                                                ],
+                                                color: palette.muted,
                                               ),
                                             ),
-                                          ),
+                                          if (signal != null)
+                                            metadataPill(
+                                              signal.label,
+                                              fill: signal.fill(palette),
+                                              style: TextStyle(
+                                                color: signal.ink(palette),
+                                              ),
+                                            ),
                                         ],
                                       ),
-                                    ),
-                                    const SizedBox(height: 3),
-                                    Wrap(
-                                      spacing: 5,
-                                      runSpacing: 3,
-                                      crossAxisAlignment:
-                                          WrapCrossAlignment.center,
-                                      children: [
-                                        metadataPill(
-                                          item.engine == SessionEngine.codex
-                                              ? 'Codex'
-                                              : 'Claude',
-                                          fill: palette.settingsControlFill,
-                                          style: TextStyle(
-                                            color: palette.muted,
-                                            fontFamily:
-                                                AppTypography.codeFontFamily,
-                                            fontFamilyFallback: AppTypography
-                                                .codeFontFamilyFallback,
-                                          ),
-                                        ),
-                                        if (projectFilter == null)
-                                          Text(
-                                            projectName(item.projectId),
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: TextStyle(
-                                              fontSize: 11.5,
-                                              color: palette.muted,
-                                            ),
-                                          ),
-                                        if (signal != null)
-                                          metadataPill(
-                                            signal.label,
-                                            fill: signal.fill(palette),
-                                            style: TextStyle(
-                                              color: signal.ink(palette),
-                                            ),
-                                          ),
-                                      ],
-                                    ),
                                   ],
                                 ),
                               ),
@@ -948,6 +963,31 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
           );
         },
       ),
+    );
+  }
+
+  Widget taskMetadata(_SessionSignal signal, String engine, String projectId) {
+    final palette = AppPalette.of(context);
+    final style = TextStyle(fontSize: 11.5, height: 1.25, color: palette.muted);
+    return Row(
+      children: [
+        Text(
+          signal.label,
+          style: style.copyWith(
+            color: signal.ink(palette),
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(
+            '${projectName(projectId)} · $engine',
+            style: style,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+      ],
     );
   }
 
@@ -1021,35 +1061,49 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
 
   void prepareScopedSessions() {
     if (filteredSessions != null) return;
-    final sessions =
-        widget.sessions
-            .where(
-              (item) =>
-                  item.archived == showArchived &&
-                  (projectFilter == null || item.projectId == projectFilter) &&
-                  (engineFilter == null || item.engine == engineFilter),
-            )
-            .toList()
-          ..sort((a, b) {
-            final order = b.updatedAt.compareTo(a.updatedAt);
-            return order != 0 ? order : a.id.compareTo(b.id);
-          });
+    int newestFirst(RemoteSessionSummary a, RemoteSessionSummary b) {
+      final order = b.updatedAt.compareTo(a.updatedAt);
+      return order != 0 ? order : a.id.compareTo(b.id);
+    }
+
+    signalSessions.clear();
+    final sessions = <RemoteSessionSummary>[];
+    for (final item in widget.sessions) {
+      if (item.archived != showArchived ||
+          (engineFilter != null && item.engine != engineFilter)) {
+        continue;
+      }
+      // Keep concurrent tasks in reach even when browsing another project.
+      if (_SessionSignal.of(item) case final signal? when !showArchived) {
+        (signalSessions[signal] ??= []).add(item);
+      }
+      if (projectFilter == null || item.projectId == projectFilter) {
+        sessions.add(item);
+      }
+    }
+    for (final tasks in signalSessions.values) {
+      tasks.sort(newestFirst);
+    }
+    sessions.sort(newestFirst);
     filteredSessions = sessions;
     pinnedSessions = [];
     unpinnedSessions = [];
-    signalCounts.clear();
     for (final session in sessions) {
+      if (_SessionSignal.of(session) != null) continue;
       (session.pinned ? pinnedSessions : unpinnedSessions).add(session);
-      if (_SessionSignal.of(session) case final signal? when !showArchived) {
-        signalCounts[signal] = (signalCounts[signal] ?? 0) + 1;
-      }
     }
-    if (!signalCounts.containsKey(signalFilter)) signalFilter = null;
+    if (!signalSessions.containsKey(signalFilter)) signalFilter = null;
   }
 
   Widget sessionList({required double bottomPadding}) {
     final sessions = filteredSessions!;
-    if (sessions.isEmpty) {
+    final signal = showArchived || searchOpen ? null : signalFilter;
+    final tasks = [
+      if (!searchOpen && !showArchived)
+        for (final status in _SessionSignal.values)
+          if (signal == null || signal == status) ...?signalSessions[status],
+    ];
+    if (sessions.isEmpty && tasks.isEmpty) {
       return emptyState(
         showArchived ? '没有已归档的会话' : '没有符合条件的会话',
         showArchived ? '归档后会话会保留在这里，可随时查看或恢复。' : '试试其他筛选条件，或新建会话。',
@@ -1057,25 +1111,21 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
         bottomPadding: bottomPadding,
       );
     }
-    final signal = showArchived || searchOpen ? null : signalFilter;
-    final groups = showArchived
-        ? [(null, sessions)]
-        : [('置顶', pinnedSessions), ('最近', unpinnedSessions)];
     final rows = [
-      for (final (label, items) in groups)
-        (
-          label,
-          signal == null
-              ? items
-              : items
-                    .where((item) => _SessionSignal.of(item) == signal)
-                    .toList(),
-        ),
+      if (showArchived)
+        (null, sessions)
+      else if (searchOpen && signalSessions.isNotEmpty) ...[
+        ('置顶', sessions.where((item) => item.pinned).toList()),
+        ('最近', sessions.where((item) => !item.pinned).toList()),
+      ] else if (signal == null) ...[
+        ('置顶', pinnedSessions),
+        ('最近', unpinnedSessions),
+      ],
     ].where((group) => group.$2.isNotEmpty).toList();
-    return ListView.builder(
+    final history = ListView.builder(
       key: PageStorageKey(
         'session-list-$showArchived-$projectFilter-$engineFilter'
-        '${searchOpen ? '-search' : ''}${signal == null ? '' : '-${signal.name}'}',
+        '${searchOpen ? '-search' : ''}',
       ),
       padding: EdgeInsets.only(
         top: showArchived ? 8 : 0,
@@ -1103,6 +1153,32 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
         }
         return null;
       },
+    );
+    if (tasks.isEmpty) return history;
+    final liveList = ListView.builder(
+      key: ValueKey('session-tasks-${signal?.name ?? 'all'}'),
+      primary: false,
+      shrinkWrap: true,
+      padding: EdgeInsets.only(bottom: rows.isEmpty ? bottomPadding : 0),
+      itemCount: tasks.length,
+      itemBuilder: (_, index) => sessionRow(
+        tasks[index],
+        first: index == 0,
+        last: index == tasks.length - 1,
+      ),
+    );
+    if (rows.isEmpty) return liveList;
+    return LayoutBuilder(
+      builder: (_, constraints) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: constraints.maxHeight / 2),
+            child: liveList,
+          ),
+          Expanded(child: history),
+        ],
+      ),
     );
   }
 
@@ -1406,7 +1482,7 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
 
   Widget sessionSignalPill(_SessionSignal signal) {
     final palette = AppPalette.of(context);
-    final count = signalCounts[signal] ?? 0;
+    final count = signalSessions[signal]?.length ?? 0;
     final selected = signalFilter == signal;
     final enabled = count > 0 && mutatingId == null;
     final ink = signal.ink(palette);
@@ -1475,7 +1551,6 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
               RollingNumber(
                 text: count > 99 ? '99+' : '$count',
                 value: count,
-                reserve: '88+',
                 style: TextStyle(
                   fontFamily: AppTypography.codeFontFamily,
                   fontFamilyFallback: AppTypography.codeFontFamilyFallback,
@@ -1722,12 +1797,12 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
                           )
                         else ...[
                           if (showArchived) projectSwitcher(),
-                          if (!showArchived && signalCounts.isNotEmpty)
-                            Wrap(
+                          if (!showArchived && signalSessions.isNotEmpty)
+                            Row(
                               spacing: 6,
                               children: [
                                 for (final signal in _SessionSignal.values)
-                                  sessionSignalPill(signal),
+                                  Expanded(child: sessionSignalPill(signal)),
                               ],
                             ),
                           if (engineFilter != null)
@@ -1824,6 +1899,91 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
       ),
     );
   }
+}
+
+class _TaskDisplay extends StatelessWidget {
+  const _TaskDisplay({super.key, required this.signal});
+
+  final _SessionSignal signal;
+
+  @override
+  Widget build(BuildContext context) {
+    Widget screen(bool stride) => CustomPaint(
+      size: const Size.square(38),
+      painter: _TaskDisplayPainter(signal, stride),
+    );
+    if (signal == _SessionSignal.attention ||
+        MediaQuery.disableAnimationsOf(context)) {
+      return screen(false);
+    }
+    return RepaintBoundary(
+      child: TweenAnimationBuilder<int>(
+        tween: StepTween(begin: 0, end: 4),
+        duration: const Duration(milliseconds: 720),
+        builder: (_, frame, _) => screen(frame.isOdd),
+      ),
+    );
+  }
+}
+
+class _TaskDisplayPainter extends CustomPainter {
+  const _TaskDisplayPainter(this.signal, this.stride);
+
+  final _SessionSignal signal;
+  final bool stride;
+  static const running = [
+    '       ##    ',
+    '       #     ',
+    '    ######## ',
+    ' - ##########',
+    '   ###  #  ##',
+    '-- ###  #  ##',
+    '   ##########',
+    ' -  ######## ',
+    '     #   #   ',
+    '   ##     ## ',
+  ];
+  static const waiting = [
+    '            #',
+    '    ##      #',
+    '     #      #',
+    '  ########   ',
+    ' ########## #',
+    ' ##  ##  ##  ',
+    ' ##  ##  ##  ',
+    ' ##########  ',
+    '  ########   ',
+    '  ##    ##   ',
+  ];
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final pixels = signal == _SessionSignal.attention ? waiting : running;
+    final light = signal.ink(AppPalette.dark);
+    final paint = Paint()..color = const Color(0xFF202433);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(Offset.zero & size, const Radius.circular(11)),
+      paint,
+    );
+    canvas.translate((size.width - 26) / 2, (size.height - 20) / 2);
+    final dim = light.withValues(alpha: 0.09);
+    final trail = light.withValues(alpha: 0.65);
+    for (var y = 0; y < pixels.length; y++) {
+      final row = stride && y == 9 ? '     ## ##   ' : pixels[y];
+      for (var x = 0; x < row.length; x++) {
+        paint.color = switch (row[x]) {
+          '#' => light,
+          '-' when !stride => trail,
+          _ => dim,
+        };
+        canvas.drawRect(Rect.fromLTWH(x * 2.0, y * 2.0, 1.75, 1.75), paint);
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_TaskDisplayPainter oldDelegate) =>
+      oldDelegate.signal != signal || oldDelegate.stride != stride;
 }
 
 class _SessionIconButton extends StatelessWidget {

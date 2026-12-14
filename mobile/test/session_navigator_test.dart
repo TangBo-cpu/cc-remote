@@ -305,7 +305,7 @@ void main() {
     },
   );
 
-  testWidgets('current project shows pinned then recent without duplicates', (
+  testWidgets('cross-project tasks precede scoped pinned and recent sessions', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(390, 844));
@@ -316,6 +316,7 @@ void main() {
         sessions: [
           item('current', pinned: true),
           item('waiting', project: 'p2', attention: true, running: true),
+          item('elsewhere', project: 'p2'),
           item('recent', updatedAt: 2),
           item('old', updatedAt: 1),
           item('archive', archived: true),
@@ -349,8 +350,22 @@ void main() {
       tester.getBottomLeft(find.byKey(const ValueKey('session-recent'))).dy,
       tester.getTopLeft(find.byKey(const ValueKey('session-old'))).dy,
     );
-    expect(find.byKey(const ValueKey('session-waiting')), findsNothing);
+    final waiting = find.byKey(const ValueKey('session-waiting'));
+    expect(find.text('elsewhere'), findsNothing);
+    expect(find.text('移动端应用 · Claude'), findsOneWidget);
+    expect(
+      tester.getTopLeft(waiting).dy,
+      lessThan(tester.getTopLeft(find.text('置顶')).dy),
+    );
+    await tester.tap(waiting);
+    expect(selected, 'waiting');
+    await openSearch(tester);
+    expect(waiting, findsNothing);
+    await tester.tap(find.byKey(const ValueKey('session-view-back')));
+    await tester.pumpAndSettle();
     await chooseProject(tester, 'all');
+    expect(waiting, findsOneWidget);
+    expect(find.text('elsewhere'), findsOneWidget);
     expect(
       find.descendant(
         of: find.byKey(const ValueKey('session-waiting')),
@@ -365,8 +380,101 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('session-archive-toggle')));
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('session-archive')), findsOneWidget);
+    expect(waiting, findsNothing);
     await tester.tap(find.byKey(const ValueKey('session-archive')));
     expect(selected, 'archive');
+  });
+
+  testWidgets(
+    'live tasks stay reachable while history scrolls and return to their groups',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(342, 720));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      String? selected;
+      final history = [
+        for (var i = 0; i < 30; i++) item('old-$i', updatedAt: 100 - i),
+      ];
+      final current = find.byKey(const ValueKey('session-current'));
+      final second = find.byKey(const ValueKey('session-second'));
+      final list = find.byKey(
+        const PageStorageKey('session-list-false-p1-null'),
+      );
+      await tester.pumpWidget(
+        page(
+          sessions: [
+            item('current', running: true, pinned: true),
+            item('second', running: true, updatedAt: 1),
+            ...history,
+          ],
+          select: (id) => selected = id,
+        ),
+      );
+      expect(find.text('置顶'), findsNothing);
+      expect(current.hitTestable(), findsOneWidget);
+      expect(second.hitTestable(), findsOneWidget);
+      final firstY = tester.getTopLeft(current).dy;
+      final secondY = tester.getTopLeft(second).dy;
+      expect(secondY, lessThan(tester.getTopLeft(find.text('最近')).dy));
+      await tester.drag(list, const Offset(0, -860));
+      await tester.pumpAndSettle();
+      expect(find.text('old-0').hitTestable(), findsNothing);
+      expect(tester.getTopLeft(current).dy, firstY);
+      expect(tester.getTopLeft(second).dy, secondY);
+      await tester.tap(second);
+      expect(selected, 'second');
+      await tester.drag(list, const Offset(0, 2000));
+      await tester.pumpAndSettle();
+      await tester.pumpWidget(
+        page(
+          sessions: [item('current', pinned: true), item('second'), ...history],
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('session-signal-running')),
+        findsNothing,
+      );
+      expect(
+        tester.getTopLeft(current).dy,
+        greaterThan(tester.getTopLeft(find.text('置顶')).dy),
+      );
+      expect(
+        tester.getTopLeft(second).dy,
+        greaterThan(tester.getTopLeft(find.text('最近')).dy),
+      );
+    },
+  );
+
+  testWidgets('a narrow drawer keeps overflowing tasks and history reachable', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(272, 568));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      page(
+        scale: 2,
+        highContrast: true,
+        sessions: [
+          item('current', running: true, attention: true),
+          for (var i = 0; i < 5; i++)
+            item('task-$i', running: true, project: 'p2', updatedAt: 10 - i),
+          item('history'),
+        ],
+      ),
+    );
+    final tasks = find.byKey(const ValueKey('session-tasks-all'));
+    final history = find.byKey(const ValueKey('session-history'));
+    expect(
+      find.byKey(const ValueKey('session-menu-current')).hitTestable(),
+      findsOneWidget,
+    );
+    expect(history.hitTestable(), findsOneWidget);
+    final historyY = tester.getTopLeft(history).dy;
+    await tester.drag(tasks, const Offset(0, -650));
+    await tester.pumpAndSettle();
+    expect(find.text('task-4').hitTestable(), findsOneWidget);
+    expect(tester.getTopLeft(history).dy, historyY);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('signal filters follow scope and clear when the status ends', (
@@ -380,7 +488,12 @@ void main() {
       attention: true,
       running: true,
     );
-    final other = item('other', project: 'p2', attention: true);
+    final other = item(
+      'other',
+      project: 'p2',
+      engine: SessionEngine.codex,
+      attention: true,
+    );
     final archive = item('archive', archived: true, running: true);
     final attention = find.byKey(const ValueKey('session-signal-attention'));
     final running = find.byKey(const ValueKey('session-signal-running'));
@@ -395,7 +508,7 @@ void main() {
         ],
       ),
     );
-    expect(find.bySemanticsLabel('1 条待授权会话'), findsOneWidget);
+    expect(find.bySemanticsLabel('2 条待授权会话'), findsOneWidget);
     expect(find.bySemanticsLabel('1 条运行中会话'), findsOneWidget);
     expect(
       tester.widget<ThinkingOrbIcon>(find.byType(ThinkingOrbIcon)).size,
@@ -405,6 +518,7 @@ void main() {
     await tester.tap(attention);
     await tester.pumpAndSettle();
     expect(find.text('waiting'), findsOneWidget);
+    expect(find.text('other'), findsOneWidget);
     expect(find.text('working'), findsNothing);
     expect(find.text('current'), findsNothing);
 
@@ -437,7 +551,9 @@ void main() {
     expect(find.text('current'), findsOneWidget);
 
     await chooseProject(tester, 'p2');
-    expect(find.bySemanticsLabel('1 条待授权会话'), findsOneWidget);
+    expect(find.text('other'), findsNothing);
+    await chooseEngine(tester, 'all');
+    expect(find.bySemanticsLabel('2 条待授权会话'), findsOneWidget);
     expect(find.text('other'), findsOneWidget);
     await openOptions(tester);
     await tester.tap(find.byKey(const ValueKey('session-archive-toggle')));
@@ -1537,6 +1653,8 @@ void main() {
                 item(
                   'waiting',
                   title: '检查发布流程中的权限请求',
+                  project: 'p2',
+                  engine: SessionEngine.codex,
                   attention: true,
                   running: true,
                 ),
