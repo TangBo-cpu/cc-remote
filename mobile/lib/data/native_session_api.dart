@@ -8,14 +8,12 @@ import 'remote_models.dart';
 class NativeDesktopSession {
   const NativeDesktopSession({
     required this.sessionId,
-    required this.engine,
     required this.title,
     required this.workspaceDir,
     required this.updatedAt,
   });
 
   final String sessionId;
-  final SessionEngine engine;
   final String title;
   final String workspaceDir;
   final DateTime updatedAt;
@@ -23,9 +21,7 @@ class NativeDesktopSession {
   factory NativeDesktopSession.fromJson(Map<String, dynamic> json) {
     if (json['sessionId'] is! String ||
         (json['sessionId'] as String).isEmpty ||
-        !SessionEngine.values.any(
-          (engine) => engine.wireName == json['engine'],
-        ) ||
+        json['engine'] != 'codex' ||
         json['title'] is! String ||
         json['workspaceDir'] is! String ||
         json['updatedAt'] is! num ||
@@ -34,7 +30,6 @@ class NativeDesktopSession {
     }
     return NativeDesktopSession(
       sessionId: json['sessionId'] as String,
-      engine: SessionEngine.fromWire(json['engine']),
       title: json['title'] as String,
       workspaceDir: json['workspaceDir'] as String,
       updatedAt: DateTime.fromMillisecondsSinceEpoch(
@@ -71,7 +66,7 @@ class NativeSessionException implements Exception {
     'directory_not_directory' ||
     'directory_path_invalid' => '此会话的电脑目录已不可用，请先恢复目录',
     'directory_access_denied' => '电脑端无法访问此会话的目录，请检查权限',
-    'claude_is_busy' => '当前任务或附件操作尚未结束，请稍后同步',
+    'session_busy' => '当前任务或附件操作尚未结束，请稍后同步',
     'connection_changed' => '连接或当前会话已变化，请返回后重新选择',
     _ => '操作未完成，请检查电脑连接后重试',
   };
@@ -118,10 +113,10 @@ class NativeSessionApi {
     return body;
   }
 
-  Future<NativeSessionPage> list(SessionEngine engine, String? cursor) async {
+  Future<NativeSessionPage> list(String? cursor) async {
     final route = Uri(
       path: '/api/native-sessions',
-      queryParameters: {'engine': engine.wireName, 'cursor': ?cursor},
+      queryParameters: {'engine': 'codex', 'cursor': ?cursor},
     );
     final body = decode(
       await client.get(
@@ -146,11 +141,7 @@ class NativeSessionApi {
         if (entry is! Map<String, dynamic>) {
           throw const FormatException('bad_native_session');
         }
-        final session = NativeDesktopSession.fromJson(entry);
-        if (session.engine != engine) {
-          throw const FormatException('bad_native_session_engine');
-        }
-        return session;
+        return NativeDesktopSession.fromJson(entry);
       }).toList(),
       nextCursor: nextCursor as String?,
       maxSessionBytes: maxSessionBytes,
@@ -165,10 +156,7 @@ class NativeSessionApi {
         token: token,
         jsonBody: true,
         timeout: const Duration(seconds: 60),
-        body: jsonEncode({
-          'engine': session.engine.wireName,
-          'sessionId': session.sessionId,
-        }),
+        body: jsonEncode({'engine': 'codex', 'sessionId': session.sessionId}),
       ),
     );
     final rawCatalog = body['catalog'];
@@ -179,7 +167,7 @@ class NativeSessionApi {
     if (catalog == null ||
         transcript is! Map<String, dynamic> ||
         transcript['sessionId'] != catalog.activeSessionId ||
-        transcript['engine'] != session.engine.wireName ||
+        transcript['engine'] != 'codex' ||
         RemoteTranscriptSnapshot.tryParse(transcript) == null) {
       throw const FormatException('bad_native_session_import');
     }

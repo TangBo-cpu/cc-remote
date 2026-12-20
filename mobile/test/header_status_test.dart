@@ -1,6 +1,8 @@
 import 'package:cc_remote/chat_surfaces.dart';
+import 'package:cc_remote/data/remote_models.dart';
 import 'package:cc_remote/data/websocket_client.dart';
 import 'package:cc_remote/main.dart';
+import 'package:cc_remote/session_interaction.dart';
 import 'package:cc_remote/signal_console_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -34,6 +36,186 @@ Widget panel(ConsolePhase phase, {VoidCallback? onOpenWorkspace}) =>
     );
 
 void main() {
+  testWidgets('avatar hops once per run and rests between alternating tilts', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(320, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final controller = TextEditingController();
+    addTearDown(controller.dispose);
+    final avatar = find.image(const AssetImage('assets/agent_avatar.png'));
+    Offset center() => tester.getCenter(avatar);
+    for (final brightness in Brightness.values) {
+      Future<void> chat({
+        String id = 'a',
+        bool running = true,
+        bool stopping = false,
+        bool reduced = false,
+        bool peeking = false,
+        String text = 'reply',
+        String? notice,
+      }) => tester.pumpWidget(
+        host(
+          ChatScreen(
+            session: null,
+            activeSessionId: id,
+            running: running,
+            stopping: stopping,
+            connected: true,
+            offline: false,
+            modelName: null,
+            contextWindow: null,
+            remainingContext: null,
+            messages: [
+              TranscriptMessage.user('test'),
+              TranscriptMessage.assistant(text),
+              if (notice != null) TranscriptMessage.system(notice),
+            ],
+            peek: peeking
+                ? const SessionPeekView(
+                    sessionId: 'b',
+                    title: 'B',
+                    messages: [],
+                  )
+                : null,
+            commands: const [],
+            promptController: controller,
+            onFillPrompt: (_) {},
+            onReconnect: () {},
+            onOpenSettings: () {},
+            onOpenModelPicker: (_) {},
+            onNewConversation: () {},
+            onOpenSessions: () {},
+            onOpenWorkspace: () {},
+            onSend: () {},
+            onStop: () {},
+          ),
+          brightness: brightness,
+          reduced: reduced,
+        ),
+      );
+
+      await chat(running: false);
+      await tester.pump();
+      final plate = find.byKey(const ValueKey('agent-nameplate'));
+      final first = find.text('test', findRichText: true);
+      final messageTop = tester.getTopLeft(first).dy;
+      final idle = tester.getRect(plate);
+      final rest = center();
+      expect(rest.dx, 160);
+      await chat();
+      await tester.pump(const Duration(milliseconds: 80));
+      final expanding = tester.getRect(plate);
+      expect(expanding.center, idle.center);
+      expect(expanding.width, greaterThan(idle.width));
+      expect(tester.getTopLeft(first).dy, messageTop);
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(center().dy, rest.dy - 4);
+      final width = tester.getSize(plate).width;
+      await chat(text: 'reply continued');
+      expect(tester.getSize(plate).width, width);
+      expect(center().dy, rest.dy - 4);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(center(), rest);
+      final active = tester.getRect(plate);
+      expect(active.width, greaterThan(expanding.width));
+      expect(active.center, idle.center);
+      expect(active.height, idle.height);
+      expect(tester.getTopLeft(first).dy, messageTop);
+      expect(find.text('星铃'), findsOneWidget);
+      expect(find.text('运行中'), findsOneWidget);
+      expect(find.byType(SignalActivityIcon), findsNothing);
+
+      Future<void> tiltAfterPause(int direction) async {
+        await tester.pump(const Duration(seconds: 3));
+        expect(center(), rest);
+        await tester.pump(const Duration(seconds: 1));
+        await tester.pump(const Duration(milliseconds: 400));
+        expect((center().dx - rest.dx) * direction, greaterThan(1));
+      }
+
+      await tiltAfterPause(1);
+      await tester.pump(const Duration(milliseconds: 450));
+      expect(center(), rest);
+      await tiltAfterPause(-1);
+      await chat(id: 'b');
+      expect(center(), rest);
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(center().dy, lessThan(rest.dy));
+      await chat(id: 'b', stopping: true);
+      expect(center(), rest);
+      await chat();
+      await tester.pump(const Duration(milliseconds: 160));
+      await chat(peeking: true);
+      expect(center(), rest);
+      await chat();
+      await tester.pump(const Duration(milliseconds: 160));
+      await chat(reduced: true);
+      expect(center(), rest);
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(center(), rest);
+      for (final notice in [null, '已停止', '错误：timeout']) {
+        await chat();
+        await tester.pump(const Duration(milliseconds: 160));
+        expect(center().dy, lessThan(rest.dy));
+        await chat(running: false, notice: notice);
+        expect(center(), rest);
+      }
+      await tester.pump(const Duration(seconds: 5));
+      expect(center(), rest);
+      await chat(running: false);
+      await tester.pumpAndSettle();
+      expect(tester.getRect(plate), idle);
+      expect(tester.getTopLeft(first).dy, messageTop);
+      expect(tester.takeException(), isNull);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('completion keeps the plate centered until it folds back', (
+    tester,
+  ) async {
+    final completion = Object();
+    Future<void> show(bool running) => tester.pumpWidget(
+      host(
+        Center(
+          child: RecoveryStatePanel(
+            presentation: ConsolePresentation(
+              running ? ConsolePhase.running : ConsolePhase.connected,
+            ),
+            completionEvent: running ? null : completion,
+            onReconnect: () {},
+            onStop: () {},
+            onOpenWorkspace: () {},
+          ),
+        ),
+      ),
+    );
+    final plate = find.byKey(const ValueKey('agent-nameplate'));
+    await show(true);
+    final active = tester.getRect(plate);
+    await show(false);
+    await tester.pump(const Duration(milliseconds: 80));
+    final changing = tester.getRect(plate);
+    expect(changing.center, active.center);
+    expect(changing.height, active.height);
+    await tester.pump(AppMotion.standard);
+    final completed = tester.getRect(plate);
+    expect(completed.width, greaterThan(changing.width));
+    expect(find.text('任务已完成'), findsOneWidget);
+    await tester.pump(AppMotion.signal);
+    await tester.pump(const Duration(milliseconds: 120));
+    final folding = tester.getRect(plate);
+    expect(folding.width, lessThan(completed.width));
+    expect(folding.height, active.height);
+    await tester.pumpAndSettle();
+    expect(tester.getSize(plate).width, lessThan(folding.width));
+    expect(find.text('星铃'), findsOneWidget);
+    expect(find.text('任务已完成'), findsNothing);
+  });
+
   testWidgets('activity signal pauses for reduced motion and hidden routes', (
     tester,
   ) async {
@@ -83,6 +265,7 @@ void main() {
       try {
         for (final brightness in Brightness.values) {
           for (final scale in [1.0, 2.0]) {
+            double? height;
             for (final phase in ConsolePhase.values) {
               await tester.pumpWidget(
                 host(
@@ -120,6 +303,20 @@ void main() {
               final status = find.byKey(
                 const ValueKey('session-activity-pill'),
               );
+              final avatar = tester.getRect(
+                find.image(const AssetImage('assets/agent_avatar.png')),
+              );
+              expect(avatar.size, const Size.square(48));
+              expect(avatar.center.dx, 160);
+              expect(avatar.top, 8);
+              final plate = tester.getRect(
+                find.byKey(const ValueKey('agent-nameplate')),
+              );
+              height ??= plate.height;
+              expect(plate.height, height);
+              expect(plate.center.dx, avatar.center.dx);
+              expect(plate.top, avatar.bottom - 8);
+              expect(find.text('星铃'), findsOneWidget);
               final notice = find.byKey(
                 ValueKey('recovery-state-${phase.name}'),
               );
@@ -134,27 +331,14 @@ void main() {
                   greaterThanOrEqualTo(48),
                 );
                 expect(tester.getSemantics(visible).label, isNotEmpty);
-                if (scale == 1) {
-                  final capsule = tester.getRect(
-                    find.descendant(
-                      of: visible,
-                      matching: find.byType(ChatGlass),
-                    ),
-                  );
-                  for (final key in [
-                    'session-menu-surface',
-                    'session-actions-surface',
-                  ]) {
-                    final neighbor = tester.getRect(
-                      find.descendant(
-                        of: find.byKey(ValueKey(key)),
-                        matching: find.byType(ChatGlass),
-                      ),
-                    );
-                    expect(capsule.top, closeTo(neighbor.top, 0.01));
-                    expect(capsule.bottom, closeTo(neighbor.bottom, 0.01));
-                  }
-                }
+              }
+              for (final key in [
+                'session-menu-surface',
+                'session-actions-surface',
+              ]) {
+                final button = tester.getRect(find.byKey(ValueKey(key)));
+                expect(button.overlaps(avatar), isFalse);
+                expect(button.top, avatar.top);
               }
               expect(find.byType(SignalCompletionIcon), findsNothing);
             }
@@ -167,28 +351,32 @@ void main() {
     },
   );
 
-  testWidgets('active states retain workspace action and fixed glass width', (
+  testWidgets('active states retain a compact plate and full touch target', (
     tester,
   ) async {
     var opened = 0;
     Size? previous;
-    for (final phase in [
-      ConsolePhase.running,
-      ConsolePhase.awaitingPermission,
-      ConsolePhase.uploading,
-    ]) {
+    for (final phase in [ConsolePhase.running, ConsolePhase.uploading]) {
       await tester.pumpWidget(
         host(panel(phase, onOpenWorkspace: () => opened++), reduced: true),
       );
       final pill = find.byKey(const ValueKey('session-activity-pill'));
-      final glass = find.descendant(of: pill, matching: find.byType(ChatGlass));
+      final glass = find.byKey(const ValueKey('agent-nameplate'));
       final size = tester.getSize(glass);
+      expect(
+        tester.widget<ChatGlass>(glass).material,
+        ChatGlassMaterial.clearRimReducedBlur,
+      );
+      expect(size.height, lessThan(48));
+      expect(size.width, lessThan(120));
+      expect(tester.getSize(pill).height, greaterThanOrEqualTo(48));
+      expect(tester.getSemantics(pill).hint, '查看工作区');
       if (previous != null) expect(size.width, previous.width);
       previous = size;
       await tester.tapAt(tester.getTopLeft(pill) + const Offset(20, 2));
       await tester.pump();
     }
-    expect(opened, 3);
+    expect(opened, 2);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

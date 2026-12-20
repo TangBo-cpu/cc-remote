@@ -233,15 +233,6 @@ export function attachmentDescriptor(attachment: StoredAttachment): AttachmentDe
   };
 }
 
-export function promptWithAttachments(prompt: string, attachments: StoredAttachment[]): string {
-  if (attachments.length === 0) return prompt;
-  const request = prompt.trim() || '请查看附件并根据内容处理。';
-  const files = attachments
-    .map(attachment => `- ${attachment.name}: ${attachment.path}`)
-    .join('\n');
-  return `${request}\n\n以下附件由用户通过 CC Remote 上传。请先读取需要的文件。\n${files}`;
-}
-
 function sanitizeFileName(value: string): string {
   const name = basename(value.replace(/\\/g, '/'))
     .replace(/[\u0000-\u001f<>:"/\\|?*]+/g, '_')

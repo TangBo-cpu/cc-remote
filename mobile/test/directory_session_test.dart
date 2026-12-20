@@ -27,14 +27,14 @@ Map<String, Object?> catalog({
       'id': 'old-session',
       'projectId': 'old-project',
       'title': '旧对话',
-      'engine': 'claude',
+      'engine': 'codex',
     },
     if (withPending)
       {
         'id': 'pending',
         'projectId': 'old-project',
         'title': '未能打开的会话',
-        'engine': 'claude',
+        'engine': 'codex',
       },
     if (newSession)
       {
@@ -146,7 +146,6 @@ void main() {
                     'revision': 1,
                     'running': false,
                     'messages': [TranscriptMessage.system('新会话快照已同步').toJson()],
-                    'pendingPermissions': [],
                   }),
                 );
               }
@@ -159,7 +158,6 @@ void main() {
           }),
         );
         state = await boot(tester, api, failedSelection: failedSelection);
-        await tester.tap(find.byKey(const ValueKey('directory-engine-codex')));
         await tester.tap(
           find.byKey(const ValueKey('directory-create-session')),
         );
@@ -169,7 +167,6 @@ void main() {
         expect(state.activeSessionId, 'new-session');
         expect(state.selectingSessionId, isNull);
         expect(state.session.workspaceDir, '/projects/new');
-        expect(state.activeSessionEngine, SessionEngine.codex);
         expect(state.promptController.text, isEmpty);
         expect(
           state.sessionMemoryStore.forSession('old-session').draft.text,

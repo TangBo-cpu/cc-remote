@@ -951,7 +951,7 @@ fn parse_response(path: &str, response: &[u8]) -> Result<Value, String> {
         serde_json::from_slice(body).map_err(|_| "服务返回了无效数据。".to_string())?;
     if status != 200 {
         return Err(match value["error"].as_str().unwrap_or("request_failed") {
-            "claude_is_busy" => "任务正在运行，请先停止任务或确认强制退出。".into(),
+            "session_busy" => "任务正在运行，请先停止任务或确认强制退出。".into(),
             "invalid_local_control_token" => {
                 "服务的控制凭据不匹配，请检查是否从另一个仓库启动。".into()
             }

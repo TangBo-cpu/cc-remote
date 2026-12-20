@@ -28,7 +28,6 @@ Map<String, Object?> page(
     for (var i = start; i < end; i++)
       {'role': i.isEven ? 'user' : 'assistant', 'text': messageText(i)},
   ],
-  'pendingPermissions': [],
   'history': {
     'start': start,
     'total': total,
@@ -316,12 +315,8 @@ void main() {
                     topPadding: 80,
                     onLoadEarlier: start == 0 ? null : () => unawaited(load()),
                     connected: true,
-                    pendingPermissions: const [],
-                    respondingPermissionIds: const {},
                     onFillPrompt: (_) {},
                     onReconnect: () {},
-                    onPermissionAllow: (_) {},
-                    onPermissionDeny: (_) {},
                   );
                 },
               ),

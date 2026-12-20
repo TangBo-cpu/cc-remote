@@ -232,7 +232,7 @@ test('paired phone browses directories and opens a new engine session without lo
   const workspace = await (await fetch(`${daemon.baseUrl}/api/workspace`, { headers })).json() as { files: string[] };
   assert.ok(workspace.files.includes('hello.txt'));
   const missing = await fetch(`${daemon.baseUrl}/api/projects/open-directory`, {
-    method: 'POST', headers, body: JSON.stringify({ path: join(target, 'missing'), engine: 'claude' }),
+    method: 'POST', headers, body: JSON.stringify({ path: join(target, 'missing'), engine: 'codex' }),
   });
   assert.equal(missing.status, 404);
   const unchanged = await (await fetch(`${daemon.baseUrl}/api/projects`, { headers })).json() as { activeSessionId: string };
@@ -279,7 +279,6 @@ async function startRegisterDaemon(): Promise<RunningDaemon> {
       PORT: String(port),
       PUBLIC_ORIGIN: `https://${publicHost}`,
       WORKSPACE_DIR: root,
-      CLAUDE_BIN: join(root, 'missing-claude-executable'),
       DEVICE_NAME: 'local-register-host',
     },
     stdio: ['pipe', 'pipe', 'pipe'],

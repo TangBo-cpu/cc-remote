@@ -1,21 +1,3 @@
-enum PermissionMode {
-  manual,
-  acceptEdits,
-  auto,
-  dontAsk,
-  plan,
-  bypassPermissions;
-
-  String get wireName => name;
-
-  static PermissionMode fromWire(Object? value) {
-    return PermissionMode.values.firstWhere(
-      (mode) => mode.wireName == value,
-      orElse: () => PermissionMode.auto,
-    );
-  }
-}
-
 enum CodexSandboxMode {
   readOnly('read-only', '只读', '允许读取工作区，不允许写入文件'),
   workspaceWrite('workspace-write', '工作区可写', '允许读取和修改当前工作区'),

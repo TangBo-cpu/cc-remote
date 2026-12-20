@@ -132,8 +132,7 @@ void main() {
         'version': 1,
         'revision': 4,
         'running': false,
-        'permissionMode': 'auto',
-        'pendingPermissions': const [],
+        'sandboxMode': 'workspace-write',
         'messages': [
           {'role': 'user', 'text': '把控制面改成玻璃'},
           {'role': 'assistant', 'text': '玻璃控制面已经落地。'},

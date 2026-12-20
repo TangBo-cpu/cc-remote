@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:cc_remote/data/api_client.dart';
-import 'package:cc_remote/data/permission_mode.dart';
 import 'package:cc_remote/data/websocket_client.dart';
 import 'package:cc_remote/main.dart';
 import 'package:cc_remote/session_interaction.dart';
@@ -25,7 +24,6 @@ Map<String, Object?> transcript(String id) => {
   'messages': [
     {'role': 'assistant', 'text': 'reply $id'},
   ],
-  'pendingPermissions': [],
 };
 
 Map<String, Object?> selection(String id) => {
@@ -88,10 +86,6 @@ void main() {
                     remainingContext: null,
                     messages: const [],
                     commands: const [],
-                    permissionMode: PermissionMode.manual,
-                    allowBypassPermissions: false,
-                    pendingPermissions: const [],
-                    respondingPermissionIds: const {},
                     promptController: controller,
                     peek: SessionPeekView(
                       sessionId: 'b',
@@ -110,9 +104,6 @@ void main() {
                     onNewConversation: () {},
                     onOpenSessions: () {},
                     onOpenWorkspace: () {},
-                    onPermissionModeSelected: (_) {},
-                    onPermissionAllow: (_) {},
-                    onPermissionDeny: (_) {},
                     onSend: () {},
                     onStop: () {},
                   ),

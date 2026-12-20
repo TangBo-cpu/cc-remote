@@ -12,11 +12,23 @@ test('only structured Codex questions trigger previews and secret prompts stay p
   const questions = [{ title: '请选一个方案', options: ['一', '二'] }];
   assert.equal(extractCodexQuestion({ type: 'item.started', item: { ...item, questions } }), null);
   assert.equal(extractCodexQuestion({ type: 'item.completed', item: { ...item, questions: [] } }), null);
-  const request = { type: 'item.tool.requestUserInput', itemId: 'tool-q' };
-  assert.deepEqual(extractCodexQuestion({ ...request, questions: [{ question: '确认吗？' }] }),
+  const preview = { type: 'item.tool.requestUserInput', itemId: 'tool-q' };
+  assert.deepEqual(extractCodexQuestion({ ...preview, questions: [{ question: '确认吗？' }] }),
     { questionId: 'tool-q', question: '确认吗？' });
-  assert.deepEqual(extractCodexQuestion({ ...request, questions: [{ question: 'PRIVATE', isSecret: true }] }),
+  assert.deepEqual(extractCodexQuestion({ ...preview, questions: [{ question: 'PRIVATE', isSecret: true }] }),
     { questionId: 'tool-q' });
+  const request = { ...preview, requestId: 0 };
+  assert.equal(extractCodexQuestion({ ...request, questions: [{ question: '确认吗？' }] }), null);
+  assert.deepEqual(extractCodexQuestion({ ...request, questions: [
+    { id: 'a', question: 'PRIVATE', isSecret: true, options: [{ label: 'SECRET' }] },
+    { id: 'b', question: '确认吗？', options: [{ label: '确认', description: '继续运行' }] },
+  ] }), {
+    questionId: 'tool-q', request: { id: 0, keys: ['a', 'b'] },
+    questions: [
+      { title: '请输入保密回答', isSecret: true, options: [] },
+      { title: '确认吗？', options: [{ label: '确认', description: '继续运行' }] },
+    ],
+  });
 });
 
 test('codex token usage prefers the latest request over the thread total', () => {
@@ -56,7 +68,6 @@ test('CodexBridge reports a missing CLI as a run result instead of throwing', as
   });
   const result = await bridge.run({
     prompt: 'test',
-    permissionMode: 'manual',
     sandboxMode: 'read-only',
     onEvent: () => {},
     onText: () => {},
@@ -86,7 +97,6 @@ test('CodexBridge reuses one App Server and streams turns over JSON-RPC', async 
       workspaceDir: dir,
     });
     const callbacks = {
-      permissionMode: 'manual' as const,
       onEvent: (event: unknown) => events.push(event),
       onText: (text: string) => texts.push(text),
       onSessionId: (sessionId: string) => sessionIds.push(sessionId),
@@ -177,7 +187,6 @@ test('CodexBridge interrupts a running turn', async () => {
     const run = bridge.run({
       prompt: 'long-running prompt',
       sandboxMode: 'read-only',
-      permissionMode: 'manual',
       onEvent: event => {
         if ((event as { type?: string }).type === 'turn.started') turnStarted();
       },
@@ -206,9 +215,9 @@ test('Codex keeps message phases and boundaries through streaming, completion an
   });
   try {
     const state = await createTranscriptState(path);
-    state.beginPrompt('检查', 'manual');
+    state.beginPrompt('检查');
     const result = await bridge.run({
-      prompt: '检查', permissionMode: 'manual', onEvent: () => {}, onSessionId: () => {},
+      prompt: '检查', onEvent: () => {}, onSessionId: () => {},
       onText: (text, metadata) => state.appendText(text, metadata),
     });
     assert.equal(result.exitCode, 0);

@@ -12,7 +12,7 @@ async function pairNext(auth: Awaited<ReturnType<typeof createAuthState>>, devic
   return result;
 }
 
-test('pairing issues a bearer token and persists session id', async () => {
+test('pairing issues a bearer token and persists device state', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'cc-remote-'));
   try {
     const statePath = join(dir, 'state.json');
@@ -39,14 +39,8 @@ test('pairing issues a bearer token and persists session id', async () => {
     assert.notEqual(next.deviceId, first.deviceId);
     assert.equal(auth.verifyToken(next.token), next.deviceId);
 
-    await auth.setClaudeSessionId('session-1');
     const reloaded = await createAuthState(statePath);
-    assert.deepEqual(reloaded.status(), { paired: true, deviceCount: 1, hasClaudeSessionId: true });
-    assert.equal(reloaded.getClaudeSessionId(), 'session-1');
-
-    await reloaded.setClaudeSessionId(undefined);
-    assert.deepEqual(reloaded.status(), { paired: true, deviceCount: 1, hasClaudeSessionId: false });
-    assert.equal(reloaded.getClaudeSessionId(), undefined);
+    assert.deepEqual(reloaded.status(), { paired: true, deviceCount: 1 });
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -83,7 +77,7 @@ test('multiple devices pair independently and revoke individually', async () => 
     assert.equal(auth.verifyToken(phone.token), phone.deviceId);
 
     assert.equal(await auth.logout(tablet.deviceId), 0);
-    assert.deepEqual(auth.status(), { paired: true, deviceCount: 1, hasClaudeSessionId: false });
+    assert.deepEqual(auth.status(), { paired: true, deviceCount: 1 });
 
     const persisted = JSON.parse(await readFile(statePath, 'utf8')) as {
       devices?: { id: string; name: string }[];
@@ -94,7 +88,7 @@ test('multiple devices pair independently and revoke individually', async () => 
     assert.equal(typeof persisted.tokenHash, 'string');
 
     await auth.logout();
-    assert.deepEqual(auth.status(), { paired: false, deviceCount: 0, hasClaudeSessionId: false });
+    assert.deepEqual(auth.status(), { paired: false, deviceCount: 0 });
     assert.equal(auth.verifyToken(phone.token), null);
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -189,7 +183,6 @@ test('legacy single-token state migrates to a device record', async () => {
     const legacy = {
       stateSecret: 'secret-1',
       tokenHash: createHash('sha256').update(legacyToken).digest('base64url'),
-      claudeSessionId: 'session-9',
       authGeneration: 3,
     };
     await (await import('node:fs/promises')).writeFile(statePath, JSON.stringify(legacy), 'utf8');
@@ -197,7 +190,7 @@ test('legacy single-token state migrates to a device record', async () => {
     const auth = await createAuthState(statePath);
     const deviceId = auth.verifyToken(legacyToken);
     assert.ok(deviceId);
-    assert.deepEqual(auth.status(), { paired: true, deviceCount: 1, hasClaudeSessionId: true });
+    assert.deepEqual(auth.status(), { paired: true, deviceCount: 1 });
     assert.equal(auth.listDevices()[0].name, '已配对手机');
     assert.equal(auth.getAuthGeneration(), 3);
 
@@ -225,24 +218,6 @@ test('device name is sanitized and defaulted', async () => {
     assert.equal(names[0], 'Android 设备');
     assert.equal(names[1], '控制 字符 换行');
     assert.equal(names[2].length, 64);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test('concurrent session id saves do not reuse the same temp file', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'cc-remote-'));
-  try {
-    const statePath = join(dir, 'state.json');
-    const auth = await createAuthState(statePath);
-
-    await Promise.all([
-      auth.setClaudeSessionId('session-1'),
-      auth.setClaudeSessionId('session-2'),
-    ]);
-
-    const parsed = JSON.parse(await readFile(statePath, 'utf8')) as { claudeSessionId?: string };
-    assert.equal(parsed.claudeSessionId, 'session-2');
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

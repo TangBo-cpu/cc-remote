@@ -11,13 +11,11 @@ class QueuedPrompt {
     required this.sessionId,
     required this.text,
     this.attachments = const [],
-    this.permissionMode = PermissionMode.auto,
     this.codexSandboxMode = CodexSandboxMode.dangerFullAccess,
   });
 
   final String sessionId;
   final List<AttachmentDraft> attachments;
-  final PermissionMode permissionMode;
   final CodexSandboxMode codexSandboxMode;
   final String text;
 

@@ -2,7 +2,6 @@ import 'dart:convert';
 
 import 'package:cc_remote/data/api_client.dart';
 import 'package:cc_remote/data/directory_api.dart';
-import 'package:cc_remote/data/remote_models.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -87,12 +86,9 @@ void main() {
         origin: Uri.parse('https://example.test'),
         token: 'test-token',
       );
-      final catalog = await api.createSession(
-        '/projects/new',
-        SessionEngine.codex,
-      );
+      final catalog = await api.createSession('/projects/new');
       expect(catalog.activeProject?.path, '/projects/new');
-      expect(catalog.sessions.single.engine, SessionEngine.codex);
+      expect(catalog.sessions, hasLength(1));
     },
   );
 
@@ -101,7 +97,7 @@ void main() {
     (404, 'not_found', 'directory_selection_unavailable'),
     (404, 'directory_not_found', 'directory_not_found'),
     (403, 'directory_access_denied', 'directory_access_denied'),
-    (409, 'claude_is_busy', 'claude_is_busy'),
+    (409, 'session_busy', 'session_busy'),
   ]) {
     test('directory error ${entry.$2} remains actionable', () async {
       final client = RemoteApiClient(

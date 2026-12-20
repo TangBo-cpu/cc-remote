@@ -4,7 +4,6 @@ import { mkdir, mkdtemp, readFile, rename, rm, utimes, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { ClaudeHistoryReader, parseClaudeHistory } from '../src/claudeSessionHistory.js';
 import { mergeNativeMessages, type NativeHistory, type NativeMessage } from '../src/nativeHistory.js';
 import { createTranscriptState, type TranscriptMessage } from '../src/transcriptState.js';
 
@@ -193,108 +192,6 @@ test('local control commands remain in order without blocking later history impo
     ['手机问题', '手机回复', '/compact', '上下文压缩完成。', '电脑问题', '电脑回复']);
 });
 
-function entry(id: string, parent: string | null, type: string, content: unknown, extra = {}) {
-  return {
-    sessionId, uuid: id, parentUuid: parent, type,
-    message: { role: type, content }, ...extra,
-  };
-}
-const jsonl = (entries: unknown[]) => entries.map(value => JSON.stringify(value)).join('\n') + '\n';
-
-test('Claude reader follows the main parent chain and filters sidechains, tool results and metadata', () => {
-  const source = jsonl([
-    entry('u1', null, 'user', '手机问题'),
-    entry('a1', 'u1', 'assistant', [{ type: 'text', text: '手机回复' }, { type: 'thinking', thinking: 'hidden' }]),
-    entry('old', 'a1', 'assistant', '已分叉回复'),
-    entry('tool', 'a1', 'user', [{ type: 'tool_result', content: '秘密工具输出' }]),
-    entry('meta', 'tool', 'user', '内部说明', { isMeta: true }),
-    entry('other', 'meta', 'user', '其他会话', { sessionId: randomUUID() }),
-    entry('side', 'a1', 'assistant', '子代理', { isSidechain: true }),
-    entry('u2', 'meta', 'user', '电脑问题'),
-    entry('a2', 'u2', 'assistant', '电脑回复'),
-  ]);
-  const result = parseClaudeHistory(sessionId, source);
-  assert.deepEqual(result.messages.map(message => message.id), ['u1', 'a1', 'u2', 'a2']);
-  assert.equal(result.running, false);
-});
-
-test('Claude reader defers incomplete JSON and detects pending native work', () => {
-  const source = jsonl([entry('u1', null, 'user', '中文🙂')]);
-  const pending = parseClaudeHistory(sessionId, source + '{"type":"assistant"');
-  assert.equal(pending.messages.length, 1);
-  assert.equal(pending.running, true);
-  const done = parseClaudeHistory(sessionId, source + jsonl([entry('a1', 'u1', 'assistant', '完成')]));
-  assert.equal(done.running, false);
-  assert.equal(done.messages[0].text, '中文🙂');
-  assert.throws(() => parseClaudeHistory(sessionId, source + 'invalid\n'));
-});
-
-test('Claude compaction links to the previous conversation without importing its summary', () => {
-  const result = parseClaudeHistory(sessionId, jsonl([
-    entry('u1', null, 'user', '手机问题'),
-    entry('a1', 'u1', 'assistant', '手机回复'),
-    { sessionId, uuid: 'boundary', parentUuid: null, type: 'system',
-      subtype: 'compact_boundary', logicalParentUuid: 'a1' },
-    entry('summary', 'boundary', 'user', '内部压缩摘要', { isCompactSummary: true }),
-    entry('u2', 'summary', 'user', '电脑问题'),
-    entry('a2', 'u2', 'assistant', '电脑回复'),
-  ]));
-  assert.deepEqual(result.messages.map(message => message.id), ['u1', 'a1', 'u2', 'a2']);
-});
-
-test('Claude compact commands stay hidden and local command completion clears the busy state', () => {
-  const previous = [entry('u1', null, 'user', '手机问题'), entry('a1', 'u1', 'assistant', '手机回复')];
-  const command = entry('compact', 'a1', 'user',
-    '<command-name>/compact</command-name>\n<command-message>compact</command-message>');
-  const completed = { sessionId, uuid: 'completed', parentUuid: 'compact',
-    type: 'system', subtype: 'local_command' };
-  const pending = parseClaudeHistory(sessionId, jsonl([...previous, command]));
-  assert.deepEqual(pending.messages.map(message => message.text), ['手机问题', '手机回复']);
-  assert.equal(pending.running, true);
-  assert.equal(parseClaudeHistory(sessionId, jsonl([...previous, command, completed])).running, false);
-  const output = entry('output', 'compact', 'user', '<local-command-stdout>Compacted </local-command-stdout>');
-  const success = parseClaudeHistory(sessionId, jsonl([...previous, command, output]));
-  assert.equal(success.running, false);
-  assert.deepEqual(success.messages.map(message => message.text), ['手机问题', '手机回复']);
-  const next = parseClaudeHistory(sessionId, jsonl([...previous, command, completed,
-    entry('u2', 'completed', 'user', '继续'), entry('a2', 'u2', 'assistant', '继续回复'),
-  ]));
-  assert.deepEqual(next.messages.map(message => message.text), ['手机问题', '手机回复', '继续', '继续回复']);
-  assert.equal(next.running, false);
-});
-
-test('Claude text blocks match the live bridge without adding whitespace', () => {
-  const parsed = parseClaudeHistory(sessionId, jsonl([
-    entry('u1', null, 'user', [{ type: 'text', text: '手机' }, { type: 'text', text: '问题' }]),
-    entry('a1', 'u1', 'assistant', [{ type: 'text', text: '手机' }, { type: 'text', text: '回复' }]),
-  ]));
-  assert.equal(mergeNativeMessages(local, parsed.messages).messages.length, 2);
-});
-
-test('Claude history cache notices file replacement and never exposes image payloads', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'cc-remote-native-reader-'));
-  try {
-    const path = join(root, sessionId + '.jsonl');
-    await writeFile(path, jsonl([
-      entry('image', null, 'user', [{ type: 'image', source: { data: 'PRIVATE_BASE64' } }]),
-      entry('reply', 'image', 'assistant', '图片回复'),
-    ]));
-    const reader = new ClaudeHistoryReader(root);
-    const first = await reader.read(sessionId);
-    assert.deepEqual(first?.messages.map(message => message.text), ['[图片]', '图片回复']);
-    assert.deepEqual(await reader.read(sessionId), first);
-    await rename(path, path + '.old');
-    await writeFile(path, jsonl([entry('new', null, 'user', '替换记录')]));
-    assert.equal((await reader.read(sessionId))?.messages[0].text, '替换记录');
-    const old = new Date(Date.now() - 60_000);
-    await utimes(path, old, old);
-    assert.equal((await reader.read(sessionId))?.running, false);
-    assert.equal(await reader.read('../bad'), null);
-  } finally {
-    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
-  }
-});
-
 test('rejected requests and their attachments survive native updates and restart without being resent', async () => {
   const root = await mkdtemp(join(tmpdir(), 'cc-remote-native-rejected-'));
   const path = join(root, 'transcript.json');
@@ -327,7 +224,7 @@ test('native import commits messages and identities together and can retry a fai
   const path = join(root, 'transcript.json');
   try {
     const state = await createTranscriptState(path);
-    state.beginPrompt('手机问题', 'manual');
+    state.beginPrompt('手机问题');
     state.appendText('手机回复');
     state.setEngineSessionId(sessionId);
     await state.finishDone();
@@ -358,13 +255,13 @@ test('native import ignores running and unrelated sessions and respects engine s
   try {
     const state = await createTranscriptState(join(root, 'transcript.json'));
     state.setEngineSessionId(sessionId);
-    state.beginPrompt('手机问题', 'manual');
+    state.beginPrompt('手机问题');
     assert.equal((await state.importNativeHistory(history())).changed, false);
     state.appendText('手机回复');
     await state.finishDone();
     assert.equal((await state.importNativeHistory({ ...history(), sessionId: 'unrelated' })).changed, false);
     await state.importNativeHistory(history(phone));
-    state.beginPrompt('重新开始', 'manual');
+    state.beginPrompt('重新开始');
     state.setEngineSessionId(undefined);
     state.setEngineSessionId('replacement');
     state.appendText('新回复');

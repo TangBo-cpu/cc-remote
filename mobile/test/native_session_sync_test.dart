@@ -50,7 +50,6 @@ Map<String, Object?> transcript() => {
   'version': 1,
   'revision': 2,
   'running': false,
-  'pendingPermissions': [],
   'messages': [
     {'role': 'user', 'text': '电脑问题'},
     {'role': 'assistant', 'text': '电脑回复'},
@@ -167,7 +166,7 @@ void main() {
         );
         state.messages.add(TranscriptMessage.assistant('原会话内容'));
         state.promptController.text = '保留草稿';
-        state.selectedEffort = ClaudeEffortPreference.max;
+        state.selectedEffort = CodexEffortPreference.xhigh;
         state.handleWsMessage(
           jsonEncode({
             'type': 'status',
@@ -226,7 +225,7 @@ void main() {
           '保留草稿',
         );
         expect(state.promptController.text, isEmpty);
-        expect(state.selectedEffort, ClaudeEffortPreference.automatic);
+        expect(state.selectedEffort, CodexEffortPreference.xhigh);
         await state.lastTranscriptWrite;
         expect((await TranscriptStore().load())!.sessionId, 'imported');
         expect(tester.takeException(), isNull);

@@ -7,45 +7,17 @@ void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
 
   test(
-    'model preference defaults to the computer and persists an override',
-    () async {
-      final store = ClaudeModelPreferenceStore();
-
-      expect(await store.load(), ClaudeModelPreference.followComputer);
-      await store.save(ClaudeModelPreference.opus);
-      expect(await store.load(), ClaudeModelPreference.opus);
-      await store.save(ClaudeModelPreference.followComputer);
-      expect(await store.load(), ClaudeModelPreference.followComputer);
-    },
-  );
-
-  test(
-    'unknown stored models safely follow the computer configuration',
+    'Codex model preference ignores obsolete settings and can be cleared',
     () async {
       FlutterSecureStorage.setMockInitialValues({
-        ClaudeModelPreferenceStore.key: 'unknown-model',
+        'cc_remote_model_preference': 'legacy',
       });
-
-      expect(
-        await ClaudeModelPreferenceStore().load(),
-        ClaudeModelPreference.followComputer,
-      );
-    },
-  );
-
-  test(
-    'Codex model preference is independent of Claude and can be cleared',
-    () async {
-      final claude = ClaudeModelPreferenceStore();
       final codex = CodexModelPreferenceStore();
       expect(await codex.load(), isNull);
-      await claude.save(ClaudeModelPreference.opus);
       await codex.save('gpt-test-codex');
       expect(await codex.load(), 'gpt-test-codex');
-      expect(await claude.load(), ClaudeModelPreference.opus);
       await codex.save(null);
       expect(await codex.load(), isNull);
-      expect(await claude.load(), ClaudeModelPreference.opus);
     },
   );
 

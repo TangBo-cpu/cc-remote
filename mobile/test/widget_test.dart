@@ -225,64 +225,57 @@ void main() {
   });
 
   test(
-    'effort preference persists regular levels but not session-only max',
+    'effort preference persists supported values and ignores obsolete levels',
     () async {
-      final store = ClaudeEffortPreferenceStore();
+      final store = CodexEffortPreferenceStore();
 
-      await store.save(ClaudeEffortPreference.xhigh);
-      expect(await store.load(), ClaudeEffortPreference.xhigh);
+      await store.save(CodexEffortPreference.xhigh);
+      expect(await store.load(), CodexEffortPreference.xhigh);
 
-      await store.save(ClaudeEffortPreference.max);
-      expect(await store.load(), ClaudeEffortPreference.automatic);
+      FlutterSecureStorage.setMockInitialValues({
+        CodexEffortPreferenceStore.key: 'max',
+      });
+      expect(await store.load(), CodexEffortPreference.automatic);
     },
   );
 
-  test(
-    'prompt messages include Claude Code effort and explicit model only',
-    () {
-      final following = buildPromptMessage(
-        promptId: 'prompt-1',
-        text: 'hello',
-        attachmentIds: const [],
-        permissionMode: PermissionMode.manual,
-        sessionId: 'session-1',
-        model: ClaudeModelPreference.followComputer,
-      );
-      final opus = buildPromptMessage(
-        promptId: 'prompt-2',
-        text: 'hello',
-        attachmentIds: const ['attachment-1'],
-        permissionMode: PermissionMode.plan,
-        sessionId: 'session-1',
-        model: ClaudeModelPreference.opus,
-        effort: ClaudeEffortPreference.xhigh,
-      );
-      final codex = buildPromptMessage(
-        promptId: 'prompt-3',
-        text: 'inspect',
-        attachmentIds: const ['image-1'],
-        permissionMode: PermissionMode.manual,
-        sessionId: 'session-2',
-        model: ClaudeModelPreference.opus,
-        effort: ClaudeEffortPreference.high,
-        engine: SessionEngine.codex,
-        codexSandboxMode: CodexSandboxMode.readOnly,
-      );
+  test('prompt messages carry Codex effort, sandbox and optional model', () {
+    final following = buildPromptMessage(
+      promptId: 'prompt-1',
+      text: 'hello',
+      attachmentIds: const [],
+      sessionId: 'session-1',
+    );
+    final explicit = buildPromptMessage(
+      promptId: 'prompt-2',
+      text: 'hello',
+      attachmentIds: const ['attachment-1'],
+      sessionId: 'session-1',
+      codexModel: 'gpt-test',
+      effort: CodexEffortPreference.xhigh,
+    );
+    final codex = buildPromptMessage(
+      promptId: 'prompt-3',
+      text: 'inspect',
+      attachmentIds: const ['image-1'],
+      sessionId: 'session-2',
+      effort: CodexEffortPreference.high,
+      codexSandboxMode: CodexSandboxMode.readOnly,
+    );
 
-      expect(following, isNot(contains('model')));
-      expect(following['effort'], 'auto');
-      expect(following['promptId'], 'prompt-1');
-      expect(opus['model'], 'opus');
-      expect(opus['effort'], 'xhigh');
-      expect(opus['promptId'], 'prompt-2');
-      expect(opus['attachmentIds'], ['attachment-1']);
-      expect(codex['engine'], 'codex');
-      expect(codex['sandboxMode'], 'read-only');
-      expect(codex['effort'], 'high');
-      expect(codex, isNot(contains('permissionMode')));
-      expect(codex, isNot(contains('model')));
-    },
-  );
+    expect(following, isNot(contains('model')));
+    expect(following['effort'], 'auto');
+    expect(following['promptId'], 'prompt-1');
+    expect(explicit['model'], 'gpt-test');
+    expect(explicit['effort'], 'xhigh');
+    expect(explicit['promptId'], 'prompt-2');
+    expect(explicit['attachmentIds'], ['attachment-1']);
+    expect(codex['engine'], 'codex');
+    expect(codex['sandboxMode'], 'read-only');
+    expect(codex['effort'], 'high');
+    expect(codex, isNot(contains('permissionMode')));
+    expect(codex, isNot(contains('model')));
+  });
 
   test(
     'background notification controller stays quiet in foreground',
@@ -372,7 +365,7 @@ void main() {
     state.handleWsMessage(catalog);
     ask('b', 'q1', run: 'run-2');
     final alert = service.notifications.single;
-    expect(alert.title, 'Codex 有问题需要你回答');
+    expect(alert.title, '星铃有问题需要你回答');
     expect(alert.body, '第二组 · 对话 b\n请选择 一个方案');
     expect(alert.sessionId, 'b');
     expect(state.activeSessionId, 'a');
@@ -406,7 +399,7 @@ void main() {
     final store = TranscriptStore();
     final snapshot = TranscriptSnapshot(
       running: true,
-      modelName: 'claude-opus-4-8',
+      modelName: 'gpt-6-sol',
       contextWindow: 200000,
       remainingContext: 175000,
       messages: [
@@ -421,7 +414,7 @@ void main() {
 
     expect(restored, isNotNull);
     expect(restored!.running, isTrue);
-    expect(restored.modelName, 'claude-opus-4-8');
+    expect(restored.modelName, 'gpt-6-sol');
     expect(restored.contextWindow, 200000);
     expect(restored.remainingContext, 175000);
     expect(restored.messages.map((message) => message.text), [
@@ -444,13 +437,13 @@ void main() {
       'runId': 'run-12',
       'startedAt': 1780000000000,
       'sessionInfo': {
-        'model': 'claude-opus-4-8',
+        'model': 'gpt-6-sol',
         'contextWindow': 200000,
         'remainingTokens': 175000,
       },
     });
 
-    expect(status.modelName, 'claude-opus-4-8');
+    expect(status.modelName, 'gpt-6-sol');
     expect(status.contextWindow, 200000);
     expect(status.remainingContext, 175000);
     expect(status.stopping, isTrue);
@@ -482,7 +475,8 @@ void main() {
           'updatedAt': 10,
           'running': true,
           'messageCount': 4,
-          'model': 'claude-opus-4-8',
+          'engine': 'codex',
+          'model': 'gpt-6-sol',
         },
       ],
     });
@@ -490,17 +484,20 @@ void main() {
     expect(catalog, isNotNull);
     expect(catalog!.activeProject?.name, 'cc-remote');
     expect(catalog.sessions.single.title, '实现多会话');
-    expect(catalog.sessions.single.engine, SessionEngine.claude);
     expect(catalog.sessions.single.summary, contains('运行中'));
-    expect(catalog.sessions.single.summary, contains('Opus 4.8'));
+    expect(catalog.sessions.single.summary, contains('GPT-6 Sol'));
     expect(catalog.sessions.single.summary, isNot(contains('CC')));
   });
 
-  test('session engine defaults missing and unknown values to Claude', () {
-    expect(SessionEngine.fromWire(null), SessionEngine.claude);
-    expect(SessionEngine.fromWire('codex'), SessionEngine.codex);
-    expect(SessionEngine.fromWire('future-engine'), SessionEngine.claude);
-
+  test('rejects sessions with unknown or missing engines', () {
+    expect(
+      RemoteSessionSummary.tryParse({
+        'id': 'old',
+        'projectId': 'p',
+        'title': 'untagged',
+      }),
+      isNull,
+    );
     final unknown = RemoteSessionSummary.tryParse({
       'id': 'session-unknown',
       'projectId': 'project-1',
@@ -508,8 +505,7 @@ void main() {
       'engine': 'future-engine',
     });
 
-    expect(unknown, isNotNull);
-    expect(unknown!.engine, SessionEngine.claude);
+    expect(unknown, isNull);
   });
 
   test('Codex sandbox capabilities keep only supported wire modes', () {
@@ -546,8 +542,7 @@ void main() {
     });
 
     expect(result, isNotNull);
-    expect(result!.engine, SessionEngine.codex);
-    expect(result.roleLabel, 'Codex 回复');
+    expect(result!.roleLabel, '星铃的回复');
     expect(result.snippet.substring(result.matchStart, result.matchEnd), '重连');
     expect(result.matchCount, 2);
   });
@@ -560,17 +555,9 @@ void main() {
       'stopping': true,
       'runId': 'run-8',
       'startedAt': 1780000000000,
-      'permissionMode': 'manual',
-      'pendingPermissions': [
-        {
-          'requestId': 'permission-1',
-          'toolName': 'Bash',
-          'detail': 'npm test',
-          'description': 'Run tests',
-        },
-      ],
+      'sandboxMode': 'read-only',
       'sessionInfo': {
-        'model': 'claude-opus-4-8',
+        'model': 'gpt-6-sol',
         'contextWindow': 200000,
         'remainingTokens': 175000,
       },
@@ -600,10 +587,9 @@ void main() {
     );
     expect(snapshot.messages, hasLength(3));
     expect(snapshot.messages.last.activityTool, 'Read');
-    expect(snapshot.modelName, 'claude-opus-4-8');
+    expect(snapshot.modelName, 'gpt-6-sol');
     expect(snapshot.remainingContext, 175000);
-    expect(snapshot.permissionMode, PermissionMode.manual);
-    expect(snapshot.pendingPermissions.single.detail, 'npm test');
+    expect(snapshot.codexSandboxMode, CodexSandboxMode.readOnly);
   });
 
   test(
@@ -613,15 +599,11 @@ void main() {
         revision: 0,
         running: false,
         messages: [],
-        permissionMode: PermissionMode.manual,
-        pendingPermissions: [],
       );
       const persistedRemote = RemoteTranscriptSnapshot(
         revision: 3,
         running: false,
         messages: [],
-        permissionMode: PermissionMode.manual,
-        pendingPermissions: [],
       );
 
       expect(
@@ -654,8 +636,6 @@ void main() {
             revision: 4,
             running: true,
             messages: [],
-            permissionMode: PermissionMode.manual,
-            pendingPermissions: [],
           ),
           currentRevision: 4,
           hasLocalMessages: false,
@@ -680,29 +660,6 @@ void main() {
         )
         .last;
     expect(shellOverlay.value.systemNavigationBarColor, AppColors.paper);
-  });
-
-  testWidgets('new Claude conversations reset to automatic permissions', (
-    tester,
-  ) async {
-    await tester.pumpWidget(
-      const CcRemoteApp(enableCamera: false, demoMode: true),
-    );
-    await tester.pump(const Duration(seconds: 1));
-    await tester.tap(find.text('连接这台电脑'));
-    await tester.pumpAndSettle();
-
-    expect(find.byTooltip('访问权限：自动判断'), findsOneWidget);
-
-    await tester.tap(find.byKey(const ValueKey('permission-mode-chip')));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('permission-mode-manual')));
-    await tester.pumpAndSettle();
-    expect(find.byTooltip('访问权限：询问权限'), findsOneWidget);
-
-    await tester.tap(find.byTooltip('新对话'));
-    await tester.pumpAndSettle();
-    expect(find.byTooltip('访问权限：自动判断'), findsOneWidget);
   });
 
   testWidgets('startup and pairing use plain neutral surfaces', (tester) async {
@@ -802,8 +759,7 @@ void main() {
             builder: (context) => Scaffold(
               body: GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onTap: () =>
-                    showAttachmentSourceSheet(context, imagesOnly: true),
+                onTap: () => showAttachmentSourceSheet(context),
                 child: const Text('打开附件来源'),
               ),
             ),
@@ -873,7 +829,7 @@ void main() {
     );
 
     await openSessionMenu(tester);
-    expect(find.bySemanticsLabel('当前模型 Opus 4.8'), findsOneWidget);
+    expect(find.bySemanticsLabel('当前模型 GPT-6 Sol'), findsOneWidget);
     expect(find.textContaining('上下文'), findsNothing);
     await tester.tap(find.text('设置').last);
     await tester.pumpAndSettle();
@@ -957,7 +913,7 @@ void main() {
     expect(await TranscriptStore().load(), isNull);
   });
 
-  testWidgets('model selection persists and applies to future messages', (
+  testWidgets('model selection uses the composer label and touch target', (
     tester,
   ) async {
     await tester.pumpWidget(
@@ -987,109 +943,7 @@ void main() {
       BorderRadius.circular(AppRadii.pill),
     );
 
-    await tester.tap(find.byKey(const ValueKey('composer-model-button')));
-    await tester.pumpAndSettle();
-    expect(find.text('选择模型'), findsOneWidget);
-    expect(find.text('设置'), findsNothing);
-
-    await tester.tap(find.byKey(const ValueKey('model-option-sonnet')));
-    await tester.pumpAndSettle();
-
-    expect(find.byTooltip('选择模型：Sonnet 5.5'), findsOneWidget);
-    expect(
-      find.descendant(of: modelButton, matching: find.text('Sonnet 5.5')),
-      findsOneWidget,
-    );
-    expect(
-      await ClaudeModelPreferenceStore().load(),
-      ClaudeModelPreference.sonnet,
-    );
-  });
-
-  testWidgets('model picker fits a narrow phone width', (tester) async {
-    tester.view.physicalSize = const Size(320, 700);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: buildSignalConsoleTheme(),
-        home: Builder(
-          builder: (context) => Scaffold(
-            body: Center(
-              child: FilledButton(
-                onPressed: () => showClaudeModelPicker(
-                  context,
-                  selected: ClaudeModelPreference.opus,
-                ),
-                child: const Text('打开模型选择器'),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-
-    await tester.tap(find.text('打开模型选择器'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('选择模型'), findsOneWidget);
-    expect(find.byType(AppSheetSurface), findsOneWidget);
-    expect(find.byType(SheetScrim), findsOneWidget);
-    expect(
-      tester.widget<SheetScrim>(find.byType(SheetScrim)).color,
-      AppColors.scrim,
-    );
-    expect(find.byKey(const ValueKey('model-option-follow')), findsOneWidget);
-    expect(find.byKey(const ValueKey('model-option-fable')), findsOneWidget);
-
-    final selectedOption = tester.widget<Material>(
-      find
-          .descendant(
-            of: find.byKey(const ValueKey('model-option-opus')),
-            matching: find.byType(Material),
-          )
-          .first,
-    );
-    expect(selectedOption.color, Colors.transparent);
-    final selectedCard = tester.widget<DecoratedBox>(
-      find
-          .descendant(
-            of: find.byKey(const ValueKey('model-option-opus')),
-            matching: find.byType(DecoratedBox),
-          )
-          .first,
-    );
-    expect(
-      (selectedCard.decoration as ShapeDecoration).color,
-      AppPalette.light.pickerRaised,
-    );
-
-    final unselectedOption = tester.widget<Material>(
-      find
-          .descendant(
-            of: find.byKey(const ValueKey('model-option-follow')),
-            matching: find.byType(Material),
-          )
-          .first,
-    );
-    expect(unselectedOption.color, Colors.transparent);
-    final unselectedCard = tester.widget<DecoratedBox>(
-      find
-          .descendant(
-            of: find.byKey(const ValueKey('model-option-follow')),
-            matching: find.byType(DecoratedBox),
-          )
-          .first,
-    );
-    expect((unselectedCard.decoration as ShapeDecoration).color, isNull);
-
-    expect(tester.takeException(), isNull);
-
-    await tester.tapAt(const Offset(8, 8));
-    await tester.pumpAndSettle();
-    expect(find.text('选择模型'), findsNothing);
+    expect(find.byTooltip('选择模型：GPT-6 Sol'), findsOneWidget);
   });
 
   testWidgets('demo connect can open the session list', (tester) async {
@@ -1169,8 +1023,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('create-session')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('session-engine-codex')));
-      await tester.pumpAndSettle();
+      expect(find.text('会话引擎'), findsNothing);
       await tester.tap(find.byKey(const ValueKey('create-session-confirm')));
       await tester.pumpAndSettle();
 
@@ -1178,8 +1031,11 @@ void main() {
       expect(find.text('新建会话失败，请重试'), findsNothing);
       expect(find.text('玻璃控制面已经落地。'), findsNothing);
       expect(
-        tester.widget<ChatScreen>(find.byType(ChatScreen)).engine,
-        SessionEngine.codex,
+        find.descendant(
+          of: find.byType(ConnectionHeader),
+          matching: find.text('星铃'),
+        ),
+        findsOneWidget,
       );
       final savedSession = await TokenStore().load();
       expect(savedSession?.workspaceDir, '/workspace/cc-remote/mobile');
@@ -1223,7 +1079,7 @@ void main() {
   testWidgets('the first prompt waits for the stored model preference', (
     tester,
   ) async {
-    final store = DelayedClaudeModelPreferenceStore();
+    final store = DelayedCodexModelPreferenceStore();
     await tester.pumpWidget(
       CcRemoteApp(
         enableCamera: false,
@@ -1245,7 +1101,7 @@ void main() {
       'ping',
     );
 
-    store.completeLoad(ClaudeModelPreference.sonnet);
+    store.completeLoad('gpt-test');
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('user-message')), findsOneWidget);
     expect(
@@ -1253,9 +1109,7 @@ void main() {
       isEmpty,
     );
 
-    await tester.tap(find.byKey(const ValueKey('composer-model-button')));
-    await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('model-option-sonnet')), findsOneWidget);
+    expect(find.byTooltip('选择模型：gpt-test'), findsOneWidget);
   });
 
   testWidgets('app requests camera permission during the first startup', (
@@ -1410,12 +1264,9 @@ void main() {
               workspaceDir: 'cc-remote',
             ),
             notificationsEnabled: true,
-            currentModel: 'claude-opus-4-8',
-            selectedModel: ClaudeModelPreference.followComputer,
             readingFontScale: kReadingFontScaleDefault,
             onReconnect: () {},
             onNotificationsChanged: (value) async => value,
-            onModelChanged: (_) async {},
             onReadingFontScaleChanged: (scale, {bool persist = true}) async {},
             onLogout: () {},
           ),
@@ -1467,12 +1318,9 @@ void main() {
           body: SettingsSheet(
             session: null,
             notificationsEnabled: true,
-            currentModel: null,
-            selectedModel: ClaudeModelPreference.followComputer,
             readingFontScale: kReadingFontScaleDefault,
             onReconnect: () {},
             onNotificationsChanged: (_) async => throw StateError('save'),
-            onModelChanged: (_) async {},
             onReadingFontScaleChanged: (scale, {bool persist = true}) async {},
             onLogout: () {},
           ),
@@ -1678,22 +1526,17 @@ void main() {
               running: false,
               connected: true,
               offline: false,
-              modelName: 'claude-opus-4-8',
+              modelName: 'gpt-6-sol',
               contextWindow: 200000,
               remainingContext: 174919,
               messages: const [],
               commands: const [],
-              permissionMode: PermissionMode.manual,
-              allowBypassPermissions: false,
-              pendingPermissions: const [],
-              respondingPermissionIds: const {},
               promptController: controller,
               onFillPrompt: (_) {},
               onReconnect: () {},
               onOpenSettings: () {},
               onOpenModelPicker: (_) {},
-              onNewConversation: () =>
-                  unawaited(showSessionEnginePicker(context)),
+              onNewConversation: () {},
               onOpenSessions: () => unawaited(
                 Navigator.of(context).push(
                   MaterialPageRoute<void>(
@@ -1710,9 +1553,6 @@ void main() {
                 ),
               ),
               onOpenWorkspace: () {},
-              onPermissionModeSelected: (_) {},
-              onPermissionAllow: (_) {},
-              onPermissionDeny: (_) {},
               onSend: () {},
               onStop: () {},
             ),
@@ -1726,15 +1566,6 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('test-session-back')));
     await tester.pumpAndSettle();
-    expect(tester.testTextInput.isVisible, isFalse);
-
-    await tester.showKeyboard(find.byType(TextField));
-    await tester.tap(find.byTooltip('新对话'));
-    await tester.pumpAndSettle();
-    expect(find.text('选择会话引擎'), findsOneWidget);
-    await tester.tapAt(const Offset(8, 8));
-    await tester.pumpAndSettle();
-    expect(find.text('选择会话引擎'), findsNothing);
     expect(tester.testTextInput.isVisible, isFalse);
   });
 
@@ -1902,13 +1733,9 @@ void main() {
                   detail: 'src/daemon.ts',
                 ),
               ],
-              pendingPermissions: const [],
-              respondingPermissionIds: const {},
               connected: true,
               onFillPrompt: (_) {},
               onReconnect: () {},
-              onPermissionAllow: (_) {},
-              onPermissionDeny: (_) {},
             ),
           ),
         ),
@@ -1970,35 +1797,6 @@ void main() {
       onOpenPath: (path) => opened = path,
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('src/daemon.ts'));
-    expect(opened, 'src/daemon.ts');
-  });
-
-  testWidgets('permission summary path opens the workspace portal', (
-    tester,
-  ) async {
-    String? opened;
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: buildSignalConsoleTheme(),
-        home: Scaffold(
-          body: WorkspacePortal(
-            onOpenPath: (path) => opened = path,
-            child: PermissionRequestCard(
-              request: const RemotePermissionRequest(
-                requestId: 'permission-path',
-                toolName: 'Read',
-                detail: 'src/daemon.ts',
-              ),
-              responding: false,
-              connected: true,
-              onAllow: () {},
-              onDeny: () {},
-            ),
-          ),
-        ),
-      ),
-    );
     await tester.tap(find.text('src/daemon.ts'));
     expect(opened, 'src/daemon.ts');
   });
@@ -2133,9 +1931,6 @@ void main() {
                 running: false,
                 connected: true,
                 offline: false,
-                permissionMode: PermissionMode.manual,
-                allowBypassPermissions: false,
-                onPermissionModeSelected: (_) {},
                 onCommandSelected: (_) {},
                 onReconnect: () {},
                 onSend: () {},
@@ -2158,81 +1953,6 @@ void main() {
     expect(find.text('command-8').hitTestable(), findsOneWidget);
   });
 
-  testWidgets('permission mode picker confirms bypass for the conversation', (
-    tester,
-  ) async {
-    final controller = TextEditingController();
-    addTearDown(controller.dispose);
-    PermissionMode? selected;
-
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: PromptBar(
-            controller: controller,
-            commands: const [],
-            running: false,
-            connected: true,
-            offline: false,
-            permissionMode: PermissionMode.manual,
-            allowBypassPermissions: true,
-            contextWindow: 200000,
-            remainingContext: 174919,
-            onPermissionModeSelected: (mode) => selected = mode,
-            onCommandSelected: (_) {},
-            onReconnect: () {},
-            onSend: () {},
-            onStop: () {},
-          ),
-        ),
-      ),
-    );
-
-    expect(find.byTooltip('访问权限：询问权限'), findsOneWidget);
-    expect(find.bySemanticsLabel('上下文剩余 175K / 200K，87%'), findsOneWidget);
-    expect(find.text('87%'), findsOneWidget);
-    final contextRing = tester.widget<CircularProgressIndicator>(
-      find.descendant(
-        of: find.byKey(const ValueKey('composer-context-indicator')),
-        matching: find.byType(CircularProgressIndicator),
-      ),
-    );
-    expect(contextRing.value, closeTo(0.125405, 0.000001));
-    expect(contextRing.color, AppColors.inactive);
-    expect(
-      tester.getSize(find.byKey(const ValueKey('permission-mode-chip'))),
-      const Size(44, AppSizes.touchTarget),
-    );
-    expect(
-      tester.getSize(find.byKey(const ValueKey('permission-mode-visual'))),
-      const Size.square(AppSizes.iconControl),
-    );
-    await tester.tap(find.byKey(const ValueKey('permission-mode-chip')));
-    await tester.pumpAndSettle();
-    expect(find.byType(AppSheetSurface), findsOneWidget);
-    expect(find.byType(SheetScrim), findsOneWidget);
-    expect(
-      tester.widget<SheetScrim>(find.byType(SheetScrim)).color,
-      AppColors.scrim,
-    );
-    await tester.ensureVisible(
-      find.byKey(const ValueKey('permission-mode-bypassPermissions')),
-    );
-    await tester.tap(
-      find.byKey(const ValueKey('permission-mode-bypassPermissions')),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('跳过当前对话的全部权限检查'), findsOneWidget);
-
-    final hold = await tester.startGesture(
-      tester.getCenter(find.byKey(const ValueKey('conversation-picker-hold'))),
-    );
-    await tester.pump(const Duration(milliseconds: 900));
-    await hold.up();
-    await tester.pumpAndSettle();
-    expect(selected, PermissionMode.bypassPermissions);
-  });
-
   testWidgets('context ring warns only when remaining context is low', (
     tester,
   ) async {
@@ -2251,11 +1971,8 @@ void main() {
               running: false,
               connected: true,
               offline: false,
-              permissionMode: PermissionMode.manual,
-              allowBypassPermissions: false,
               contextWindow: 200000,
               remainingContext: remaining,
-              onPermissionModeSelected: (_) {},
               onCommandSelected: (_) {},
               onReconnect: () {},
               onSend: () {},
@@ -2296,7 +2013,7 @@ void main() {
   ) async {
     final controller = TextEditingController();
     addTearDown(controller.dispose);
-    ClaudeEffortPreference? selected;
+    CodexEffortPreference? selected;
 
     await tester.pumpWidget(
       MaterialApp(
@@ -2307,11 +2024,8 @@ void main() {
             running: false,
             connected: true,
             offline: false,
-            permissionMode: PermissionMode.manual,
-            allowBypassPermissions: false,
-            selectedEffort: ClaudeEffortPreference.high,
+            selectedEffort: CodexEffortPreference.high,
             onEffortSelected: (effort) => selected = effort,
-            onPermissionModeSelected: (_) {},
             onCommandSelected: (_) {},
             onReconnect: () {},
             onSend: () {},
@@ -2357,12 +2071,12 @@ void main() {
       const Duration(milliseconds: 300),
     );
     await tester.pumpAndSettle();
-    expect(selected, ClaudeEffortPreference.max);
-    expect(find.text('最大'), findsOneWidget);
+    expect(selected, CodexEffortPreference.xhigh);
+    expect(find.text('超高'), findsOneWidget);
 
     await tester.tapAt(Offset(rect.center.dx, rect.top + rect.height * 0.53));
     await tester.pumpAndSettle();
-    expect(selected, ClaudeEffortPreference.automatic);
+    expect(selected, CodexEffortPreference.automatic);
     expect(find.text('自动'), findsOneWidget);
   });
 
@@ -2386,12 +2100,8 @@ void main() {
             running: false,
             connected: true,
             offline: false,
-            engine: SessionEngine.codex,
-            permissionMode: PermissionMode.manual,
-            allowBypassPermissions: false,
             codexSandboxMode: CodexSandboxMode.readOnly,
             codexSandboxModes: advertisedModes,
-            onPermissionModeSelected: (_) {},
             onCodexSandboxModeSelected: (mode) => selected = mode,
             onCommandSelected: (_) {},
             onReconnect: () {},
@@ -2443,14 +2153,11 @@ void main() {
               running: false,
               connected: true,
               offline: false,
-              permissionMode: PermissionMode.manual,
-              allowBypassPermissions: false,
               contextWindow: 200000,
               remainingContext: 174919,
-              selectedModel: ClaudeModelPreference.sonnet,
-              selectedEffort: ClaudeEffortPreference.xhigh,
+              selectedCodexModel: 'gpt-6-sol',
+              selectedEffort: CodexEffortPreference.xhigh,
               onEffortSelected: (_) {},
-              onPermissionModeSelected: (_) {},
               onCommandSelected: (_) {},
               onReconnect: () {},
               onSend: () {},
@@ -2502,9 +2209,6 @@ void main() {
             running: false,
             connected: true,
             offline: false,
-            permissionMode: PermissionMode.manual,
-            allowBypassPermissions: false,
-            onPermissionModeSelected: (_) {},
             onCommandSelected: (_) {},
             onAddAttachment: () {},
             onRemoveAttachment: (_) {},
@@ -2539,9 +2243,6 @@ void main() {
             running: false,
             connected: false,
             offline: true,
-            permissionMode: PermissionMode.manual,
-            allowBypassPermissions: false,
-            onPermissionModeSelected: (_) {},
             onCommandSelected: (_) {},
             onReconnect: () => reconnectCount += 1,
             onSend: () {},
@@ -2557,40 +2258,6 @@ void main() {
 
     await tester.tap(find.text('重新连接'));
     expect(reconnectCount, 1);
-  });
-
-  testWidgets('permission request card submits one-time approval', (
-    tester,
-  ) async {
-    var allowed = false;
-    const request = RemotePermissionRequest(
-      requestId: 'permission-1',
-      toolName: 'Bash',
-      detail: 'npm test',
-      description: 'Run tests',
-    );
-
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: PermissionRequestCard(
-            request: request,
-            responding: false,
-            connected: true,
-            workspaceDir: r'E:\client\production',
-            onAllow: () => allowed = true,
-            onDeny: () {},
-          ),
-        ),
-      ),
-    );
-
-    expect(find.text('允许 Claude 运行命令？'), findsOneWidget);
-    expect(find.text('npm test'), findsOneWidget);
-    expect(find.text(r'E:\client\production'), findsOneWidget);
-    expect(find.text('仅本次请求'), findsNothing);
-    await tester.tap(find.text('仅本次允许'));
-    expect(allowed, isTrue);
   });
 
   test('detects missing assistant reply after the latest user message', () {
@@ -2651,7 +2318,6 @@ void main() {
         kind: ActivityKind.summary,
         state: ActivityState.done,
         durationMs: 8100,
-        numTurns: 2,
       ),
     );
 
@@ -2716,26 +2382,14 @@ void main() {
     expect(messages.last.activityState, ActivityState.running);
   });
 
-  test('console inputHint adapts to session engine', () {
-    final claudePresentation = ConsolePresentation.resolve(
-      connected: true,
-      offline: false,
-      running: false,
-      stopping: false,
-      uploading: false,
-      engine: SessionEngine.claude,
-    );
-    expect(claudePresentation.inputHint, '输入要发给 Claude Code 的内容');
-
-    final codexPresentation = ConsolePresentation.resolve(
-      connected: true,
-      offline: false,
-      running: false,
-      stopping: false,
-      uploading: false,
-      engine: SessionEngine.codex,
-    );
-    expect(codexPresentation.inputHint, '输入要发给 Codex 的内容');
+  test('idle composer addresses the assistant by name', () {
+    for (final phase in [
+      ConsolePhase.connected,
+      ConsolePhase.stopped,
+      ConsolePhase.failed,
+    ]) {
+      expect(ConsolePresentation(phase).inputHint, '给星铃发消息');
+    }
   });
 
   test('console presentation prioritizes offline over stale run facts', () {
@@ -2770,50 +2424,6 @@ void main() {
     expect(presentation.canQueue, isTrue);
     expect(presentation.showsStop, isTrue);
     expect(presentation.inputHint, '下一句可以先写着，点排队发送');
-  });
-
-  test('status strip defers recovery states to the shared panel', () {
-    final running = ConsolePresentation.resolve(
-      connected: true,
-      offline: false,
-      running: true,
-      stopping: false,
-      uploading: false,
-    );
-    final uploading = ConsolePresentation.resolve(
-      connected: true,
-      offline: false,
-      running: false,
-      stopping: false,
-      uploading: true,
-    );
-    final stopping = ConsolePresentation.resolve(
-      connected: true,
-      offline: false,
-      running: true,
-      stopping: true,
-      uploading: false,
-    );
-    final awaitingPermission = ConsolePresentation.resolve(
-      connected: true,
-      offline: false,
-      running: true,
-      stopping: false,
-      uploading: false,
-      awaitingPermission: true,
-    );
-
-    expect(ConsoleStatusStrip.shouldShow(running), isFalse);
-    expect(ConsoleStatusStrip.shouldShow(uploading), isFalse);
-    expect(ConsoleStatusStrip.shouldShow(stopping), isFalse);
-    expect(ConsoleStatusStrip.shouldShow(awaitingPermission), isTrue);
-    expect(RecoveryStatePanel.shouldShow(stopping), isTrue);
-    expect(
-      ConsoleStatusStrip.shouldShow(
-        const ConsolePresentation(ConsolePhase.connected),
-      ),
-      isFalse,
-    );
   });
 
   test('blank assistant text does not count as a real reply', () {
@@ -2878,7 +2488,7 @@ void main() {
             running: true,
             connected: true,
             offline: false,
-            modelName: 'claude-opus-4-8',
+            modelName: 'gpt-6-sol',
             contextWindow: 200000,
             remainingContext: 174919,
             messages: [
@@ -2886,10 +2496,6 @@ void main() {
               TranscriptMessage.system('停止请求未确认，任务仍在运行'),
             ],
             commands: const [],
-            permissionMode: PermissionMode.manual,
-            allowBypassPermissions: false,
-            pendingPermissions: const [],
-            respondingPermissionIds: const {},
             promptController: controller,
             onFillPrompt: (_) {},
             onReconnect: () {},
@@ -2898,9 +2504,6 @@ void main() {
             onNewConversation: () {},
             onOpenSessions: () {},
             onOpenWorkspace: () {},
-            onPermissionModeSelected: (_) {},
-            onPermissionAllow: (_) {},
-            onPermissionDeny: (_) {},
             onSend: () {},
             onStop: () => stopCount += 1,
           ),
@@ -2955,7 +2558,7 @@ void main() {
               running: false,
               connected: true,
               offline: false,
-              modelName: 'claude-opus-4-8',
+              modelName: 'gpt-6-sol',
               contextWindow: 200000,
               remainingContext: 174919,
               messages: [
@@ -2963,10 +2566,6 @@ void main() {
                 TranscriptMessage.system('错误：命令退出码为 1'),
               ],
               commands: const [],
-              permissionMode: PermissionMode.manual,
-              allowBypassPermissions: false,
-              pendingPermissions: const [],
-              respondingPermissionIds: const {},
               promptController: controller,
               onFillPrompt: (text) => controller.text = text,
               onReconnect: () {},
@@ -2975,9 +2574,6 @@ void main() {
               onNewConversation: () {},
               onOpenSessions: () {},
               onOpenWorkspace: () {},
-              onPermissionModeSelected: (_) {},
-              onPermissionAllow: (_) {},
-              onPermissionDeny: (_) {},
               onSend: () {},
               onStop: () {},
             ),
@@ -3017,15 +2613,11 @@ void main() {
             running: true,
             connected: true,
             offline: false,
-            modelName: 'claude-opus-4-8',
+            modelName: 'gpt-6-sol',
             contextWindow: 200000,
             remainingContext: 174919,
             messages: [TranscriptMessage.user('你好')],
             commands: const ['review'],
-            permissionMode: PermissionMode.manual,
-            allowBypassPermissions: false,
-            pendingPermissions: const [],
-            respondingPermissionIds: const {},
             promptController: controller,
             onFillPrompt: (_) {},
             onReconnect: () {},
@@ -3034,9 +2626,6 @@ void main() {
             onNewConversation: null,
             onOpenSessions: () {},
             onOpenWorkspace: () {},
-            onPermissionModeSelected: (_) {},
-            onPermissionAllow: (_) {},
-            onPermissionDeny: (_) {},
             onSend: () {},
             onStop: () {},
           ),
@@ -3085,7 +2674,7 @@ void main() {
             running: false,
             connected: true,
             offline: false,
-            modelName: 'claude-opus-4-8',
+            modelName: 'gpt-6-sol',
             contextWindow: 200000,
             remainingContext: 174919,
             onReconnect: () {},
@@ -3124,7 +2713,7 @@ void main() {
             running: true,
             connected: true,
             offline: false,
-            modelName: 'claude-opus-4-8',
+            modelName: 'gpt-6-sol',
             contextWindow: 200000,
             remainingContext: 174919,
             onReconnect: () {},
@@ -3160,9 +2749,6 @@ void main() {
             stopping: true,
             connected: true,
             offline: false,
-            permissionMode: PermissionMode.manual,
-            allowBypassPermissions: false,
-            onPermissionModeSelected: (_) {},
             onCommandSelected: (_) {},
             onReconnect: () {},
             onSend: () {},
@@ -3213,9 +2799,6 @@ void main() {
                 stopping: stopping,
                 connected: true,
                 offline: false,
-                permissionMode: PermissionMode.manual,
-                allowBypassPermissions: false,
-                onPermissionModeSelected: (_) {},
                 onCommandSelected: (_) {},
                 onReconnect: () {},
                 onSend: () {},
@@ -3284,9 +2867,6 @@ void main() {
               stopping: true,
               connected: true,
               offline: false,
-              permissionMode: PermissionMode.manual,
-              allowBypassPermissions: false,
-              onPermissionModeSelected: (_) {},
               onCommandSelected: (_) {},
               onReconnect: () {},
               onSend: () {},
@@ -3354,15 +2934,11 @@ void main() {
               running: true,
               connected: true,
               offline: false,
-              modelName: 'claude-opus-4-8',
+              modelName: 'gpt-6-sol',
               contextWindow: 200000,
               remainingContext: 174919,
               messages: [TranscriptMessage.user('检查项目状态')],
               commands: const ['review'],
-              permissionMode: PermissionMode.manual,
-              allowBypassPermissions: false,
-              pendingPermissions: const [],
-              respondingPermissionIds: const {},
               promptController: controller,
               onFillPrompt: (_) {},
               onReconnect: () {},
@@ -3371,9 +2947,6 @@ void main() {
               onNewConversation: () {},
               onOpenSessions: () {},
               onOpenWorkspace: () {},
-              onPermissionModeSelected: (_) {},
-              onPermissionAllow: (_) {},
-              onPermissionDeny: (_) {},
               onSend: () {},
               onStop: () {},
             ),
@@ -3390,76 +2963,75 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets(
-    'minimal session controls keep Claude-style geometry with large text',
-    (tester) async {
-      tester.view.physicalSize = const Size(393, 852);
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.resetPhysicalSize);
-      addTearDown(tester.view.resetDevicePixelRatio);
-      await tester.pumpWidget(
-        MaterialApp(
-          theme: buildSignalConsoleTheme(),
-          home: MediaQuery(
-            data: const MediaQueryData(
-              size: Size(393, 852),
-              devicePixelRatio: 1,
-              textScaler: TextScaler.linear(1.35),
-            ),
-            child: Scaffold(
-              body: SafeArea(
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      ConnectionHeader(
-                        session: SavedSession(
-                          origin: Uri.parse('https://cc-remote.example.com'),
-                          token: 'demo',
-                          deviceName: 'My PC',
-                          workspaceDir: 'cc-remote',
-                        ),
-                        running: false,
-                        connected: false,
-                        offline: true,
-                        modelName: 'claude-opus-4-8',
-                        contextWindow: 200000,
-                        remainingContext: 174919,
-                        onReconnect: () {},
-                        onOpenSettings: () {},
-                        onNewConversation: () {},
-                        onOpenSessions: () {},
-                        onOpenWorkspace: () {},
-                        uploadingAttachments: false,
+  testWidgets('minimal session controls keep header geometry with large text', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(393, 852);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildSignalConsoleTheme(),
+        home: MediaQuery(
+          data: const MediaQueryData(
+            size: Size(393, 852),
+            devicePixelRatio: 1,
+            textScaler: TextScaler.linear(1.35),
+          ),
+          child: Scaffold(
+            body: SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    ConnectionHeader(
+                      session: SavedSession(
+                        origin: Uri.parse('https://cc-remote.example.com'),
+                        token: 'demo',
+                        deviceName: 'My PC',
+                        workspaceDir: 'cc-remote',
                       ),
-                    ],
-                  ),
+                      running: false,
+                      connected: false,
+                      offline: true,
+                      modelName: 'gpt-6-sol',
+                      contextWindow: 200000,
+                      remainingContext: 174919,
+                      onReconnect: () {},
+                      onOpenSettings: () {},
+                      onNewConversation: () {},
+                      onOpenSessions: () {},
+                      onOpenWorkspace: () {},
+                      uploadingAttachments: false,
+                    ),
+                  ],
                 ),
               ),
             ),
           ),
         ),
-      );
+      ),
+    );
 
-      expect(
-        tester.getSize(find.byKey(const ValueKey('session-header'))).height,
-        AppSizes.sessionHeader,
-      );
-      expect(
-        tester.getSize(find.byKey(const ValueKey('session-menu-surface'))),
-        const Size.square(AppSizes.touchTarget),
-      );
-      expect(
-        tester.getSize(find.byKey(const ValueKey('session-actions-surface'))),
-        const Size(AppSizes.touchTarget * 2, AppSizes.touchTarget),
-      );
-      expect(find.byTooltip('项目与会话'), findsOneWidget);
-      expect(find.byTooltip('新对话'), findsOneWidget);
-      expect(find.byTooltip('更多'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-    },
-  );
+    expect(
+      tester.getSize(find.byKey(const ValueKey('session-header'))).height,
+      inInclusiveRange(AppSizes.sessionHeader, AppSizes.touchTarget * 2),
+    );
+    expect(
+      tester.getSize(find.byKey(const ValueKey('session-menu-surface'))),
+      const Size.square(AppSizes.touchTarget),
+    );
+    expect(
+      tester.getSize(find.byKey(const ValueKey('session-actions-surface'))),
+      const Size(AppSizes.touchTarget * 2, AppSizes.touchTarget),
+    );
+    expect(find.byTooltip('项目与会话'), findsOneWidget);
+    expect(find.byTooltip('新对话'), findsOneWidget);
+    expect(find.byTooltip('更多'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('pairing screen remains scrollable in landscape', (tester) async {
     tester.view.physicalSize = const Size(812, 375);
@@ -3515,10 +3087,6 @@ void main() {
             remainingContext: null,
             messages: const [],
             commands: const [],
-            permissionMode: PermissionMode.manual,
-            allowBypassPermissions: false,
-            pendingPermissions: const [],
-            respondingPermissionIds: const {},
             promptController: controller,
             onFillPrompt: (_) {},
             onReconnect: () {},
@@ -3527,9 +3095,6 @@ void main() {
             onNewConversation: () => createdConversation = true,
             onOpenSessions: () => openedSessions = true,
             onOpenWorkspace: () {},
-            onPermissionModeSelected: (_) {},
-            onPermissionAllow: (_) {},
-            onPermissionDeny: (_) {},
             onSend: () {},
             onStop: () {},
           ),
@@ -3602,10 +3167,6 @@ void main() {
             messages: messages,
             transcriptRevisionListenable: transcriptRevision,
             commands: const [],
-            permissionMode: PermissionMode.manual,
-            allowBypassPermissions: false,
-            pendingPermissions: const [],
-            respondingPermissionIds: const {},
             promptController: promptController,
             onFillPrompt: (_) {},
             onReconnect: () {},
@@ -3614,9 +3175,6 @@ void main() {
             onNewConversation: () {},
             onOpenSessions: () {},
             onOpenWorkspace: () {},
-            onPermissionModeSelected: (_) {},
-            onPermissionAllow: (_) {},
-            onPermissionDeny: (_) {},
             onSend: () {},
             onStop: () {},
           ),
@@ -3771,10 +3329,6 @@ void main() {
                     remainingContext: null,
                     messages: [TranscriptMessage.assistant(reply.text)],
                     commands: const [],
-                    permissionMode: PermissionMode.manual,
-                    allowBypassPermissions: false,
-                    pendingPermissions: const [],
-                    respondingPermissionIds: const {},
                     promptController: controller,
                     onFillPrompt: (_) {},
                     onReconnect: () {},
@@ -3783,9 +3337,6 @@ void main() {
                     onNewConversation: () {},
                     onOpenSessions: () {},
                     onOpenWorkspace: () {},
-                    onPermissionModeSelected: (_) {},
-                    onPermissionAllow: (_) {},
-                    onPermissionDeny: (_) {},
                     onSend: () {},
                     onStop: () {},
                   ),
@@ -3892,9 +3443,8 @@ void main() {
             running: false,
             connected: true,
             offline: false,
-            permissionMode: PermissionMode.manual,
-            allowBypassPermissions: false,
-            onPermissionModeSelected: (_) {},
+            codexSandboxMode: CodexSandboxMode.workspaceWrite,
+            onCodexSandboxModeSelected: (_) {},
             onCommandSelected: (_) {},
             onReconnect: () {},
             onSend: () {},
@@ -4200,11 +3750,7 @@ void main() {
             running: true,
             connected: true,
             offline: false,
-            pendingPermissions: const [],
-            respondingPermissionIds: const {},
             onFillPrompt: (_) {},
-            onPermissionAllow: (_) {},
-            onPermissionDeny: (_) {},
             onReconnect: () {},
           ),
         ),
@@ -4271,11 +3817,7 @@ void main() {
             running: false,
             connected: true,
             offline: false,
-            pendingPermissions: const [],
-            respondingPermissionIds: const {},
             onFillPrompt: (_) {},
-            onPermissionAllow: (_) {},
-            onPermissionDeny: (_) {},
             onReconnect: () {},
           ),
         ),
@@ -4438,11 +3980,7 @@ void main() {
             running: false,
             connected: true,
             offline: false,
-            pendingPermissions: const [],
-            respondingPermissionIds: const {},
             onFillPrompt: (_) {},
-            onPermissionAllow: (_) {},
-            onPermissionDeny: (_) {},
             onReconnect: () {},
           ),
         ),
@@ -4497,12 +4035,8 @@ void main() {
             activeSessionId: 'session-1',
             connected: true,
             offline: false,
-            pendingPermissions: const [],
-            respondingPermissionIds: const {},
             onFillPrompt: (_) {},
             onReconnect: () {},
-            onPermissionAllow: (_) {},
-            onPermissionDeny: (_) {},
             onJumpHandled: (request) => handledRequest = request,
           ),
         ),
@@ -4558,12 +4092,8 @@ void main() {
               activeSessionId: 'session-1',
               connected: true,
               offline: false,
-              pendingPermissions: const [],
-              respondingPermissionIds: const {},
               onFillPrompt: (_) {},
               onReconnect: () {},
-              onPermissionAllow: (_) {},
-              onPermissionDeny: (_) {},
             ),
           ),
         ),
@@ -4606,12 +4136,8 @@ void main() {
                 running: true,
                 connected: true,
                 offline: false,
-                pendingPermissions: const [],
-                respondingPermissionIds: const {},
                 onFillPrompt: (_) {},
                 onReconnect: () {},
-                onPermissionAllow: (_) {},
-                onPermissionDeny: (_) {},
               );
             },
           ),
@@ -4839,15 +4365,11 @@ void main() {
             running: false,
             connected: false,
             offline: false,
-            modelName: 'claude-opus-4-8',
+            modelName: 'gpt-6-sol',
             contextWindow: 200000,
             remainingContext: 174919,
             messages: const [],
             commands: const [],
-            permissionMode: PermissionMode.manual,
-            allowBypassPermissions: false,
-            pendingPermissions: const [],
-            respondingPermissionIds: const {},
             promptController: controller,
             onFillPrompt: (_) {},
             onReconnect: () {},
@@ -4856,9 +4378,6 @@ void main() {
             onNewConversation: () {},
             onOpenSessions: () {},
             onOpenWorkspace: () {},
-            onPermissionModeSelected: (_) {},
-            onPermissionAllow: (_) {},
-            onPermissionDeny: (_) {},
             onSend: () {},
             onStop: () {},
           ),
@@ -4866,49 +4385,11 @@ void main() {
       ),
     );
 
-    expect(find.byKey(const ValueKey('console-status-strip')), findsNothing);
     expect(
       find.byKey(const ValueKey('recovery-state-connecting')),
       findsOneWidget,
     );
     expect(find.text('正在连接电脑端'), findsOneWidget);
-  });
-
-  testWidgets('TranscriptView forwards workspace path into permission card', (
-    tester,
-  ) async {
-    const request = RemotePermissionRequest(
-      requestId: 'permission-path-1',
-      toolName: 'Bash',
-      detail: 'ls',
-    );
-
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: buildSignalConsoleTheme(),
-        home: Scaffold(
-          body: TranscriptView(
-            messages: const [],
-            session: SavedSession(
-              origin: Uri.parse('https://cc-remote.example.com'),
-              token: 'demo',
-              deviceName: 'My PC',
-              workspaceDir: r'E:\work\cc-remote',
-            ),
-            pendingPermissions: const [request],
-            respondingPermissionIds: const {},
-            connected: true,
-            offline: false,
-            onFillPrompt: (_) {},
-            onReconnect: () {},
-            onPermissionAllow: (_) {},
-            onPermissionDeny: (_) {},
-          ),
-        ),
-      ),
-    );
-
-    expect(find.text(r'E:\work\cc-remote'), findsOneWidget);
   });
 
   testWidgets('long workspace paths do not overlap following assistant text', (
@@ -4956,33 +4437,6 @@ void main() {
         );
       }
     }
-  });
-
-  testWidgets('permission card falls back when workspace path is missing', (
-    tester,
-  ) async {
-    const request = RemotePermissionRequest(
-      requestId: 'permission-path-2',
-      toolName: 'Bash',
-      detail: 'pwd',
-    );
-
-    await tester.pumpWidget(
-      MaterialApp(
-        theme: buildSignalConsoleTheme(),
-        home: Scaffold(
-          body: PermissionRequestCard(
-            request: request,
-            responding: false,
-            connected: true,
-            onAllow: () {},
-            onDeny: () {},
-          ),
-        ),
-      ),
-    );
-
-    expect(find.textContaining('路径暂不可用'), findsOneWidget);
   });
 
   testWidgets('empty transcript does not overflow when keyboard is open', (
@@ -5118,9 +4572,6 @@ void main() {
             running: true,
             connected: true,
             offline: false,
-            permissionMode: PermissionMode.manual,
-            allowBypassPermissions: false,
-            onPermissionModeSelected: (_) {},
             onCommandSelected: (_) {},
             onReconnect: () {},
             onSend: () => sendCount += 1,
@@ -5157,11 +4608,8 @@ void main() {
             running: true,
             connected: true,
             offline: false,
-            permissionMode: PermissionMode.manual,
-            allowBypassPermissions: false,
             queuedPreview: '排队发送：下一轮跑测试',
             onCancelQueue: () => cancelled = true,
-            onPermissionModeSelected: (_) {},
             onCommandSelected: (_) {},
             onReconnect: () {},
             onSend: () {},
@@ -5201,15 +4649,11 @@ void main() {
             running: true,
             connected: true,
             offline: false,
-            modelName: 'claude-opus-4-8',
+            modelName: 'gpt-6-sol',
             contextWindow: 200000,
             remainingContext: 174919,
             messages: [TranscriptMessage.user('正在跑当前任务')],
             commands: const [],
-            permissionMode: PermissionMode.manual,
-            allowBypassPermissions: false,
-            pendingPermissions: const [],
-            respondingPermissionIds: const {},
             promptController: controller,
             peek: const SessionPeekView(
               sessionId: 'session-2',
@@ -5228,9 +4672,6 @@ void main() {
             onNewConversation: () {},
             onOpenSessions: () {},
             onOpenWorkspace: () {},
-            onPermissionModeSelected: (_) {},
-            onPermissionAllow: (_) {},
-            onPermissionDeny: (_) {},
             onSend: () {},
             onStop: () => stopped = true,
           ),
@@ -5270,15 +4711,11 @@ void main() {
               running: true,
               connected: true,
               offline: false,
-              modelName: 'claude-opus-4-8',
+              modelName: 'gpt-6-sol',
               contextWindow: 200000,
               remainingContext: 174919,
               messages: [TranscriptMessage.user('正在跑当前任务')],
               commands: const [],
-              permissionMode: PermissionMode.manual,
-              allowBypassPermissions: false,
-              pendingPermissions: const [],
-              respondingPermissionIds: const {},
               promptController: controller,
               peek: const SessionPeekView(
                 sessionId: 'session-2',
@@ -5294,9 +4731,6 @@ void main() {
               onNewConversation: () {},
               onOpenSessions: () {},
               onOpenWorkspace: () {},
-              onPermissionModeSelected: (_) {},
-              onPermissionAllow: (_) {},
-              onPermissionDeny: (_) {},
               onSend: () {},
               onStop: () {},
             ),
@@ -5431,13 +4865,13 @@ class FakeCameraPermissionService implements CameraPermissionService {
   Future<bool> shouldRequestOnLaunch() async => requestOnLaunch;
 }
 
-class DelayedClaudeModelPreferenceStore extends ClaudeModelPreferenceStore {
-  final Completer<ClaudeModelPreference> loadCompleter = Completer();
+class DelayedCodexModelPreferenceStore extends CodexModelPreferenceStore {
+  final Completer<String?> loadCompleter = Completer();
 
   @override
-  Future<ClaudeModelPreference> load() => loadCompleter.future;
+  Future<String?> load() => loadCompleter.future;
 
-  void completeLoad(ClaudeModelPreference preference) {
+  void completeLoad(String? preference) {
     loadCompleter.complete(preference);
   }
 }

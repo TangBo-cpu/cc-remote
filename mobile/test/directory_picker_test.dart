@@ -24,7 +24,7 @@ Future<RemoteDirectoryListing> browse(String? path) async => path == null
 Future<void> pumpPicker(
   WidgetTester tester, {
   Future<RemoteDirectoryListing> Function(String?)? onBrowse,
-  Future<void> Function(String, SessionEngine)? onCreate,
+  Future<void> Function(String)? onCreate,
   ValueNotifier<bool>? busy,
   double scale = 1,
   Brightness brightness = Brightness.light,
@@ -49,7 +49,7 @@ Future<void> pumpPicker(
               MaterialPageRoute<void>(
                 builder: (_) => DirectoryPickerPage(
                   onBrowse: onBrowse ?? browse,
-                  onCreate: onCreate ?? (_, _) async {},
+                  onCreate: onCreate ?? (_) async {},
                   busyListenable: busyState,
                   recentProjects: recentProjects,
                   currentPath: '/projects/original',
@@ -93,7 +93,7 @@ void main() {
         visited.add(path);
         return browse(path);
       },
-      onCreate: (_, _) async {
+      onCreate: (_) async {
         creations++;
       },
     );
@@ -112,31 +112,29 @@ void main() {
     expect(creations, 0);
   });
 
-  testWidgets(
-    'validated directory and selected engine create once then return to chat',
-    (tester) async {
-      final pending = Completer<void>();
-      final calls = <(String, SessionEngine)>[];
-      await pumpPicker(
-        tester,
-        onCreate: (path, engine) {
-          calls.add((path, engine));
-          return pending.future;
-        },
-      );
-      await openPath(tester, projectPath);
-      await tester.tap(find.byKey(const ValueKey('directory-engine-codex')));
-      await tester.tap(create);
-      await tester.pump();
-      expect(calls, [(projectPath, SessionEngine.codex)]);
-      expect(tester.widget<FilledButton>(create).onPressed, isNull);
-      expect(find.text('在此新建对话'), findsOneWidget);
-      pending.complete();
-      await tester.pumpAndSettle();
-      expect(find.byType(DirectoryPickerPage), findsNothing);
-      expect(find.text('打开选择器'), findsOneWidget);
-    },
-  );
+  testWidgets('validated directory create once then return to chat', (
+    tester,
+  ) async {
+    final pending = Completer<void>();
+    final calls = <String>[];
+    await pumpPicker(
+      tester,
+      onCreate: (path) {
+        calls.add(path);
+        return pending.future;
+      },
+    );
+    await openPath(tester, projectPath);
+    await tester.tap(create);
+    await tester.pump();
+    expect(calls, [projectPath]);
+    expect(tester.widget<FilledButton>(create).onPressed, isNull);
+    expect(find.text('在此新建对话'), findsOneWidget);
+    pending.complete();
+    await tester.pumpAndSettle();
+    expect(find.byType(DirectoryPickerPage), findsNothing);
+    expect(find.text('打开选择器'), findsOneWidget);
+  });
 
   testWidgets('manual path is validated before session creation', (
     tester,
@@ -148,7 +146,7 @@ void main() {
         events.add('browse:$path');
         return browse(path);
       },
-      onCreate: (path, _) async {
+      onCreate: (path) async {
         events.add('create:$path');
       },
     );
@@ -208,7 +206,7 @@ void main() {
         }
         return browse(path);
       },
-      onCreate: (_, _) async {
+      onCreate: (_) async {
         creations++;
       },
     );
@@ -228,7 +226,7 @@ void main() {
     var attempts = 0;
     await pumpPicker(
       tester,
-      onCreate: (_, _) async {
+      onCreate: (_) async {
         if (attempts++ == 0) {
           throw const DirectoryRequestException('directory_busy');
         }

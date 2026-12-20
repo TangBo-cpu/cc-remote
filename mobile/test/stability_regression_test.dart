@@ -42,7 +42,7 @@ void main() {
     final Future<void> sending = state.sendPrompt();
     state.changeActiveSession('second-session');
     state.promptController.text = 'keep the second draft';
-    modelStore.loaded.complete(ClaudeModelPreference.followComputer);
+    modelStore.loaded.complete(null);
     await tester.pump();
     await sending;
 
@@ -62,7 +62,7 @@ void main() {
     state.promptController.text = 'send this once';
     final Future<void> first = state.sendPrompt();
     final Future<void> second = state.sendPrompt();
-    modelStore.loaded.complete(ClaudeModelPreference.followComputer);
+    modelStore.loaded.complete(null);
     await tester.pump();
     await Future.wait([first, second]);
 
@@ -81,7 +81,7 @@ void main() {
     state.promptController.text = 'original draft';
     final Future<void> sending = state.sendPrompt();
     state.promptController.text = 'edited draft';
-    modelStore.loaded.complete(ClaudeModelPreference.followComputer);
+    modelStore.loaded.complete(null);
     await tester.pump();
     await sending;
 
@@ -96,8 +96,7 @@ void main() {
   testWidgets('leaving a search preview clears its unfinished jump', (
     tester,
   ) async {
-    final modelStore = _DelayedModelStore()
-      ..loaded.complete(ClaudeModelPreference.followComputer);
+    final modelStore = _DelayedModelStore()..loaded.complete(null);
     final dynamic state = await start(tester, modelStore);
     final target = (state.remoteSessions as List<RemoteSessionSummary>)
         .firstWhere((item) => item.id != state.activeSessionId);
@@ -118,9 +117,9 @@ void main() {
   });
 }
 
-class _DelayedModelStore extends ClaudeModelPreferenceStore {
-  final loaded = Completer<ClaudeModelPreference>();
+class _DelayedModelStore extends CodexModelPreferenceStore {
+  final loaded = Completer<String?>();
 
   @override
-  Future<ClaudeModelPreference> load() => loaded.future;
+  Future<String?> load() => loaded.future;
 }

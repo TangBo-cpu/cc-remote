@@ -8,23 +8,22 @@ import 'package:flutter/services.dart';
 import 'effort_preference.dart';
 import 'signal_console_theme.dart';
 
-const _manualEfforts = <ClaudeEffortPreference>[
-  ClaudeEffortPreference.low,
-  ClaudeEffortPreference.medium,
-  ClaudeEffortPreference.high,
-  ClaudeEffortPreference.xhigh,
-  ClaudeEffortPreference.max,
+const _manualEfforts = <CodexEffortPreference>[
+  CodexEffortPreference.low,
+  CodexEffortPreference.medium,
+  CodexEffortPreference.high,
+  CodexEffortPreference.xhigh,
 ];
 
-int _manualIndex(ClaudeEffortPreference effort) {
+int _manualIndex(CodexEffortPreference effort) {
   final index = _manualEfforts.indexOf(effort);
   return index < 0 ? 2 : index;
 }
 
 Future<void> showEffortGaugeOverlay(
   BuildContext context, {
-  required ClaudeEffortPreference selected,
-  required ValueChanged<ClaudeEffortPreference> onSelected,
+  required CodexEffortPreference selected,
+  required ValueChanged<CodexEffortPreference> onSelected,
 }) {
   FocusManager.instance.primaryFocus?.unfocus();
   final reduceMotion = MediaQuery.disableAnimationsOf(context);
@@ -53,7 +52,7 @@ class EffortGaugeIcon extends StatelessWidget {
     required this.enabled,
   });
 
-  final ClaudeEffortPreference effort;
+  final CodexEffortPreference effort;
   final bool enabled;
 
   @override
@@ -64,7 +63,7 @@ class EffortGaugeIcon extends StatelessWidget {
         painter: _EffortGaugePainter(
           palette: AppPalette.of(context),
           level: _manualIndex(effort).toDouble(),
-          automatic: effort == ClaudeEffortPreference.automatic,
+          automatic: effort == CodexEffortPreference.automatic,
           enabled: enabled,
           compact: true,
         ),
@@ -76,8 +75,8 @@ class EffortGaugeIcon extends StatelessWidget {
 class _EffortGaugeOverlay extends StatefulWidget {
   const _EffortGaugeOverlay({required this.selected, required this.onSelected});
 
-  final ClaudeEffortPreference selected;
-  final ValueChanged<ClaudeEffortPreference> onSelected;
+  final CodexEffortPreference selected;
+  final ValueChanged<CodexEffortPreference> onSelected;
 
   @override
   State<_EffortGaugeOverlay> createState() => _EffortGaugeOverlayState();
@@ -85,13 +84,13 @@ class _EffortGaugeOverlay extends StatefulWidget {
 
 class _EffortGaugeOverlayState extends State<_EffortGaugeOverlay> {
   static final _blurFilter = ui.ImageFilter.blur(sigmaX: 4, sigmaY: 4);
-  late ClaudeEffortPreference current = widget.selected;
-  late ClaudeEffortPreference committed = widget.selected;
+  late CodexEffortPreference current = widget.selected;
+  late CodexEffortPreference committed = widget.selected;
   bool showFocusHighlight = false;
 
   int get currentManualIndex => _manualIndex(current);
 
-  void select(ClaudeEffortPreference next, {required bool commit}) {
+  void select(CodexEffortPreference next, {required bool commit}) {
     if (next != current) {
       setState(() => current = next);
       unawaited(HapticFeedback.selectionClick());
@@ -119,7 +118,7 @@ class _EffortGaugeOverlayState extends State<_EffortGaugeOverlay> {
   }
 
   void selectAutomatic() {
-    select(ClaudeEffortPreference.automatic, commit: true);
+    select(CodexEffortPreference.automatic, commit: true);
   }
 
   bool isHubTap(Offset position, Size size) {
@@ -144,8 +143,8 @@ class _EffortGaugeOverlayState extends State<_EffortGaugeOverlay> {
       0,
       _manualEfforts.length - 1,
     );
-    final canIncrease = current != ClaudeEffortPreference.max;
-    final canDecrease = current != ClaudeEffortPreference.low;
+    final canIncrease = current != CodexEffortPreference.xhigh;
+    final canDecrease = current != CodexEffortPreference.low;
 
     return BlockSemantics(
       child: Material(
@@ -309,7 +308,7 @@ class _EffortGaugeOverlayState extends State<_EffortGaugeOverlay> {
                                       level: value,
                                       automatic:
                                           current ==
-                                          ClaudeEffortPreference.automatic,
+                                          CodexEffortPreference.automatic,
                                       enabled: true,
                                     ),
                                   ),

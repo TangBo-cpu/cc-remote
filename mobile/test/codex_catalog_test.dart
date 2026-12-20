@@ -1,10 +1,8 @@
 import 'dart:async';
 
 import 'package:cc_remote/codex_model_picker.dart';
-import 'package:cc_remote/data/permission_mode.dart';
 import 'package:cc_remote/data/remote_models.dart';
 import 'package:cc_remote/main.dart';
-import 'package:cc_remote/model_preference.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:phosphor_icons/phosphor_icons.dart';
@@ -95,35 +93,21 @@ void main() {
   test(
     'prompt uses the selected model for its engine and preserves defaults',
     () {
-      Map<String, Object> payload(SessionEngine engine, String? codexModel) =>
-          buildPromptMessage(
-            promptId: 'p',
-            text: 'hello',
-            attachmentIds: const [],
-            permissionMode: PermissionMode.auto,
-            sessionId: 's',
-            model: ClaudeModelPreference.opus,
-            codexModel: codexModel,
-            engine: engine,
-          );
-      expect(
-        payload(SessionEngine.codex, 'gpt-test-codex')['model'],
-        'gpt-test-codex',
+      Map<String, Object> payload(String? codexModel) => buildPromptMessage(
+        promptId: 'p',
+        text: 'hello',
+        attachmentIds: const [],
+        sessionId: 's',
+        codexModel: codexModel,
       );
+      expect(payload('gpt-test-codex')['model'], 'gpt-test-codex');
       expect(
-        payload(SessionEngine.codex, 'workbuddy/deepseek-v4.1-flash')['model'],
+        payload('workbuddy/deepseek-v4.1-flash')['model'],
         'workbuddy/deepseek-v4.1-flash',
       );
-      expect(payload(SessionEngine.claude, 'gpt-test-codex')['model'], 'opus');
-      expect(payload(SessionEngine.codex, null).containsKey('model'), isFalse);
-      expect(
-        payload(SessionEngine.codex, 'invalid model').containsKey('model'),
-        isFalse,
-      );
-      expect(
-        payload(SessionEngine.codex, null)['sandboxMode'],
-        'danger-full-access',
-      );
+      expect(payload(null).containsKey('model'), isFalse);
+      expect(payload('invalid model').containsKey('model'), isFalse);
+      expect(payload(null)['sandboxMode'], 'danger-full-access');
     },
   );
 
@@ -269,14 +253,10 @@ void main() {
                 running: false,
                 connected: true,
                 offline: false,
-                permissionMode: PermissionMode.auto,
-                allowBypassPermissions: false,
-                engine: SessionEngine.codex,
                 selectedCodexModel: 'gpt-test-codex',
                 modelName: 'previous-model',
                 onModelPressed: (_) => opened = true,
                 onRefreshCommands: () => refreshed = true,
-                onPermissionModeSelected: (_) {},
                 onCommandSelected: (command) => controller.text = '/$command ',
                 onReconnect: () {},
                 onSend: () {},

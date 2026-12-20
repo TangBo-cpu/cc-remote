@@ -126,6 +126,36 @@ input.on('line', line => {
     });
     return;
   }
+  if (fakeOptions.mode === 'parallel' && message.method === 'turn/steer') {
+    const { expectedTurnId, input } = message.params;
+    if (message.params.threadId !== threadId || expectedTurnId !== `fake-turn-${turnNumber}`
+        || input.length !== 1 || input[0].type !== 'text' || input[0].text !== '用第三个方案') {
+      process.stdout.write(JSON.stringify({ id: message.id, error: { message: 'invalid_steer' } }) + '\n');
+      return;
+    }
+    respond(message.id, { turnId: expectedTurnId });
+    process.stdout.write(JSON.stringify({
+      id: 0, method: 'item/tool/requestUserInput', params: {
+        threadId, turnId: expectedTurnId, itemId: 'tool-b',
+        questions: [{ id: 'choice', question: '选择颜色', options: [{ label: '蓝色' }] },
+          { id: 'secret', question: 'private question', isSecret: true }],
+      },
+    }) + '\n');
+    return;
+  }
+  if (message.id === 0 && message.result?.answers?.choice?.answers[0] === '蓝色'
+      && message.result.answers.secret?.answers[0] === 'private answer') {
+    notify('serverRequest/resolved', { threadId, requestId: 0 });
+    notify('item/agentMessage/delta', { threadId, turnId: `fake-turn-${turnNumber}`, itemId: 'received', delta: '已收到两项回答' });
+    process.stdout.write(JSON.stringify({
+      id: 'auto', method: 'item/tool/requestUserInput', params: {
+        threadId, turnId: `fake-turn-${turnNumber}`, itemId: 'auto-b',
+        questions: [{ id: 'auto', question: '即将过期的问题' }],
+      },
+    }) + '\n');
+    notify('serverRequest/resolved', { threadId, requestId: 'auto' });
+    return;
+  }
   if (message.method === 'thread/compact/start') {
     if (fakeOptions.mode === 'compact-rpc-error') {
       process.stdout.write(JSON.stringify({ id: message.id, error: { message: 'compaction_unavailable' } }) + '\n');

@@ -1,18 +1,10 @@
-export type AgentEngine = 'claude' | 'codex';
+export type AgentEngine = 'codex';
 
 export type EngineCommandOption = {
   name: string;
   source: 'builtin' | 'skill';
   description: string;
 };
-
-export type ClaudePermissionMode =
-  | 'manual'
-  | 'acceptEdits'
-  | 'auto'
-  | 'dontAsk'
-  | 'plan'
-  | 'bypassPermissions';
 
 export type CodexSandboxMode =
   | 'read-only'
@@ -24,19 +16,7 @@ export type EngineEffortLevel =
   | 'low'
   | 'medium'
   | 'high'
-  | 'xhigh'
-  | 'max';
-
-export type EnginePermissionRequest = {
-  requestId: string;
-  toolName: string;
-  input: Record<string, unknown>;
-  detail?: string;
-  title?: string;
-  displayName?: string;
-  description?: string;
-  decisionReason?: string;
-};
+  | 'xhigh';
 
 export type EngineActivity = {
   id: string;
@@ -45,8 +25,6 @@ export type EngineActivity = {
   toolName?: string;
   detail?: string;
   durationMs?: number;
-  numTurns?: number;
-  permissionDenials?: number;
 };
 
 export type EngineSessionInfo = {
@@ -79,14 +57,11 @@ export type EngineRunOptions = {
   serviceTier?: CodexServiceTier;
   additionalDirectories?: string[];
   imagePaths?: string[];
-  permissionMode: ClaudePermissionMode;
   sandboxMode?: CodexSandboxMode;
   onEvent: (event: unknown) => void;
   onText: (text: string, metadata?: EngineTextMetadata) => void;
   onSessionId: (sessionId: string) => void;
   onPrompt?: (prompt: string) => void;
-  onPermissionRequest?: (request: EnginePermissionRequest) => void;
-  onPermissionClosed?: (requestId: string) => void;
 };
 
 export type EngineRunResult = {
@@ -98,21 +73,17 @@ export type EngineRunResult = {
 
 export interface EngineBridge {
   isRunning(): boolean;
-  respondToPermission(requestId: string, decision: 'allow' | 'deny'): boolean;
   run(options: EngineRunOptions): Promise<EngineRunResult>;
   stop(): boolean;
   close(): void;
 }
 
 export function isAgentEngine(value: unknown): value is AgentEngine {
-  return value === 'claude' || value === 'codex';
+  return value === 'codex';
 }
 
-export function normalizeAgentEngine(
-  value: unknown,
-  fallback: AgentEngine = 'claude',
-): AgentEngine {
-  if (value === undefined || value === null || value === '') return fallback;
+export function normalizeAgentEngine(value: unknown): AgentEngine {
+  if (value === undefined) return 'codex';
   if (!isAgentEngine(value)) throw new Error('invalid_engine');
   return value;
 }
@@ -130,19 +101,10 @@ export function normalizeEngineModel(value: unknown): string | undefined {
 export function normalizeEngineEffort(value: unknown): EngineEffortLevel | undefined {
   if (value === undefined || value === null || value === '') return undefined;
   if (typeof value !== 'string') throw new Error('invalid_effort');
-  if (!['auto', 'low', 'medium', 'high', 'xhigh', 'max'].includes(value)) {
+  if (!['auto', 'low', 'medium', 'high', 'xhigh'].includes(value)) {
     throw new Error('invalid_effort');
   }
   return value as EngineEffortLevel;
-}
-
-export function isClaudePermissionMode(value: unknown): value is ClaudePermissionMode {
-  return value === 'manual'
-    || value === 'acceptEdits'
-    || value === 'auto'
-    || value === 'dontAsk'
-    || value === 'plan'
-    || value === 'bypassPermissions';
 }
 
 export function normalizeCodexSandboxMode(value: unknown): CodexSandboxMode {

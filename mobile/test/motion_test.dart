@@ -24,20 +24,14 @@ Widget host(Widget child, {bool reduced = false, double scale = 1}) =>
 Widget transcript(
   TranscriptMotion motion,
   List<TranscriptMessage> messages, {
-  List<RemotePermissionRequest> permissions = const [],
   String sessionId = 'session',
-  VoidCallback? allow,
 }) => TranscriptView(
   motion: motion,
   messages: messages,
   activeSessionId: sessionId,
-  pendingPermissions: permissions,
-  respondingPermissionIds: const {},
   connected: true,
   onFillPrompt: (_) {},
   onReconnect: () {},
-  onPermissionAllow: (_) => allow?.call(),
-  onPermissionDeny: (_) {},
 );
 
 double opacityOf(WidgetTester tester, Finder entrance) => tester
@@ -70,7 +64,6 @@ void main() {
     final motion = TranscriptMotion();
     final message = TranscriptMessage.user('hello');
     motion.recordMessage(message);
-    motion.recordPermission('permission');
     motion.completeRun('run');
     final completion = motion.completionEvent;
     motion.completeRun('run');
@@ -78,7 +71,6 @@ void main() {
     motion.reset();
     expect(motion.completionEvent, isNull);
     expect(motion.takeMessage(message), isFalse);
-    expect(motion.takePermission('permission'), isFalse);
   });
 
   testWidgets('live message enters once; streaming and remount do not replay', (
@@ -128,50 +120,6 @@ void main() {
     motion.recordMessage(message);
     await tester.pumpWidget(
       host(transcript(motion, [message], sessionId: 'other')),
-    );
-    expect(opacityOf(tester, entrance), 1);
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
-
-  testWidgets('fresh permission enters once and its buttons remain usable', (
-    tester,
-  ) async {
-    final motion = TranscriptMotion();
-    var allowed = false;
-    final messages = [TranscriptMessage.user('run')];
-    const request = RemotePermissionRequest(
-      requestId: 'request',
-      toolName: 'Bash',
-      detail: 'flutter test',
-    );
-    await tester.pumpWidget(host(transcript(motion, messages)));
-    await tester.pumpAndSettle();
-    motion.recordPermission(request.requestId);
-    await tester.pumpWidget(
-      host(
-        transcript(
-          motion,
-          messages,
-          permissions: [request],
-          allow: () => allowed = true,
-        ),
-      ),
-    );
-    final entrance = find.byKey(const ValueKey('permission-entrance-request'));
-    expect(opacityOf(tester, entrance), 0);
-    await tester.pump(const Duration(milliseconds: 30));
-    expect(opacityOf(tester, entrance), inExclusiveRange(0, 1));
-    final button = find.widgetWithText(FilledButton, '仅本次允许');
-    await tester.tap(button);
-    expect(allowed, isTrue);
-    await tester.pumpAndSettle();
-    await tester.pumpWidget(
-      host(transcript(motion, messages, permissions: [request])),
-    );
-    expect(opacityOf(tester, entrance), 1);
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pumpWidget(
-      host(transcript(motion, messages, permissions: [request])),
     );
     expect(opacityOf(tester, entrance), 1);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -279,18 +227,6 @@ void main() {
         motion.takeMessage((state.messages as List<TranscriptMessage>).last),
         isFalse,
       );
-      emit({
-        'type': 'permission_request',
-        'requestId': 'p',
-        'toolName': 'Bash',
-      });
-      expect(motion.takePermission('p'), isTrue);
-      emit({
-        'type': 'permission_request',
-        'requestId': 'p',
-        'toolName': 'Bash',
-      });
-      expect(motion.takePermission('p'), isFalse);
       emit({'type': 'status', 'authenticated': true, 'running': false});
       expect(motion.completionEvent, isNull);
       emit({'type': 'done', 'exitCode': 0});
@@ -306,12 +242,8 @@ void main() {
         'messages': (state.messages as List<TranscriptMessage>)
             .map((m) => m.toJson())
             .toList(),
-        'pendingPermissions': [
-          {'requestId': 'restored', 'toolName': 'Bash'},
-        ],
       });
       expect(motion.completionEvent, isNull);
-      expect(motion.takePermission('restored'), isFalse);
       emit({'type': 'done', 'exitCode': 0});
       expect(motion.completionEvent, isNull);
       emit({'type': 'done', 'exitCode': 1});
@@ -380,23 +312,14 @@ void main() {
       motion.takeMessage((state.messages as List<TranscriptMessage>).last),
       isFalse,
     );
-    for (final event in [
-      {
-        'type': 'permission_request',
-        'requestId': 'background',
-        'toolName': 'Bash',
-      },
-      {'type': 'done', 'exitCode': 0},
-    ]) {
-      state.handleWsMessage(
-        jsonEncode({
-          'sessionId': 'demo-session-polish',
-          'runId': 'background-run',
-          ...event,
-        }),
-      );
-    }
-    expect(motion.takePermission('background'), isFalse);
+    state.handleWsMessage(
+      jsonEncode({
+        'sessionId': 'demo-session-polish',
+        'runId': 'background-run',
+        'type': 'done',
+        'exitCode': 0,
+      }),
+    );
     expect(motion.completionEvent, isNull);
     await state.lastTranscriptWrite;
     await tester.pumpWidget(const SizedBox.shrink());

@@ -4,7 +4,6 @@ typedef SessionSearch =
     Future<List<RemoteSessionSearchResult>> Function(
       String query, {
       String? projectId,
-      SessionEngine? engine,
       bool? archived,
     });
 
@@ -77,14 +76,13 @@ Future<void> showSessionNavigator(
   required String? activeSessionId,
   String? viewingSessionId,
   required bool running,
-  ValueChanged<SessionEngine>? onOpenDirectory,
+  VoidCallback? onOpenDirectory,
   VoidCallback? onSyncDesktop,
   ValueListenable<RemoteProjectCatalog?>? catalogListenable,
   ValueListenable<bool>? busyListenable,
   required ValueChanged<String> onSelect,
   required ValueChanged<RemoteSessionSearchResult> onSearchResult,
-  required FutureOr<void> Function(String projectId, SessionEngine engine)
-  onCreate,
+  required FutureOr<void> Function(String projectId) onCreate,
   required Future<void> Function(String sessionId, String title) onRename,
   required Future<void> Function(String sessionId) onArchive,
   required Future<void> Function(String sessionId) onRestore,
@@ -138,59 +136,66 @@ Future<void> showSessionNavigator(
                       borderRadius: const BorderRadius.horizontal(
                         right: Radius.circular(AppRadii.overlay),
                       ),
-                      child: _OptionalValueListenableBuilder<RemoteProjectCatalog?>(
-                        valueListenable: catalogListenable,
-                        builder: (catalog) => _OptionalValueListenableBuilder<bool>(
-                          valueListenable: busyListenable,
-                          builder: (busyValue) => _SessionListSwipe(
-                            direction: AxisDirection.left,
-                            onSwipe: isExpandedWindow(pageContext)
-                                ? null
-                                : () => unawaited(
-                                    Navigator.of(pageContext).maybePop(),
+                      child:
+                          _OptionalValueListenableBuilder<
+                            RemoteProjectCatalog?
+                          >(
+                            valueListenable: catalogListenable,
+                            builder: (catalog) =>
+                                _OptionalValueListenableBuilder<bool>(
+                                  valueListenable: busyListenable,
+                                  builder: (busyValue) => _SessionListSwipe(
+                                    direction: AxisDirection.left,
+                                    onSwipe: isExpandedWindow(pageContext)
+                                        ? null
+                                        : () => unawaited(
+                                            Navigator.of(
+                                              pageContext,
+                                            ).maybePop(),
+                                          ),
+                                    child: SessionNavigatorPage(
+                                      projects: catalog?.projects ?? projects,
+                                      sessions: catalog?.sessions ?? sessions,
+                                      activeProjectId:
+                                          catalog?.activeProjectId ??
+                                          activeProjectId,
+                                      activeSessionId:
+                                          viewingSessionId ??
+                                          catalog?.activeSessionId ??
+                                          activeSessionId,
+                                      running: busyValue ?? running,
+                                      onSelect: (id) {
+                                        Navigator.pop(pageContext);
+                                        onSelect(id);
+                                      },
+                                      onSearchResult: (result) {
+                                        Navigator.pop(pageContext);
+                                        onSearchResult(result);
+                                      },
+                                      onCreate: onCreate,
+                                      busyListenable: busyListenable,
+                                      onOpenDirectory: onOpenDirectory == null
+                                          ? null
+                                          : () {
+                                              Navigator.pop(pageContext);
+                                              onOpenDirectory();
+                                            },
+                                      onRename: onRename,
+                                      onSyncDesktop: onSyncDesktop == null
+                                          ? null
+                                          : () {
+                                              Navigator.pop(pageContext);
+                                              onSyncDesktop();
+                                            },
+                                      onArchive: onArchive,
+                                      onRestore: onRestore,
+                                      onPin: onPin,
+                                      onDelete: onDelete,
+                                      onSearch: onSearch,
+                                    ),
                                   ),
-                            child: SessionNavigatorPage(
-                              projects: catalog?.projects ?? projects,
-                              sessions: catalog?.sessions ?? sessions,
-                              activeProjectId:
-                                  catalog?.activeProjectId ?? activeProjectId,
-                              activeSessionId:
-                                  viewingSessionId ??
-                                  catalog?.activeSessionId ??
-                                  activeSessionId,
-                              running: busyValue ?? running,
-                              onSelect: (id) {
-                                Navigator.pop(pageContext);
-                                onSelect(id);
-                              },
-                              onSearchResult: (result) {
-                                Navigator.pop(pageContext);
-                                onSearchResult(result);
-                              },
-                              onCreate: onCreate,
-                              busyListenable: busyListenable,
-                              onOpenDirectory: onOpenDirectory == null
-                                  ? null
-                                  : (engine) {
-                                      Navigator.pop(pageContext);
-                                      onOpenDirectory(engine);
-                                    },
-                              onRename: onRename,
-                              onSyncDesktop: onSyncDesktop == null
-                                  ? null
-                                  : () {
-                                      Navigator.pop(pageContext);
-                                      onSyncDesktop();
-                                    },
-                              onArchive: onArchive,
-                              onRestore: onRestore,
-                              onPin: onPin,
-                              onDelete: onDelete,
-                              onSearch: onSearch,
-                            ),
+                                ),
                           ),
-                        ),
-                      ),
                     ),
                   ),
                 ),
@@ -228,10 +233,10 @@ class _OptionalValueListenableBuilder<T> extends StatelessWidget {
   }
 }
 
-enum _SessionNavigatorAction { engine, archive, close }
+enum _SessionNavigatorAction { archive, close }
 
 enum _SessionSignal {
-  attention('待授权'),
+  attention('待回答'),
   running('运行中');
 
   const _SessionSignal(this.label);
@@ -288,14 +293,13 @@ class SessionRail extends StatelessWidget {
   final String? activeSessionId;
   final String? viewingSessionId;
   final bool running;
-  final ValueChanged<SessionEngine>? onOpenDirectory;
+  final VoidCallback? onOpenDirectory;
   final VoidCallback? onSyncDesktop;
   final ValueListenable<RemoteProjectCatalog?>? catalogListenable;
   final ValueListenable<bool>? busyListenable;
   final ValueChanged<String> onSelect;
   final ValueChanged<RemoteSessionSearchResult> onSearchResult;
-  final FutureOr<void> Function(String projectId, SessionEngine engine)
-  onCreate;
+  final FutureOr<void> Function(String projectId) onCreate;
   final Future<void> Function(String sessionId, String title) onRename;
   final Future<void> Function(String sessionId) onArchive;
   final Future<void> Function(String sessionId) onRestore;
@@ -383,15 +387,14 @@ class SessionNavigatorPage extends StatefulWidget {
   final bool running;
   final ValueChanged<String> onSelect;
   final ValueChanged<RemoteSessionSearchResult> onSearchResult;
-  final FutureOr<void> Function(String projectId, SessionEngine engine)
-  onCreate;
+  final FutureOr<void> Function(String projectId) onCreate;
   final Future<void> Function(String sessionId, String title) onRename;
   final Future<void> Function(String sessionId) onArchive;
   final Future<void> Function(String sessionId) onRestore;
   final Future<void> Function(String sessionId, bool pinned) onPin;
   final Future<void> Function(String sessionId) onDelete;
   final SessionSearch onSearch;
-  final ValueChanged<SessionEngine>? onOpenDirectory;
+  final VoidCallback? onOpenDirectory;
   final VoidCallback? onSyncDesktop;
   final ValueListenable<bool>? busyListenable;
   final VoidCallback? onClose;
@@ -409,7 +412,6 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
   String? projectFilter;
   bool searchOpen = false;
   bool projectsOpen = false;
-  SessionEngine? engineFilter;
   _SessionSignal? signalFilter;
   bool showArchived = false;
   bool searching = false;
@@ -471,12 +473,6 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
 
   bool get busy =>
       (widget.busyListenable?.value ?? widget.running) || mutatingId != null;
-  SessionEngine get activeEngine =>
-      widget.sessions
-          .where((item) => item.id == widget.activeSessionId)
-          .firstOrNull
-          ?.engine ??
-      SessionEngine.claude;
 
   @override
   void dispose() {
@@ -516,7 +512,6 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
       final results = await widget.onSearch(
         query,
         projectId: projectFilter,
-        engine: engineFilter,
         archived: showArchived ? true : null,
       );
       if (!mounted || generation != searchGeneration) return;
@@ -553,7 +548,6 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
     searchFocus.unfocus();
     final projectId =
         projectFilter ?? widget.activeProjectId ?? widget.projects.first.id;
-    final engine = activeEngine;
     final created = await showGeneralDialog<bool>(
       context: context,
       barrierColor: Colors.transparent,
@@ -568,9 +562,8 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
         builder: (_) => _NewSessionSheet(
           projects: widget.projects,
           initialProjectId: projectId,
-          initialEngine: engine,
           isBusy: () => busy,
-          onCreate: (id, engine) => widget.onCreate(id, engine),
+          onCreate: widget.onCreate,
           onOpenDirectory: widget.onOpenDirectory,
         ),
       ),
@@ -598,12 +591,10 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
             ),
             const SizedBox(height: 20),
             SelectableText(
-              '项目：${projectName(item.projectId)}\n引擎：${item.engine.displayName}\n模型：${item.model == null ? '暂无信息' : formatModelName(item.model!)}\n消息：${item.messageCount} 条\n更新于：${updatedDate(item.updatedAt)?.toString().split('.').first ?? '暂无记录'}',
+              '项目：${projectName(item.projectId)}\n模型：${item.model == null ? '暂无信息' : formatModelName(item.model!)}\n消息：${item.messageCount} 条\n更新于：${updatedDate(item.updatedAt)?.toString().split('.').first ?? '暂无记录'}',
             ),
             const SizedBox(height: 16),
-            SelectableText(
-              projectsById[item.projectId]?.path ?? '项目路径不可用',
-            ),
+            SelectableText(projectsById[item.projectId]?.path ?? '项目路径不可用'),
             if (item.preview?.isNotEmpty == true) ...[
               const SizedBox(height: 16),
               SelectableText('最近消息：${item.preview}'),
@@ -778,7 +769,6 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
     final active = item.id == widget.activeSessionId;
     final signal = _SessionSignal.of(item);
     final live = signal != null && !searchOpen && !showArchived;
-    final engine = item.engine == SessionEngine.codex ? 'Codex' : 'Claude';
     final title = Text(
       item.title,
       maxLines: 1,
@@ -800,7 +790,7 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
           return Semantics(
             selected: active,
             label:
-                '${projectName(item.projectId)}，${item.engine.label}'
+                '${projectName(item.projectId)}'
                 '${item.archived ? '，已归档，只读查看' : ''}',
             customSemanticsActions: {
               const CustomSemanticsAction(label: '会话操作'): openActions,
@@ -888,11 +878,7 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
                                       ),
                                     const SizedBox(height: 3),
                                     if (live)
-                                      taskMetadata(
-                                        signal,
-                                        engine,
-                                        item.projectId,
-                                      )
+                                      taskMetadata(signal, item.projectId)
                                     else
                                       Wrap(
                                         spacing: 5,
@@ -900,17 +886,6 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
                                         crossAxisAlignment:
                                             WrapCrossAlignment.center,
                                         children: [
-                                          metadataPill(
-                                            engine,
-                                            fill: palette.settingsControlFill,
-                                            style: TextStyle(
-                                              color: palette.muted,
-                                              fontFamily:
-                                                  AppTypography.codeFontFamily,
-                                              fontFamilyFallback: AppTypography
-                                                  .codeFontFamilyFallback,
-                                            ),
-                                          ),
                                           if (projectFilter == null)
                                             Text(
                                               projectName(item.projectId),
@@ -966,7 +941,7 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
     );
   }
 
-  Widget taskMetadata(_SessionSignal signal, String engine, String projectId) {
+  Widget taskMetadata(_SessionSignal signal, String projectId) {
     final palette = AppPalette.of(context);
     final style = TextStyle(fontSize: 11.5, height: 1.25, color: palette.muted);
     return Row(
@@ -981,7 +956,7 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
         const SizedBox(width: 6),
         Expanded(
           child: Text(
-            '${projectName(projectId)} · $engine',
+            projectName(projectId),
             style: style,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
@@ -1050,7 +1025,6 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
             key: const ValueKey('session-filter-clear'),
             onPressed: () => updateFilters(() {
               projectFilter = null;
-              engineFilter = null;
               signalFilter = null;
             }),
             child: const Text('清除筛选'),
@@ -1069,8 +1043,7 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
     signalSessions.clear();
     final sessions = <RemoteSessionSummary>[];
     for (final item in widget.sessions) {
-      if (item.archived != showArchived ||
-          (engineFilter != null && item.engine != engineFilter)) {
+      if (item.archived != showArchived) {
         continue;
       }
       // Keep concurrent tasks in reach even when browsing another project.
@@ -1107,7 +1080,7 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
       return emptyState(
         showArchived ? '没有已归档的会话' : '没有符合条件的会话',
         showArchived ? '归档后会话会保留在这里，可随时查看或恢复。' : '试试其他筛选条件，或新建会话。',
-        clear: projectFilter != null || engineFilter != null,
+        clear: projectFilter != null,
         bottomPadding: bottomPadding,
       );
     }
@@ -1124,7 +1097,7 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
     ].where((group) => group.$2.isNotEmpty).toList();
     final history = ListView.builder(
       key: PageStorageKey(
-        'session-list-$showArchived-$projectFilter-$engineFilter'
+        'session-list-$showArchived-$projectFilter'
         '${searchOpen ? '-search' : ''}',
       ),
       padding: EdgeInsets.only(
@@ -1226,7 +1199,7 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
       );
     }
     if (searchResults.isEmpty) {
-      return emptyState('没有找到匹配内容', '试试会话标题或消息关键词，也可以调整项目与引擎筛选。');
+      return emptyState('没有找到匹配内容', '试试会话标题或消息关键词，也可以调整项目筛选。');
     }
     return ListView.separated(
       key: const PageStorageKey('session-search-results'),
@@ -1254,7 +1227,7 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
               highlightedSnippet(result),
               const SizedBox(height: 6),
               Text(
-                '${projectName(result.projectId)} · ${result.engine.label} · ${result.matchCount} 条匹配内容'
+                '${projectName(result.projectId)} · ${result.matchCount} 条匹配内容'
                 '${result.archived ? ' · 已归档，只读查看' : ''}',
                 style: TextStyle(
                   fontSize: 12,
@@ -1285,35 +1258,6 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
     });
   }
 
-  Future<void> chooseEngineFilter() async {
-    searchFocus.unfocus();
-    final value = await showAppOptionPicker<String>(
-      context,
-      builder: (sheetContext) => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          const AppOptionSheetHeader(title: '筛选引擎'),
-          for (final engine in <SessionEngine?>[null, ...SessionEngine.values])
-            AppOptionRow(
-              key: ValueKey('session-filter-${engine?.wireName ?? 'all'}'),
-              title: engine?.displayName ?? '全部引擎',
-              description: '',
-              boxedLeading: false,
-              showDisclosure: false,
-              selected: engineFilter == engine,
-              onTap: () => Navigator.pop(sheetContext, engine?.wireName ?? ''),
-            ),
-        ],
-      ),
-    );
-    if (!mounted || value == null) return;
-    updateFilters(
-      () => engineFilter = SessionEngine.values
-          .where((engine) => engine.wireName == value)
-          .firstOrNull,
-    );
-  }
-
   Widget navigatorMenu() => Builder(
     builder: (anchor) => _SessionIconButton(
       key: const ValueKey('session-options-menu'),
@@ -1334,20 +1278,6 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
         return SessionGlassMenuPanel(
           surfaceKey: const ValueKey('session-options-popover'),
           children: [
-            SessionGlassMenuActionRow(
-              key: const ValueKey('session-engine-filter'),
-              icon: PhosphorIconsRegular.funnelSimple,
-              label: '筛选引擎',
-              trailing: Text(
-                engineFilter?.displayName ?? '全部',
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.end,
-                style: TextStyle(color: palette.muted, fontSize: 12),
-              ),
-              onTap: () =>
-                  Navigator.pop(menuContext, _SessionNavigatorAction.engine),
-            ),
             SessionGlassMenuActionRow(
               key: const ValueKey('session-archive-toggle'),
               icon: PhosphorIconsRegular.archive,
@@ -1375,8 +1305,6 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
     );
     if (!mounted || action == null) return;
     switch (action) {
-      case _SessionNavigatorAction.engine:
-        await chooseEngineFilter();
       case _SessionNavigatorAction.archive:
         closeSearch();
         updateFilters(() => showArchived = !showArchived);
@@ -1774,27 +1702,7 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         if (searchOpen)
-                          Row(
-                            children: [
-                              Expanded(child: projectSwitcher()),
-                              const SizedBox(width: 4),
-                              Flexible(
-                                child: TextButton(
-                                  key: const ValueKey('session-engine-filter'),
-                                  onPressed: mutatingId == null
-                                      ? chooseEngineFilter
-                                      : null,
-                                  child: Text(
-                                    engineFilter?.displayName ?? '全部引擎',
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    textAlign: TextAlign.center,
-                                    style: const TextStyle(fontSize: 13),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          )
+                          projectSwitcher()
                         else ...[
                           if (showArchived) projectSwitcher(),
                           if (!showArchived)
@@ -1804,20 +1712,6 @@ class _SessionNavigatorPageState extends State<SessionNavigatorPage> {
                                 for (final signal in _SessionSignal.values)
                                   Expanded(child: sessionSignalPill(signal)),
                               ],
-                            ),
-                          if (engineFilter != null)
-                            TextButton.icon(
-                              key: const ValueKey('session-engine-clear'),
-                              onPressed: () =>
-                                  updateFilters(() => engineFilter = null),
-                              icon: const Icon(
-                                PhosphorIconsRegular.x,
-                                size: 14,
-                              ),
-                              label: Text(
-                                engineFilter!.displayName,
-                                style: const TextStyle(fontSize: 13),
-                              ),
                             ),
                         ],
                         if (widget.running)
@@ -2109,7 +2003,6 @@ class _NewSessionSheet extends StatefulWidget {
   const _NewSessionSheet({
     required this.projects,
     required this.initialProjectId,
-    required this.initialEngine,
     required this.isBusy,
     required this.onCreate,
     required this.onOpenDirectory,
@@ -2117,10 +2010,9 @@ class _NewSessionSheet extends StatefulWidget {
 
   final List<RemoteProjectSummary> projects;
   final String initialProjectId;
-  final SessionEngine initialEngine;
   final bool Function() isBusy;
-  final FutureOr<void> Function(String, SessionEngine) onCreate;
-  final ValueChanged<SessionEngine>? onOpenDirectory;
+  final FutureOr<void> Function(String) onCreate;
+  final VoidCallback? onOpenDirectory;
 
   @override
   State<_NewSessionSheet> createState() => _NewSessionSheetState();
@@ -2128,7 +2020,6 @@ class _NewSessionSheet extends StatefulWidget {
 
 class _NewSessionSheetState extends State<_NewSessionSheet> {
   late String projectId = widget.initialProjectId;
-  late SessionEngine engine = widget.initialEngine;
   bool projectsOpen = false;
   bool creating = false;
   bool failed = false;
@@ -2144,7 +2035,7 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
       failed = false;
     });
     try {
-      await widget.onCreate(projectId, engine);
+      await widget.onCreate(projectId);
       if (mounted) Navigator.pop(context, true);
     } catch (_) {
       if (!mounted) return;
@@ -2254,19 +2145,6 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
           const _SettingsSectionLabel('工作目录'),
           const SizedBox(height: 6),
           buildProjectCard(palette, reduceMotion),
-          const SizedBox(height: 16),
-          const _SettingsSectionLabel('会话引擎'),
-          const SizedBox(height: 6),
-          _SettingsGroupCard(
-            children: [
-              _NewSessionEngineControl(
-                selected: engine,
-                onSelected: creating
-                    ? null
-                    : (option) => setState(() => engine = option),
-              ),
-            ],
-          ),
         ],
       ),
     );
@@ -2303,15 +2181,6 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
                           letterSpacing: -0.3,
                           height: 1.2,
                         ),
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '每个会话独立保存引擎，创建后不可更改',
-                      style: TextStyle(
-                        fontSize: 12,
-                        height: 1.35,
-                        color: palette.muted,
                       ),
                     ),
                   ],
@@ -2459,7 +2328,7 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
                 : () {
                     if (creating) return;
                     Navigator.pop(context);
-                    openDirectory(engine);
+                    openDirectory();
                   },
           ),
         ],
@@ -2500,7 +2369,7 @@ class _NewSessionSheetState extends State<_NewSessionSheet> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        '新建失败，请重试。所选项目与引擎已保留。',
+                        '新建失败，请重试。已保留所选项目。',
                         style: TextStyle(fontSize: 12.5, color: palette.danger),
                       ),
                     ),
@@ -2618,61 +2487,6 @@ class _NewSessionProjectRow extends StatelessWidget {
             ),
           ),
         ),
-      ),
-    );
-  }
-}
-
-class _NewSessionEngineControl extends StatelessWidget {
-  const _NewSessionEngineControl({
-    required this.selected,
-    required this.onSelected,
-  });
-
-  final SessionEngine selected;
-  final ValueChanged<SessionEngine>? onSelected;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = AppPalette.of(context);
-    return Padding(
-      padding: const EdgeInsets.all(6),
-      child: SegmentedPillControl(
-        value: selected,
-        onChanged: onSelected,
-        options: [
-          for (final option in SessionEngine.values)
-            SegmentedPillOption(
-              key: ValueKey('session-engine-${option.wireName}'),
-              value: option,
-              label: option.displayName,
-              description: option == SessionEngine.claude
-                  ? 'Anthropic'
-                  : 'OpenAI CLI',
-              leading: Container(
-                width: 28,
-                height: 28,
-                padding: const EdgeInsets.all(5),
-                decoration: BoxDecoration(
-                  color: palette.brightness == Brightness.dark
-                      ? const Color(0xFFF5F6F8)
-                      : palette.settingsCanvas,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                    color: palette.settingsCardBorder,
-                    width: 0.5,
-                  ),
-                ),
-                child: Image.asset(
-                  option == SessionEngine.claude
-                      ? 'assets/brands/claude-mark.png'
-                      : 'assets/brands/openai-mark.png',
-                  excludeFromSemantics: true,
-                  filterQuality: FilterQuality.high,
-                ),
-              ),
-            ),
-        ],
       ),
     );
   }

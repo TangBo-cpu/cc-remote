@@ -322,7 +322,7 @@ class AppSpacing {
 class AppSizes {
   static const touchTarget = 48.0;
   static const iconControl = 36.0;
-  static const sessionHeader = touchTarget;
+  static const sessionHeader = 74.0;
   static const composer = 110.0;
 }
 
@@ -394,7 +394,7 @@ class AppRadii {
   static const composerFloat = 28.0;
   static const pill = 999.0;
 
-  /// Soft chat bubbles (Claude / iMessage-like).
+  /// Soft chat bubbles.
   static const bubbleSoft = 22.0;
 
   static const panel = surface;

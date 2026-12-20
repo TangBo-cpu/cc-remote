@@ -5,7 +5,6 @@ import 'package:cc_remote/chat_surfaces.dart';
 import 'package:cc_remote/conversation_option_sheet.dart';
 import 'package:cc_remote/data/remote_models.dart';
 import 'package:cc_remote/main.dart';
-import 'package:cc_remote/model_preference.dart';
 import 'package:cc_remote/reading_font_size.dart';
 import 'package:cc_remote/signal_console_theme.dart';
 import 'package:cc_remote/wake_slider.dart';
@@ -107,7 +106,7 @@ void main() {
       bool connected = true,
       bool offline = false,
       String? transport = 'p2p',
-      String? modelName = 'claude-opus-4-8',
+      String? modelName = 'gpt-6-sol',
       bool reduceMotion = false,
       bool highContrast = false,
       Brightness brightness = Brightness.light,
@@ -176,8 +175,8 @@ void main() {
         final glass = tester.widget<ChatGlass>(menu);
         expect(glass.material, ChatGlassMaterial.clearRim);
         expect(find.text('P2P 已连接'), findsOneWidget);
-        expect(find.text('Opus 4.8'), findsOneWidget);
-        expect(find.bySemanticsLabel('当前模型 Opus 4.8'), findsOneWidget);
+        expect(find.text('GPT-6 Sol'), findsOneWidget);
+        expect(find.bySemanticsLabel('当前模型 GPT-6 Sol'), findsOneWidget);
         expect(find.textContaining('上下文'), findsNothing);
         expect(find.text('工作区'), findsOneWidget);
         expect(find.text('cc-remote'), findsOneWidget);
@@ -318,13 +317,10 @@ void main() {
                   workspaceDir: r'C:\fixture\cc-remote',
                 ),
                 notificationsEnabled: true,
-                currentModel: 'claude-sonnet-4-6',
-                selectedModel: ClaudeModelPreference.followComputer,
                 readingFontScale: readingFontScale,
                 connectionTransport: transport,
                 onReconnect: onReconnect ?? () {},
                 onNotificationsChanged: (v) async => v,
-                onModelChanged: (_) async {},
                 onReadingFontScaleChanged:
                     onFontChanged ?? (scale, {bool persist = true}) async {},
                 onLogout: () {},
@@ -360,12 +356,9 @@ void main() {
                         workspaceDir: r'C:\fixture\cc-remote',
                       ),
                       true,
-                      'claude-sonnet-4-6',
-                      ClaudeModelPreference.followComputer,
                       kReadingFontScaleDefault,
                       () => reconnected += 1,
                       (v) async => v,
-                      (_) async {},
                       (scale, {bool persist = true}) async {},
                       () {},
                       onOpenDevices: () => openedDevices += 1,

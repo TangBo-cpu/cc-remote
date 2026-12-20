@@ -65,7 +65,7 @@ test('copies a referenced image into its session, keeps its original text, and r
 
     const statePath = join(root, 'transcript.json');
     const transcript = await createTranscriptState(statePath);
-    transcript.beginPrompt('生成图片', 'manual');
+    transcript.beginPrompt('生成图片');
     transcript.appendText(text);
     assert.equal(transcript.setAssistantAttachments(1, images), true);
     assert.equal(transcript.setAssistantAttachments(1, images), false);

@@ -83,7 +83,6 @@ void main() {
       channel.incoming.add(jsonEncode(catalog('codex-session')));
       await tester.pumpAndSettle();
       final dynamic state = tester.state(find.byType(DemoShell));
-      expect(state.activeSessionEngine, SessionEngine.codex);
       await tester.tap(find.byKey(const ValueKey('composer-model-button')));
       await tester.pumpAndSettle();
       expect(find.text('选择 Codex 模型'), findsOneWidget);

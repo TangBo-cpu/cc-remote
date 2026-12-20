@@ -489,10 +489,10 @@ async function startGuardDaemon(
     await writeFile(join(root, '.data', 'projects.json'), JSON.stringify({
       version: 1, activeProjectId: 'seed-project', activeSessionId: 'seed-session',
       projects: [{ id: 'seed-project', name: 'fixture', path: root, createdAt: now, updatedAt: now }],
-      sessions: [{ id: 'seed-session', projectId: 'seed-project', title: 'fixture', engine: 'claude', createdAt: now, updatedAt: now }],
+      sessions: [{ id: 'seed-session', projectId: 'seed-project', title: 'fixture', engine: 'codex', createdAt: now, updatedAt: now }],
     }));
     await writeFile(join(root, '.data', 'sessions', 'seed-session.json'), JSON.stringify({
-      version: 1, revision: 1, running: false, updatedAt: now, permissionMode: 'auto',
+      version: 1, revision: 1, running: false, updatedAt: now,
       sessionInfo: {}, messages: [{ role: 'assistant', text: transcriptText }],
     }));
   }
@@ -508,7 +508,6 @@ async function startGuardDaemon(
       PORT: String(port),
       PUBLIC_ORIGIN: baseUrl,
       WORKSPACE_DIR: root,
-      CLAUDE_BIN: join(root, 'missing-claude-executable'),
       DEVICE_NAME: 'ws-guard-host',
       MAX_WS_CONNECTIONS: '2',
       WS_AUTH_TIMEOUT_MS: '1000',

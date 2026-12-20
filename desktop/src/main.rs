@@ -635,7 +635,7 @@ impl App {
                 let _ = self.requests.send(Request::Start(self.settings.clone()));
             }
             BROWSE => {
-                let title = wide("选择要交给 Claude / Codex 的项目文件夹");
+                let title = wide("选择要交给 Codex 的项目文件夹");
                 let mut info: BROWSEINFOW = zeroed();
                 info.hwndOwner = self.window;
                 info.lpszTitle = title.as_ptr();

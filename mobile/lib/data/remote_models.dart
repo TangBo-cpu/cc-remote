@@ -5,21 +5,10 @@ import 'package:cc_remote/attachments.dart';
 import 'permission_mode.dart';
 
 final _commandDescWhitespace = RegExp(r'\s+');
-final _anthropicNamespacePrefix = RegExp(
-  r'^(?:(?:global|us|eu|apac)\.)?anthropic\.',
-  caseSensitive: false,
-);
 final _snapshotDateSuffix = RegExp(r'-(?:\d{4}-\d{2}-\d{2}|\d{8})$');
-final _snapshotVersionSuffix = RegExp(
-  r'-v\d+(?::\d+)?$',
-  caseSensitive: false,
-);
+final _snapshotVersionSuffix = RegExp(r'-v\d+(?::\d+)?$', caseSensitive: false);
 final _snapshotLatestSuffix = RegExp(r'-latest$', caseSensitive: false);
 final _paramSizeToken = RegExp(r'^\d+[bm]$', caseSensitive: false);
-final _claudeModelPattern = RegExp(
-  r'^claude-([a-z]+)-(\d+)(?:-(\d+))?$',
-  caseSensitive: false,
-);
 final _gptModelPattern = RegExp(
   r'^gpt-(\d+(?:\.\d+)?)(?:-([a-z0-9.]+(?:-[a-z0-9.]+)*))?$',
   caseSensitive: false,
@@ -285,28 +274,6 @@ class RemoteProjectSummary {
   }
 }
 
-enum SessionEngine {
-  claude('claude', 'CC'),
-  codex('codex', 'Codex');
-
-  const SessionEngine(this.wireName, this.label);
-
-  final String wireName;
-  final String label;
-
-  String get displayName => switch (this) {
-    SessionEngine.claude => 'Claude Code',
-    SessionEngine.codex => 'Codex',
-  };
-
-  static SessionEngine fromWire(Object? value) {
-    return values.firstWhere(
-      (engine) => engine.wireName == value,
-      orElse: () => SessionEngine.claude,
-    );
-  }
-}
-
 class RemoteSessionSummary {
   const RemoteSessionSummary({
     required this.id,
@@ -316,7 +283,6 @@ class RemoteSessionSummary {
     required this.running,
     required this.messageCount,
     this.model,
-    this.engine = SessionEngine.claude,
     this.archived = false,
     this.pinned = false,
     this.preview,
@@ -330,7 +296,6 @@ class RemoteSessionSummary {
   final bool running;
   final int messageCount;
   final String? model;
-  final SessionEngine engine;
   final bool archived;
   final bool pinned;
   final String? preview;
@@ -346,6 +311,7 @@ class RemoteSessionSummary {
   }
 
   static RemoteSessionSummary? tryParse(Map<String, dynamic> json) {
+    if (json['engine'] != 'codex') return null;
     final id = json['id'];
     final projectId = json['projectId'];
     final title = json['title'];
@@ -358,7 +324,6 @@ class RemoteSessionSummary {
       running: json['running'] == true,
       messageCount: (json['messageCount'] as num?)?.toInt() ?? 0,
       model: json['model'] as String?,
-      engine: SessionEngine.fromWire(json['engine']),
       archived: json['archived'] == true || json['archivedAt'] is num,
       pinned: json['pinned'] == true,
       preview: json['preview'] is String ? json['preview'] as String : null,
@@ -382,7 +347,6 @@ class RemoteSessionSearchResult {
     required this.matchStart,
     required this.matchEnd,
     required this.matchCount,
-    this.engine = SessionEngine.claude,
   });
 
   final String sessionId;
@@ -396,12 +360,11 @@ class RemoteSessionSearchResult {
   final int matchStart;
   final int matchEnd;
   final int matchCount;
-  final SessionEngine engine;
 
   String get roleLabel => switch (role) {
     RemoteSessionSearchRole.title => '会话标题',
     RemoteSessionSearchRole.user => '你的消息',
-    RemoteSessionSearchRole.assistant => '${engine.label} 回复',
+    RemoteSessionSearchRole.assistant => '星铃的回复',
   };
 
   static RemoteSessionSearchResult? tryParse(Map<String, dynamic> json) {
@@ -415,7 +378,8 @@ class RemoteSessionSearchResult {
       'assistant' => RemoteSessionSearchRole.assistant,
       _ => null,
     };
-    if (sessionId is! String ||
+    if (json['engine'] != 'codex' ||
+        sessionId is! String ||
         projectId is! String ||
         title is! String ||
         snippet is! String ||
@@ -439,7 +403,6 @@ class RemoteSessionSearchResult {
       matchStart: matchStart,
       matchEnd: matchEnd,
       matchCount: (json['matchCount'] as num?)?.toInt() ?? 1,
-      engine: SessionEngine.fromWire(json['engine']),
     );
   }
 }
@@ -452,33 +415,21 @@ String formatModelName(String model) {
 }
 
 /// Formats a compact, pure-text model label for the floating composer capsule.
-/// Falls back to the engine name ('Codex' or 'Claude') when no model is set or reported yet.
 String formatComposerModelLabel({
-  required SessionEngine engine,
   String? modelName,
   String? selectedCodexModel,
-  String? selectedClaudeLabel,
 }) {
-  if (engine == SessionEngine.codex) {
-    final raw = (selectedCodexModel ?? modelName)?.trim();
-    if (raw == null || raw.isEmpty) return 'Codex';
-    final base = _stripModelNamespace(raw);
-    return _formatRecognizedModel(base, compact: true) ?? base;
-  }
-  final explicit = selectedClaudeLabel?.trim();
-  if (explicit != null && explicit.isNotEmpty) return explicit;
-  final raw = modelName?.trim();
-  if (raw == null || raw.isEmpty) return 'Claude';
+  final raw = (selectedCodexModel ?? modelName)?.trim();
+  if (raw == null || raw.isEmpty) return 'Codex';
   final base = _stripModelNamespace(raw);
   return _formatRecognizedModel(base, compact: true) ?? base;
 }
 
 String _stripModelNamespace(String raw) {
   final slashIndex = raw.lastIndexOf('/');
-  final afterSlash = slashIndex >= 0 && slashIndex + 1 < raw.length
+  return slashIndex >= 0 && slashIndex + 1 < raw.length
       ? raw.substring(slashIndex + 1)
       : raw;
-  return afterSlash.replaceFirst(_anthropicNamespacePrefix, '');
 }
 
 String _stripModelSnapshotSuffix(String raw) {
@@ -503,16 +454,6 @@ String? _formatRecognizedModel(String input, {required bool compact}) {
   if (!compact && input.contains('/')) return null;
 
   final normalized = _stripModelSnapshotSuffix(_stripModelNamespace(input));
-
-  // Claude 4 / 4.5 / 4.6 / 4.8 / 5 / 5.2 / 5.5 (Opus, Sonnet, Haiku, Fable, Mythos...)
-  final claude = _claudeModelPattern.firstMatch(normalized);
-  if (claude != null) {
-    final family = _titleCaseToken(claude.group(1)!);
-    final major = claude.group(2)!;
-    final minor = claude.group(3);
-    final version = minor == null ? major : '$major.$minor';
-    return '$family $version';
-  }
 
   // OpenAI GPT-6 planetary tiers (gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-terra, gpt-6-luna)
   // and GPT-5 / GPT-4 / Codex variants (gpt-5.4, gpt-5.3-codex, gpt-5.1-codex-max, gpt-5-thinking).
@@ -631,8 +572,6 @@ class RemoteActivity {
     this.toolName,
     this.detail,
     this.durationMs,
-    this.numTurns,
-    this.permissionDenials,
   });
 
   final String id;
@@ -641,8 +580,6 @@ class RemoteActivity {
   final String? toolName;
   final String? detail;
   final int? durationMs;
-  final int? numTurns;
-  final int? permissionDenials;
 
   static RemoteActivity? tryParse(Map<String, dynamic> json) {
     final id = json['id'];
@@ -667,43 +604,6 @@ class RemoteActivity {
       toolName: json['toolName'] as String?,
       detail: json['detail'] as String?,
       durationMs: (json['durationMs'] as num?)?.toInt(),
-      numTurns: (json['numTurns'] as num?)?.toInt(),
-      permissionDenials: (json['permissionDenials'] as num?)?.toInt(),
-    );
-  }
-}
-
-class RemotePermissionRequest {
-  const RemotePermissionRequest({
-    required this.requestId,
-    required this.toolName,
-    this.detail,
-    this.title,
-    this.displayName,
-    this.description,
-    this.decisionReason,
-  });
-
-  final String requestId;
-  final String toolName;
-  final String? detail;
-  final String? title;
-  final String? displayName;
-  final String? description;
-  final String? decisionReason;
-
-  static RemotePermissionRequest? tryParse(Map<String, dynamic> json) {
-    final requestId = json['requestId'];
-    final toolName = json['toolName'];
-    if (requestId is! String || toolName is! String) return null;
-    return RemotePermissionRequest(
-      requestId: requestId,
-      toolName: toolName,
-      detail: json['detail'] as String?,
-      title: json['title'] as String?,
-      displayName: json['displayName'] as String?,
-      description: json['description'] as String?,
-      decisionReason: json['decisionReason'] as String?,
     );
   }
 }
@@ -713,8 +613,6 @@ class RemoteTranscriptSnapshot {
     required this.revision,
     required this.running,
     required this.messages,
-    required this.permissionMode,
-    required this.pendingPermissions,
     this.codexSandboxMode = CodexSandboxMode.dangerFullAccess,
     this.stopping = false,
     this.runId,
@@ -731,8 +629,6 @@ class RemoteTranscriptSnapshot {
   final int revision;
   final bool running;
   final List<TranscriptMessage> messages;
-  final PermissionMode permissionMode;
-  final List<RemotePermissionRequest> pendingPermissions;
   final CodexSandboxMode codexSandboxMode;
   final bool stopping;
   final String? runId;
@@ -755,8 +651,6 @@ class RemoteTranscriptSnapshot {
     revision: revision,
     running: running,
     messages: messages,
-    permissionMode: permissionMode,
-    pendingPermissions: pendingPermissions,
     codexSandboxMode: codexSandboxMode,
     stopping: stopping,
     runId: runId,
@@ -851,18 +745,10 @@ class RemoteTranscriptSnapshot {
                       TranscriptMessage.fromJson(_asStringMap(message as Map)),
                 )
                 .toList(),
-        permissionMode: PermissionMode.fromWire(json['permissionMode']),
         codexSandboxMode: CodexSandboxMode.fromWire(json['sandboxMode']),
         stopping: json['stopping'] == true,
         runId: json['runId'] as String?,
         startedAt: _dateTimeFromMilliseconds(json['startedAt']),
-        pendingPermissions: (json['pendingPermissions'] as List? ?? const [])
-            .map(
-              (item) =>
-                  RemotePermissionRequest.tryParse(_asStringMap(item as Map)),
-            )
-            .whereType<RemotePermissionRequest>()
-            .toList(),
         modelName: sessionInfo['model'] as String?,
         contextWindow: (sessionInfo['contextWindow'] as num?)?.toInt(),
         remainingContext: (sessionInfo['remainingTokens'] as num?)?.toInt(),
@@ -949,6 +835,7 @@ class TranscriptMessage {
   const TranscriptMessage(
     this.role,
     this.text, {
+    this.steer = false,
     this.attachments = const [],
     this.messageId,
     this.phase,
@@ -996,6 +883,8 @@ class TranscriptMessage {
   );
 
   final MessageRole role;
+  final bool steer;
+  bool get startsTurn => role == MessageRole.user && !steer;
   final String text;
   final List<RemoteAttachment> attachments;
   final String? messageId;
@@ -1010,6 +899,7 @@ class TranscriptMessage {
   Map<String, dynamic> toJson() {
     return {
       'role': role.name,
+      if (steer) 'steer': true,
       'text': text,
       if (messageId != null) 'messageId': messageId,
       if (phase != null) 'phase': phase,
@@ -1049,6 +939,7 @@ class TranscriptMessage {
       return TranscriptMessage(
         role,
         text,
+        steer: role == MessageRole.user && json['steer'] == true,
         attachments: attachments,
         messageId: role == MessageRole.assistant && json['messageId'] is String
             ? json['messageId'] as String

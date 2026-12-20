@@ -76,7 +76,7 @@ class DirectoryRequestException implements Exception {
     'directory_not_found' => '目录不存在，请检查路径或选择其他目录',
     'directory_not_directory' => '此路径是文件，请选择文件夹',
     'directory_access_denied' => '电脑端无法访问此目录，请选择其他目录或检查权限',
-    'claude_is_busy' || 'directory_busy' => '当前任务或附件操作尚未结束，请稍后再新建对话',
+    'session_busy' || 'directory_busy' => '当前任务或附件操作尚未结束，请稍后再新建对话',
     'connection_changed' => '连接或当前会话已变化，请返回后重新选择目录',
     _ => '操作未完成，请检查电脑连接后重试',
   };
@@ -131,16 +131,13 @@ class DirectoryApi {
     return RemoteDirectoryListing.fromJson(decode(response, 200));
   }
 
-  Future<RemoteProjectCatalog> createSession(
-    String path,
-    SessionEngine engine,
-  ) async {
+  Future<RemoteProjectCatalog> createSession(String path) async {
     final response = await client.post(
       origin,
       '/api/projects/open-directory',
       token: token,
       jsonBody: true,
-      body: jsonEncode({'path': path, 'engine': engine.wireName}),
+      body: jsonEncode({'path': path, 'engine': 'codex'}),
     );
     final body = decode(response, 201);
     final rawCatalog = body['catalog'];

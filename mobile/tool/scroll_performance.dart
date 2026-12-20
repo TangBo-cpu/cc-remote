@@ -4,7 +4,6 @@ import 'dart:developer' as developer;
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
-import 'package:cc_remote/data/permission_mode.dart';
 import 'package:cc_remote/data/remote_models.dart';
 import 'package:cc_remote/main.dart';
 import 'package:cc_remote/signal_console_theme.dart';
@@ -204,10 +203,6 @@ class _ScrollPerformanceState extends State<ScrollPerformance> {
         remainingContext: null,
         messages: messages,
         commands: const [],
-        permissionMode: PermissionMode.manual,
-        allowBypassPermissions: false,
-        pendingPermissions: const [],
-        respondingPermissionIds: const {},
         promptController: prompt,
         onFillPrompt: (_) {},
         onReconnect: () {},
@@ -216,9 +211,6 @@ class _ScrollPerformanceState extends State<ScrollPerformance> {
         onNewConversation: () {},
         onOpenSessions: () {},
         onOpenWorkspace: () {},
-        onPermissionModeSelected: (_) {},
-        onPermissionAllow: (_) {},
-        onPermissionDeny: (_) {},
         onSend: () {},
         onStop: () {},
       ),

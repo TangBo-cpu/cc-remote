@@ -62,7 +62,7 @@ Future<dynamic> boot(
 Future<void> mutate(dynamic state, String operation) async {
   switch (operation) {
     case 'create':
-      await state.createRemoteSession('project', SessionEngine.codex);
+      await state.createRemoteSession('project');
     case 'rename':
       await state.renameRemoteSession('b', 'renamed');
     case 'archive':
@@ -92,7 +92,6 @@ void main() {
               'messages': [
                 {'role': 'assistant', 'text': 'archived reply'},
               ],
-              'pendingPermissions': [],
             },
           }),
         ),
@@ -184,7 +183,6 @@ void main() {
                   'messages': [
                     TranscriptMessage.assistant('新会话快照已同步').toJson(),
                   ],
-                  'pendingPermissions': [],
                 });
               }
               return response({'catalog': created}, 201);
@@ -204,7 +202,7 @@ void main() {
         }
         expect(state.selectingSessionId, 'b');
 
-        await state.createRemoteSession('project', SessionEngine.codex);
+        await state.createRemoteSession('project');
         await tester.pumpAndSettle();
         expect(state.activeSessionId, 'created');
         expect(state.selectingSessionId, isNull);
@@ -225,7 +223,6 @@ void main() {
                 'revision': 1,
                 'running': false,
                 'messages': [TranscriptMessage.assistant('旧请求的回复').toJson()],
-                'pendingPermissions': [],
               },
             }),
           );
@@ -269,7 +266,6 @@ void main() {
             'revision': 1,
             'running': false,
             'messages': [TranscriptMessage.assistant('current reply').toJson()],
-            'pendingPermissions': [],
           }),
         );
         state.promptController.text = 'current draft';
@@ -355,7 +351,6 @@ void main() {
     expect(state.peekFailed, isTrue);
     await tester.tap(find.byTooltip('新对话'));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('session-engine-codex')));
     await tester.pumpAndSettle();
     expect(state.activeSessionId, 'c');
     expect(state.selectingSessionId, isNull);
@@ -383,10 +378,7 @@ void main() {
       }),
     );
     final dynamic state = await boot(tester, api);
-    final Future<void> creating = state.createRemoteSession(
-      'project',
-      SessionEngine.codex,
-    );
+    final Future<void> creating = state.createRemoteSession('project');
     await tester.pump();
     expect(state.selectRemoteSessionWithJump('c'), isTrue);
     await tester.pump();
@@ -404,7 +396,6 @@ void main() {
           'revision': 1,
           'running': false,
           'messages': [TranscriptMessage.assistant('新的选择').toJson()],
-          'pendingPermissions': [],
         },
       }),
     );

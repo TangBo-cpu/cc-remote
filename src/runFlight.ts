@@ -1,36 +1,14 @@
-export type FlightOp = 'prompt' | 'mutate';
-
-/**
- * Single-flight gate for daemon mutations.
- * Rejects concurrent prompt/select/register instead of racing across awaits.
- * // ponytail: one holder is enough; upgrade to queue only if callers need FIFO
- */
-export function createRunFlight(isProcessRunning: () => boolean) {
-  let flight: { op: FlightOp; stopRequested: boolean } | null = null;
-
+export function createRunFlight() {
+  let busy = false;
   return {
-    isBusy(): boolean {
-      return flight !== null || isProcessRunning();
-    },
-
-    tryBegin(op: FlightOp): boolean {
-      if (flight !== null || isProcessRunning()) return false;
-      flight = { op, stopRequested: false };
+    isBusy: () => busy,
+    tryBegin(): boolean {
+      if (busy) return false;
+      busy = true;
       return true;
     },
-
-    requestStop(): void {
-      if (flight) flight.stopRequested = true;
-    },
-
-    isStopRequested(): boolean {
-      return flight?.stopRequested === true;
-    },
-
     end(): void {
-      flight = null;
+      busy = false;
     },
   };
 }
-
-export type RunFlight = ReturnType<typeof createRunFlight>;

@@ -1,10 +1,8 @@
 import 'package:cc_remote/codex_model_picker.dart';
 import 'package:cc_remote/chat_surfaces.dart';
 import 'package:cc_remote/data/permission_mode.dart';
-import 'package:cc_remote/data/remote_models.dart';
 import 'package:cc_remote/effort_preference.dart';
 import 'package:cc_remote/main.dart';
-import 'package:cc_remote/model_preference.dart';
 import 'package:cc_remote/noto_icon.dart';
 import 'package:cc_remote/signal_console_theme.dart';
 import 'package:flutter/material.dart';
@@ -71,7 +69,7 @@ void main() {
       addTearDown(tester.view.resetDevicePixelRatio);
       final draft = TextEditingController(text: '保留草稿');
       addTearDown(draft.dispose);
-      ClaudeEffortPreference? effort;
+      CodexEffortPreference? effort;
       await tester.pumpWidget(
         MaterialApp(
           theme: buildSignalConsoleTheme(brightness),
@@ -84,10 +82,7 @@ void main() {
                 running: false,
                 connected: true,
                 offline: false,
-                engine: SessionEngine.codex,
-                permissionMode: PermissionMode.auto,
-                allowBypassPermissions: false,
-                selectedEffort: ClaudeEffortPreference.xhigh,
+                selectedEffort: CodexEffortPreference.xhigh,
                 remainingContext: 90000,
                 contextWindow: 100000,
                 onAddAttachment: () {},
@@ -100,7 +95,6 @@ void main() {
                 ),
                 onCodexSandboxModeSelected: (_) {},
                 onEffortSelected: (value) => effort = value,
-                onPermissionModeSelected: (_) {},
                 onCommandSelected: (_) {},
                 onReconnect: () {},
                 onSend: () {},
@@ -206,9 +200,10 @@ void main() {
                   child: IconButton(
                     focusNode: focus,
                     tooltip: '打开',
-                    onPressed: () => showClaudeModelPicker(
+                    onPressed: () => showCodexSandboxModePicker(
                       anchor,
-                      selected: ClaudeModelPreference.opus,
+                      selected: CodexSandboxMode.readOnly,
+                      onSelected: (_) {},
                     ),
                     icon: const Icon(Icons.tune),
                   ),
@@ -308,9 +303,10 @@ void main() {
           home: Scaffold(
             body: Builder(
               builder: (context) => TextButton(
-                onPressed: () => showClaudeModelPicker(
+                onPressed: () => showCodexSandboxModePicker(
                   context,
-                  selected: ClaudeModelPreference.opus,
+                  selected: CodexSandboxMode.readOnly,
+                  onSelected: (_) {},
                 ),
                 child: const Text('打开'),
               ),

@@ -38,7 +38,6 @@ void main() {
               {'role': 'user', 'text': 'update both files'},
               {'role': 'assistant', 'text': 'Updated both files.'},
             ],
-            'pendingPermissions': [],
           }));
           state.setState(() {
             state.workspaceChangeEcho = const WorkspaceChangeEcho(
@@ -242,7 +241,6 @@ void main() {
                         {'role': 'user', 'text': 'turn $turn'},
                         {'role': 'assistant', 'text': '已完成修改'},
                       ],
-                      'pendingPermissions': [],
                     }),
                   );
                 }
@@ -289,7 +287,6 @@ void main() {
                   {'role': 'user', 'text': 'turn $turn'},
                   {'role': 'assistant', 'text': '已完成修改'},
                 ],
-                'pendingPermissions': [],
               }),
             );
             await tester.pumpAndSettle();

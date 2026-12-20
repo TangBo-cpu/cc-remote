@@ -3,7 +3,6 @@ import 'data/remote_models.dart';
 // UI-only cues. Snapshots and storage never carry animation state.
 class TranscriptMotion {
   final Set<TranscriptMessage> _messages = Set.identity();
-  final Set<String> _permissions = {};
   Object? _lastCompletedRun;
   Object? completionEvent;
 
@@ -15,10 +14,6 @@ class TranscriptMotion {
 
   bool takeMessage(TranscriptMessage message) => _messages.remove(message);
 
-  void recordPermission(String requestId) => _permissions.add(requestId);
-
-  bool takePermission(String requestId) => _permissions.remove(requestId);
-
   void completeRun(Object runKey) {
     if (_lastCompletedRun == runKey) return;
     _lastCompletedRun = runKey;
@@ -27,7 +22,6 @@ class TranscriptMotion {
 
   void discardEntrances() {
     _messages.clear();
-    _permissions.clear();
   }
 
   void reset({bool preserveCompletedRun = false}) {

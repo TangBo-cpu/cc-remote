@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { access, copyFile, mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
 import { createTranscriptState, type TranscriptSummary, type TranscriptState } from './transcriptState.js';
 import { isAgentEngine, type AgentEngine } from './engineBridge.js';
@@ -113,12 +113,14 @@ function isDefaultTitle(title: string): boolean {
 export async function createProjectSessionState(options: {
   dataDir?: string;
   initialWorkspace: string;
+  needsAttention?: (sessionId: string) => boolean;
 }): Promise<ProjectSessionState> {
   const dataDir = options.dataDir ?? join(process.cwd(), '.data');
   const catalogPath = join(dataDir, 'projects.json');
   const sessionsDir = join(dataDir, 'sessions');
-  const legacyTranscriptPath = join(dataDir, 'transcript.json');
-  let catalog = await loadCatalog(catalogPath);
+  // Keep unsupported sessions on disk without ever loading them into a Codex context.
+  const legacySessions: unknown[] = [];
+  let catalog = await loadCatalog(catalogPath, legacySessions);
   const projectsById = new Map<string, StoredProject>();
   const sessionsById = new Map<string, StoredSession>();
   const rebuildIndexes = () => {
@@ -147,7 +149,7 @@ export async function createProjectSessionState(options: {
   }
 
   async function saveCatalog(value: StoredCatalog = catalog): Promise<void> {
-    const serialized = JSON.stringify(value) + '\n';
+    const serialized = JSON.stringify({ ...value, sessions: [...value.sessions, ...legacySessions] }) + '\n';
     const write = saveQueue.catch(() => undefined).then(async () => {
       const tmp = `${catalogPath}.${process.pid}.${tmpCounter += 1}.tmp`;
       let renamed = false;
@@ -181,9 +183,10 @@ export async function createProjectSessionState(options: {
   async function createSessionRecord(
     projectId: string,
     title = '新会话',
-    engine: AgentEngine = 'claude',
+    engine: AgentEngine = 'codex',
     next = structuredClone(catalog),
   ): Promise<SessionContext> {
+    if (!isAgentEngine(engine)) throw new Error('invalid_engine');
     const project = next.projects.find(item => item.id === projectId);
     if (!project) throw new Error('project_not_found');
     const now = Date.now();
@@ -219,7 +222,7 @@ export async function createProjectSessionState(options: {
       id: randomUUID(),
       projectId: project.id,
       title: '当前会话',
-      engine: 'claude',
+      engine: 'codex',
       createdAt: now,
       updatedAt: now,
     };
@@ -228,9 +231,6 @@ export async function createProjectSessionState(options: {
     catalog.activeSessionId = session.id;
     rebuildIndexes();
     await mkdir(sessionsDir, { recursive: true });
-    if (await exists(legacyTranscriptPath)) {
-      await copyFile(legacyTranscriptPath, join(sessionsDir, `${session.id}.json`));
-    }
     await saveCatalog();
   }
 
@@ -269,7 +269,7 @@ export async function createProjectSessionState(options: {
     const projectStats = new Map<string, { sessionCount: number; running: boolean }>();
     const sessions = catalog.sessions
       .map(session => {
-        const summary = sessionSummary(session, transcripts.get(session.id)?.summary());
+        const summary = sessionSummary(session, transcripts.get(session.id)?.summary(), options.needsAttention?.(session.id));
         if (!summary.archived) {
           const stat = projectStats.get(summary.projectId);
           if (stat) {
@@ -434,12 +434,12 @@ export async function createProjectSessionState(options: {
       if (!isAgentEngine(native.engine) || !native.sessionId || native.sessionId !== history.sessionId) {
         throw new Error('native_history_invalid');
       }
-      if (current().transcript.summary().running) throw new Error('claude_is_busy');
+      if (current().transcript.summary().running) throw new Error('session_busy');
       const existing = catalog.sessions.find(session => session.engine === native.engine
         && transcripts.get(session.id)?.summary().engineSessionId === native.sessionId);
       if (existing) {
         const context = getSessionContext(existing.id)!;
-        if (context.transcript.summary().running) throw new Error('claude_is_busy');
+        if (context.transcript.summary().running) throw new Error('session_busy');
         await context.transcript.importNativeHistory(history);
         const next = structuredClone(catalog);
         delete next.sessions.find(session => session.id === existing.id)!.archivedAt;
@@ -533,7 +533,7 @@ export async function createProjectSessionState(options: {
     archiveSession: mutate(async (sessionId: string): Promise<SessionContext> => {
       const context = getSessionContext(sessionId);
       if (!context) throw new Error('session_not_found');
-      if (context.transcript.meta().running) throw new Error('claude_is_busy');
+      if (context.transcript.meta().running) throw new Error('session_busy');
       if (context.session.archivedAt) return current();
       const projectSessions = catalog.sessions.filter(item =>
         item.projectId === context.project.id && !item.archivedAt);
@@ -575,7 +575,7 @@ export async function createProjectSessionState(options: {
     deleteSession: mutate(async (sessionId: string): Promise<{ catalog: ProjectSessionCatalog; deletedSessionId: string }> => {
       const context = getSessionContext(sessionId);
       if (!context) throw new Error('session_not_found');
-      if (context.transcript.meta().running) throw new Error('claude_is_busy');
+      if (context.transcript.meta().running) throw new Error('session_busy');
       const projectId = context.project.id;
       const now = Date.now();
       const next: StoredCatalog = {
@@ -633,7 +633,7 @@ function newProject(path: string, name?: string): StoredProject {
   };
 }
 
-function sessionSummary(session: StoredSession, summary?: TranscriptSummary): SessionSummary {
+function sessionSummary(session: StoredSession, summary?: TranscriptSummary, needsAttention = false): SessionSummary {
   return {
     ...session,
     updatedAt: Math.max(session.updatedAt, summary?.updatedAt ?? 0),
@@ -644,7 +644,7 @@ function sessionSummary(session: StoredSession, summary?: TranscriptSummary): Se
     archived: typeof session.archivedAt === 'number',
     pinned: session.pinned === true,
     preview: summary?.preview,
-    needsAttention: summary?.needsAttention === true,
+    needsAttention: summary?.running === true && needsAttention,
   };
 }
 
@@ -686,7 +686,7 @@ function escapeSearchPattern(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-async function loadCatalog(path: string): Promise<StoredCatalog> {
+async function loadCatalog(path: string, legacySessions: unknown[]): Promise<StoredCatalog> {
   try {
     const parsed = JSON.parse(await readFile(path, 'utf8')) as Partial<StoredCatalog>;
     if (!isRecord(parsed) || parsed.version !== SCHEMA_VERSION
@@ -694,14 +694,15 @@ async function loadCatalog(path: string): Promise<StoredCatalog> {
       || !Array.isArray(parsed.sessions) || !parsed.sessions.every(isSession)) {
       throw new Error(`Invalid project catalog: ${path}`);
     }
+    legacySessions.push(...parsed.sessions.filter(session => !isAgentEngine(session.engine)));
     return {
       version: SCHEMA_VERSION,
       activeProjectId: typeof parsed.activeProjectId === 'string' ? parsed.activeProjectId : undefined,
       activeSessionId: typeof parsed.activeSessionId === 'string' ? parsed.activeSessionId : undefined,
       projects: parsed.projects,
-      sessions: parsed.sessions.map(session => ({
+      sessions: parsed.sessions.filter(session => isAgentEngine(session.engine)).map(session => ({
         ...session,
-        engine: isAgentEngine(session.engine) ? session.engine : 'claude',
+        engine: 'codex',
         pinned: session.pinned === true,
       })),
     };
@@ -745,15 +746,6 @@ function cleanName(value: string | undefined): string {
 
 function samePath(a: string, b: string): boolean {
   return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
-}
-
-async function exists(path: string): Promise<boolean> {
-  try {
-    await access(path);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

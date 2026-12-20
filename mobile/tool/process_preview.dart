@@ -1,7 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart' as semantics;
 import 'package:cc_remote/main.dart';
-import 'package:cc_remote/data/permission_mode.dart';
 import 'package:cc_remote/data/remote_models.dart';
 import 'package:cc_remote/signal_console_theme.dart';
 
@@ -69,7 +68,7 @@ class _ProcessPreviewState extends State<ProcessPreview> {
                       : null,
                   connected: true,
                   offline: false,
-                  modelName: 'claude-opus',
+                  modelName: 'gpt-6-sol',
                   contextWindow: 200000,
                   remainingContext: 174000,
                   messages: [
@@ -123,10 +122,6 @@ class _ProcessPreviewState extends State<ProcessPreview> {
                       ),
                   ],
                   commands: const [],
-                  permissionMode: PermissionMode.auto,
-                  allowBypassPermissions: false,
-                  pendingPermissions: const [],
-                  respondingPermissionIds: const {},
                   promptController: prompt,
                   onFillPrompt: (text) => prompt.text = text,
                   onReconnect: () {},
@@ -135,9 +130,6 @@ class _ProcessPreviewState extends State<ProcessPreview> {
                   onNewConversation: () {},
                   onOpenSessions: () {},
                   onOpenWorkspace: () {},
-                  onPermissionModeSelected: (_) {},
-                  onPermissionAllow: (_) {},
-                  onPermissionDeny: (_) {},
                   onSend: () {},
                   onStop: () => setState(() => running = false),
                 ),

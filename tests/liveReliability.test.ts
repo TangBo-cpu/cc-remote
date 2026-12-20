@@ -10,7 +10,7 @@ import WebSocket, { type RawData } from 'ws';
 
 const LIVE = process.env.CC_REMOTE_LIVE_E2E === '1';
 
-test('live daemon resumes a Claude session and stops a long response', {
+test('live daemon resumes a Codex session and stops a long response', {
   skip: !LIVE,
   timeout: 180_000,
 }, async () => {
@@ -52,7 +52,7 @@ test('live daemon resumes a Claude session and stops a long response', {
       type: 'prompt',
       sessionId: status.activeSessionId,
       text: 'Count upward from 1 to 100000, writing one number per line. Do not stop early.',
-      permissionMode: 'manual',
+      engine: 'codex',
     }));
     await inbox.next(message => message.type === 'status' && message.running === true);
     const stoppedEvent = inbox.next(message => message.type === 'stopped');
@@ -86,7 +86,7 @@ async function runPrompt(
   text: string,
 ): Promise<string> {
   inbox.discard(message => message.type === 'status');
-  socket.send(JSON.stringify({ type: 'prompt', sessionId, text, permissionMode: 'manual' }));
+  socket.send(JSON.stringify({ type: 'prompt', sessionId, text, engine: 'codex' }));
   let output = '';
   while (true) {
     const message = await inbox.next(candidate =>

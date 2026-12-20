@@ -48,11 +48,7 @@ Widget turn({required bool running}) => TranscriptView(
   running: running,
   connected: true,
   offline: false,
-  pendingPermissions: const [],
-  respondingPermissionIds: const {},
   onFillPrompt: (_) {},
-  onPermissionAllow: (_) {},
-  onPermissionDeny: (_) {},
   onReconnect: () {},
 );
 

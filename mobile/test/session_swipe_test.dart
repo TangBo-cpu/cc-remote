@@ -1,4 +1,3 @@
-import 'package:cc_remote/data/permission_mode.dart';
 import 'package:cc_remote/data/remote_models.dart';
 import 'package:cc_remote/main.dart';
 import 'package:cc_remote/signal_console_theme.dart';
@@ -363,10 +362,6 @@ Future<TextEditingController> pumpChat(
           remainingContext: null,
           messages: messages ?? const [],
           commands: const [],
-          permissionMode: PermissionMode.manual,
-          allowBypassPermissions: false,
-          pendingPermissions: const [],
-          respondingPermissionIds: const {},
           promptController: controller,
           onFillPrompt: (_) {},
           onReconnect: () {},
@@ -375,9 +370,6 @@ Future<TextEditingController> pumpChat(
           onNewConversation: () {},
           onOpenSessions: onOpenSessions,
           onOpenWorkspace: () {},
-          onPermissionModeSelected: (_) {},
-          onPermissionAllow: (_) {},
-          onPermissionDeny: (_) {},
           onSend: () {},
           onStop: () {},
         ),

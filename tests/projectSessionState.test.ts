@@ -10,7 +10,7 @@ test('catalog summaries do not clone transcript bodies and stay current', async 
   try {
     const state = await createProjectSessionState({ dataDir: join(dir, 'data'), initialWorkspace: dir });
     const { transcript, session } = state.active();
-    transcript.beginPrompt('x'.repeat(1024 * 1024), 'manual');
+    transcript.beginPrompt('x'.repeat(1024 * 1024));
     transcript.appendText('  latest answer\nwith context  ');
     transcript.setSessionInfo({ model: 'test-model', remainingTokens: 1234 });
     const clone = t.mock.method(globalThis, 'structuredClone');
@@ -38,7 +38,7 @@ test('session metadata survives reload without changing selection or message his
   try {
     const state = await createProjectSessionState(options);
     const original = state.active();
-    original.transcript.beginPrompt('question', 'manual');
+    original.transcript.beginPrompt('question');
     original.transcript.appendText('  meaningful answer\nwith context  ');
     await original.transcript.finishDone();
     const other = await state.createSession(original.project.id);
@@ -47,9 +47,6 @@ test('session metadata survives reload without changing selection or message his
     assert.equal(summary.preview, 'meaningful answer with context');
     assert.equal(summary.pinned, true);
     assert.equal(summary.needsAttention, false);
-    original.transcript.addPermission({ requestId: 'request', toolName: 'Bash', input: {}, detail: 'check', description: 'Check' });
-    assert.equal(state.catalog().sessions.find(item => item.id === original.session.id)?.needsAttention, true);
-    original.transcript.removePermission('request');
     await state.archiveSession(original.session.id);
     await state.restoreSession(original.session.id);
     assert.equal(state.active().session.id, other.session.id);
@@ -78,13 +75,13 @@ test('search applies project, engine and archive filters before its limit', asyn
     await state.archiveSession(target.session.id);
     await mkdir(join(dir, 'other'));
     await state.registerProject(join(dir, 'other'));
-    await state.createSession(state.active().project.id, 'needle newer', 'claude');
+    await state.createSession(state.active().project.id, 'needle newer');
     const results = state.searchSessions('needle', 1, {
       projectId: initial.project.id, engine: 'codex', archived: true,
     });
     assert.equal(results.length, 1);
     assert.equal(results[0].sessionId, target.session.id);
-    assert.deepEqual(state.searchSessions('needle', 1, { engine: 'codex', archived: false }), []);
+    assert.deepEqual(state.searchSessions('needle', 1, { projectId: initial.project.id, archived: false }), []);
     assert.deepEqual(state.searchSessions('needle', 1, { projectId: 'missing' }), []);
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -167,7 +164,7 @@ test('failed session creation preserves the active session and can be retried', 
   try {
     const state = await createProjectSessionState(options);
     const original = state.active();
-    original.transcript.beginPrompt('keep this history', 'manual');
+    original.transcript.beginPrompt('keep this history');
     await original.transcript.finishDone();
     const before = state.catalog();
     await rename(catalogPath, catalogPath + '.saved');
@@ -199,7 +196,7 @@ for (const lastSession of [false, true]) {
     try {
       const state = await createProjectSessionState(options);
       const original = state.active();
-      original.transcript.beginPrompt('keep this history', 'manual');
+      original.transcript.beginPrompt('keep this history');
       original.transcript.appendText('saved answer');
       await original.transcript.finishDone();
       if (!lastSession) await state.createSession(original.project.id);
@@ -270,7 +267,7 @@ test('registers projects and keeps independent sessions', async () => {
   try {
     const state = await createProjectSessionState({ dataDir: join(dir, 'data'), initialWorkspace: first });
     const initial = state.active();
-    initial.transcript.beginPrompt('first prompt', 'manual');
+    initial.transcript.beginPrompt('first prompt');
     await initial.transcript.finishDone();
 
     await state.registerProject(second);
@@ -373,7 +370,7 @@ test('registerProject skips archived sessions when reactivating a project', asyn
   }
 });
 
-test('migrates the legacy transcript into the initial session', async () => {
+test('leaves standalone legacy transcripts untouched and starts fresh', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'cc-remote-project-migration-'));
   const dataDir = join(dir, 'data');
   await mkdir(dataDir);
@@ -382,17 +379,15 @@ test('migrates the legacy transcript into the initial session', async () => {
     revision: 4,
     running: false,
     updatedAt: Date.now(),
-    claudeSessionId: 'claude-session-1',
-    permissionMode: 'manual',
-    pendingPermissions: [],
-    sessionInfo: { model: 'claude-opus-4-8' },
+    engineSessionId: 'legacy-id', sessionInfo: {},
     messages: [{ role: 'user', text: 'legacy prompt' }],
   }));
   try {
     const state = await createProjectSessionState({ dataDir, initialWorkspace: dir });
     const snapshot = state.active().transcript.snapshot();
-    assert.equal(snapshot.engineSessionId, 'claude-session-1');
-    assert.equal(snapshot.messages[0].text, 'legacy prompt');
+    assert.equal(snapshot.engineSessionId, undefined);
+    assert.deepEqual(snapshot.messages, []);
+    assert.equal(JSON.parse(await readFile(join(dataDir, 'transcript.json'), 'utf8')).messages[0].text, 'legacy prompt');
     assert.equal(state.catalog().sessions.length, 1);
   } finally {
     await rm(dir, { recursive: true, force: true });
@@ -408,17 +403,17 @@ test('searches session titles and user or assistant transcript text', async () =
     });
     const first = state.active();
     await state.setSessionTitle(first.session.id, 'Reconnect investigation');
-    first.transcript.beginPrompt('检查网络恢复状态', 'manual');
+    first.transcript.beginPrompt('检查网络恢复状态');
     first.transcript.appendText('The reconnect panel is ready for review.');
     await first.transcript.finishDone();
 
     const second = await state.createSession(first.project.id, 'Other task');
-    second.transcript.beginPrompt('Write the release notes', 'manual');
+    second.transcript.beginPrompt('Write the release notes');
     second.transcript.appendText('Document the RECONNECT behavior.');
     await second.transcript.finishDone();
 
     const systemOnly = await state.createSession(first.project.id, 'Failure log');
-    systemOnly.transcript.beginPrompt('Unrelated request', 'manual');
+    systemOnly.transcript.beginPrompt('Unrelated request');
     await systemOnly.transcript.finishError('reconnect secret should stay system-only');
     await state.archiveSession(second.session.id);
 
@@ -466,7 +461,7 @@ test('searches session titles and user or assistant transcript text', async () =
   }
 });
 
-test('loads legacy catalog sessions without an engine as Claude sessions', async () => {
+test('preserves untagged and unsupported sessions on disk but never resumes or selects them', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'cc-remote-engine-migration-'));
   const dataDir = join(dir, 'data');
   const catalogPath = join(dataDir, 'projects.json');
@@ -484,50 +479,21 @@ test('loads legacy catalog sessions without an engine as Claude sessions', async
     const legacySession = stored.sessions.find(session => session.id === sessionId);
     assert.ok(legacySession);
     delete legacySession.engine;
+    stored.sessions.push({ ...legacySession, id: 'unsupported', engine: 'other' });
     await writeFile(catalogPath, `${JSON.stringify(stored, null, 2)}\n`, 'utf8');
 
     const restored = await createProjectSessionState({
       dataDir,
       initialWorkspace: dir,
     });
-    assert.equal(restored.active().session.id, sessionId);
-    assert.equal(restored.active().session.engine, 'claude');
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test('persists the selected engine independently for each session', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'cc-remote-session-engines-'));
-  const dataDir = join(dir, 'data');
-  try {
-    const state = await createProjectSessionState({
-      dataDir,
-      initialWorkspace: dir,
-    });
-    const claudeSession = state.active();
-    const codexSession = await state.createSession(
-      claudeSession.project.id,
-      'Codex task',
-      'codex',
-    );
-
-    assert.equal(claudeSession.session.engine, 'claude');
-    assert.equal(codexSession.session.engine, 'codex');
-    await state.flush();
-
-    const restored = await createProjectSessionState({
-      dataDir,
-      initialWorkspace: dir,
-    });
-    assert.equal(
-      restored.getSession(claudeSession.session.id)?.session.engine,
-      'claude',
-    );
-    assert.equal(
-      restored.getSession(codexSession.session.id)?.session.engine,
-      'codex',
-    );
+    assert.notEqual(restored.active().session.id, sessionId);
+    assert.equal(restored.active().session.engine, 'codex');
+    assert.equal(restored.getSession(sessionId), undefined);
+    assert.equal(restored.getSession('unsupported'), undefined);
+    await assert.rejects(restored.selectSession(sessionId), /session_not_found/);
+    assert.equal(restored.catalog().sessions.length, 1);
+    const saved = JSON.parse(await readFile(catalogPath, 'utf8'));
+    assert.deepEqual(saved.sessions.slice(1), stored.sessions);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

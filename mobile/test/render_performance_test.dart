@@ -1,7 +1,6 @@
 import 'dart:collection';
 import 'dart:convert';
 
-import 'package:cc_remote/data/permission_mode.dart';
 import 'package:cc_remote/data/remote_models.dart';
 import 'package:cc_remote/main.dart';
 import 'package:cc_remote/message_code.dart';
@@ -49,12 +48,8 @@ void main() {
                 running: false,
                 connected: true,
                 offline: false,
-                pendingPermissions: const [],
-                respondingPermissionIds: const {},
                 onFillPrompt: (_) {},
                 onReconnect: () {},
-                onPermissionAllow: (_) {},
-                onPermissionDeny: (_) {},
               );
             },
           ),
@@ -656,10 +651,6 @@ void main() {
                 messages: messages,
                 transcriptRevisionListenable: revision,
                 commands: const [],
-                permissionMode: PermissionMode.auto,
-                allowBypassPermissions: false,
-                pendingPermissions: const [],
-                respondingPermissionIds: const {},
                 promptController: controller,
                 onFillPrompt: (_) {},
                 onReconnect: () {},
@@ -668,9 +659,6 @@ void main() {
                 onNewConversation: () {},
                 onOpenSessions: () {},
                 onOpenWorkspace: () {},
-                onPermissionModeSelected: (_) {},
-                onPermissionAllow: (_) {},
-                onPermissionDeny: (_) {},
                 onSend: () {},
                 onStop: () {},
               );

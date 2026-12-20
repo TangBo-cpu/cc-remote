@@ -2,17 +2,17 @@
 
 ## 系统边界
 
-CC Remote 由 Flutter 手机 App、本机 TypeScript daemon、Cloudflare Tunnel 和本机 Claude Code / Codex CLI 组成。电脑端可通过 Windows 原生启动器或命令行启动服务与配对。网页位于 `src/web/`，只用于调试，不是产品主入口。
+CC Remote 由 Flutter 手机 App、本机 TypeScript daemon、Cloudflare Tunnel 和本机 Codex CLI 组成。电脑端可通过 Windows 原生启动器或命令行启动服务与配对。网页位于 `src/web/`，只用于调试，不是产品主入口。
 
 ```text
 Flutter App
   -> HTTPS / WSS
   -> Cloudflare Tunnel
   -> local daemon on 127.0.0.1:8787
-  -> 常驻 Claude Code stream-json 或 Codex App Server
+  -> 常驻 Codex App Server
 ```
 
-当前是多设备授权模型：一个 daemon 可以同时配对多台手机（默认上限 8 台，`MAX_PAIRED_DEVICES` 可调），每台设备持有独立 token，手机端可在设置中查看设备列表并逐台撤销。一个 daemon 可以注册多个项目，每个项目拥有多条独立会话，每条会话绑定一个引擎（`claude` 或 `codex`），新建会话时选择且不可更改。已配对手机可浏览电脑目录，提交已有目录的绝对路径，并在该目录新建会话；已有会话仍绑定原项目。多台设备共享同一个全局活跃会话。
+当前是多设备授权模型：一个 daemon 可以同时配对多台手机（默认上限 8 台，`MAX_PAIRED_DEVICES` 可调），每台设备持有独立 token，手机端可在设置中查看设备列表并逐台撤销。一个 daemon 可以注册多个项目，每个项目拥有多条独立会话，所有会话都使用 Codex。已配对手机可浏览电脑目录，提交已有目录的绝对路径，并在该目录新建会话；已有会话仍绑定原项目。多台设备共享同一个全局活跃会话。
 
 ## 仓库结构
 
@@ -22,7 +22,6 @@ cc-remote/
     daemon.ts                 HTTP、WebSocket 和运行编排
     authState.ts              配对、多设备记录、token hash 和授权代际
     engineBridge.ts           引擎无关类型、EngineBridge 接口与归一化
-    claudeBridge.ts           Claude Code stream-json 桥接
     codexBridge.ts            Codex App Server JSON-RPC 桥接
     projectSessionState.ts    项目、会话和活动上下文
     transcriptState.ts        权威 transcript 和运行状态
@@ -68,7 +67,7 @@ Windows 启动器复用相同的本地控制接口。没有运行实例时，它
 
 启动器只自动恢复自己托管的固定隧道。隧道退出后按 1、2、4、8、15、30 秒退避重启，保留 daemon、活动任务、配对 token 和 origin；进程存活满 60 秒后才重置退避。用户请求停止后暂停恢复，直到再次显式启动。未接管的服务只刷新状态，Quick Tunnel 退出只提示，不自动换地址重启。
 
-daemon 将项目与会话目录保存在 `.data/projects.json`，各会话 transcript 保存在 `.data/sessions/`。会话记录持久化 `engine` 字段，旧数据加载时默认归一化为 `claude`。附件保存在 `.data/uploads/`。旧版单会话 transcript 会在加载时迁移到默认项目的第一条会话。
+daemon 将项目与会话目录保存在 `.data/projects.json`，将每个会话的消息保存在 `.data/sessions/`，将附件保存在 `.data/uploads/`。仅加载 `engine` 为 `codex` 的记录。缺少标记或来自其他引擎的记录留在原目录中，不参与搜索、恢复或发送。旧版 `.data/transcript.json` 保留原样。当前项目没有可用会话时，daemon 创建空白 Codex 会话。
 
 ## 配对与鉴权
 
@@ -99,33 +98,32 @@ daemon 按 `WS_HEARTBEAT_INTERVAL_MS` 发送标准 WebSocket ping，未收到 po
 
 daemon 开始退出后，对新 HTTP 请求返回 503，并关闭 WebSocket。启动器在用户确认后才发送强制退出请求，并等待 daemon 结束后清理隧道。
 
-项目与会话接口包括 `/api/status`、`/api/projects`、`/api/sessions/:id`、`/api/search/sessions`、创建会话、选择会话、重命名、归档和删除。全文搜索只接受 Bearer 鉴权请求，在 daemon 内存中的权威 transcript 上匹配标题、用户消息和助手消息，排除 system/activity 噪声；按会话聚合、最多返回 50 条安全片段。任一引擎任务运行时都禁止切换或创建会话。
+项目与会话接口包括 `/api/status`、`/api/projects`、`/api/sessions/:id`、`/api/search/sessions`、创建会话、选择会话、重命名、归档和删除。全文搜索只接受 Bearer 鉴权请求，在 daemon 内存中的权威 transcript 上匹配标题、用户消息和助手消息，排除 system/activity 噪声；按会话聚合、最多返回 50 条安全片段。同一会话一次只能运行一个任务，最多可在两个会话中并行运行。会话列表的待回答计数只包含尚未关闭的交互提问。
 
-`GET /api/directories` 列出电脑磁盘与主目录，带 `path` 时只列该目录的直接子文件夹，最多返回 500 条并标记截断。`POST /api/projects/open-directory` 接收绝对路径和引擎，验证真实目录与读取权限，再注册或复用项目并创建一条新会话。新目录通过真实路径去重；项目目录与会话保存成功后才切换活动上下文，并广播 catalog、工作目录与 transcript。创建使用现有运行互斥锁，忙碌时返回 409；目录浏览不占用该锁。
+`GET /api/directories` 列出电脑磁盘与主目录，带 `path` 时只列该目录的直接子文件夹，最多返回 500 条并标记截断。`POST /api/projects/open-directory` 接收绝对路径，验证真实目录与读取权限，再注册或复用项目并创建一条新会话。新目录通过真实路径去重；项目目录与会话保存成功后才切换活动上下文，并广播 catalog、工作目录与 transcript。创建使用现有运行互斥锁，忙碌时返回 409；目录浏览不占用该锁。
 
 工作区接口包括 `/api/workspace`、`/api/workspace/file` 和 `/api/workspace/diff`。路径必须位于活动项目内，Git 内部文件、被忽略文件和路径穿越会被拒绝。接口只读。
 
 附件通过 `/api/sessions/:id/attachments` 上传，通过带会话归属的 content 接口读取。上传是事务式的，失败时清理已经写入的同批文件。附件路径不会进入 transcript 或手机 UI。
 
-`POST /api/new-conversation` 是兼容入口，实际会在活动项目下创建新会话。`POST /api/stop` 请求当前桥接停止：Claude 终止当前进程树；Codex 优先发送 `turn/interrupt`，2 秒内没有结束时再终止 App Server。`POST /api/logout` 撤销调用方自己的设备；`GET /api/devices` 返回设备列表；`POST /api/devices/{id}/revoke` 撤销单台设备。
+`POST /api/new-conversation` 是兼容入口，实际会在活动项目下创建新会话。`POST /api/stop` 请求当前桥接停止：Codex 优先发送 `turn/interrupt`，2 秒内没有结束时再终止 App Server。`POST /api/logout` 撤销调用方自己的设备；`GET /api/devices` 返回设备列表；`POST /api/devices/{id}/revoke` 撤销单台设备。
 
 ## WebSocket 运行流
 
-鉴权完成后，daemon 发送 `catalog`、`status`、`transcript_snapshot`、`permission_capabilities` 和当前 `session_info`。App 由此恢复项目、会话、运行状态、待审批请求、模型和剩余上下文。活动任务状态包含 `running`、`stopping`、`runId` 和 `startedAt`，用于在重连后恢复 Stop 按钮状态与思考计时。
+鉴权完成后，daemon 发送 `catalog`、`status`、`transcript_snapshot`、`permission_capabilities` 和当前 `session_info`。App 由此恢复项目、会话、运行状态、模型和剩余上下文。活动任务状态包含 `running`、`stopping`、`runId` 和 `startedAt`，用于在重连后恢复 Stop 按钮状态与思考计时。
 
 `status` 中的 `connectionProbe: true` 表示 daemon 支持应用层存活探测，`multiDevice: true` 表示支持多设备管理（设备列表、单台撤销与 `devices` 广播）。鉴权后的客户端可发送 `{ "type": "ping", "probeId": "..." }`，daemon 返回同 ID 的 `{ "type": "pong", "probeId": "..." }`，不改变会话或任务。`probeId` 必须是非空字符串，最长 128 个字符，否则返回 `invalid_probe_id`。
 
 Flutter 的 `ensureConnected()` 会合并同一连接上的并发探测，默认等待 8 秒。探测绑定当前连接、generation 和 `probeId`；关闭或替换连接时取消旧探测，旧连接的回复不能确认新连接。超时记为 `websocket_liveness_timeout` 并进入现有退避重连；握手进行中不会重复建连。旧服务端没有声明能力时不发送应用层探测，原有心跳与重连机制继续生效。恢复前台调用 `ensureConnected(retryNow: true, probeTimeout: resumeProbeTimeout, reconnectNowOnProbeFailure: true)`，沿用默认 8 秒探测窗口，避免隧道延迟超过 2 秒时误断健康连接。健康连接继续使用；前台请求会将已有探测提升为失败后立即建连，发送失败或连接流关闭时也跳过退避。无连接时立即重试，自动恢复已经开始的握手继续完成。探测成功后，后续普通断线仍使用退避。后台时长不能证明连接失效，不再仅按后台时间关闭现有连接。
 
-任务消息包含唯一 `promptId`、`sessionId`、文本、附件 ID、权限模式、模型覆盖项和 `effort`。prompt 还必须携带与会话一致的 `engine`，不一致会被拒绝（`engine_mismatch`）。daemon 接管后返回 `prompt_accepted`，并在有界收据缓存中按 ID 与载荷签名去重（签名包含 engine 与 sandboxMode）；重复消息只返回原确认，不再次启动引擎。随后 daemon 校验会话归属和附件归属：Claude 会话将可信附件路径拼入 prompt 并通过 `--add-dir` 允许读取隔离目录；Codex 会话只接受图片附件，以 `localImage` 输入交给 App Server。思考强度映射到 Claude Code 的 `--effort`；`auto` 使用 `CLAUDE_CODE_EFFORT_LEVEL=auto` 恢复模型默认。
+任务消息包含唯一的 `promptId`、`sessionId`、文本、图片 ID、`sandboxMode`、模型和 `effort`。手机端明确指定 `engine: codex`，其他引擎值会触发 `invalid_engine`。daemon 根据 ID 和载荷签名去重，校验会话及图片归属，通过 `localImage` 将图片交给 App Server。思考强度选择自动时，`turn/start` 省略 `effort`，使用模型默认设置。
 
-Codex 会话使用三档沙箱模式 `read-only` / `workspace-write` / `danger-full-access` 替代 Claude 权限模式，默认完全访问（`danger-full-access`）且任务完成后持续生效，不自动降级为只读，保留显式切换并持久化到 transcript。Codex 会话支持动态拉取模型目录与斜杠指令（原生 `/compact` 压缩上下文、`/review` 代码审查及已启用的 skills），`permission_capabilities` 中 `allowBypassPermissions` 恒为 false 并下发可用沙箱档位。
+Codex 会话使用三档沙箱模式 `read-only` / `workspace-write` / `danger-full-access`，默认完全访问（`danger-full-access`）且任务完成后持续生效，不自动降级为只读，保留显式切换并持久化到 transcript。Codex 会话支持动态拉取模型目录与斜杠指令（原生 `/compact` 压缩上下文、`/review` 代码审查及已启用的 skills），`permission_capabilities` 下发可用沙箱档位。
 
-桥接层按活动会话维持一个长生命周期进程：Claude Code 使用 Streaming Input `stream-json`，初始化一次后连续写入多轮 user 消息；Codex 使用 stdio App Server，初始化一次后合并目录发现（`model/list`、`skills/list`）与运行，通过 `thread/start` / `thread/resume` 与 `turn/start` 运行并消费 `item/agentMessage/delta`，原生 `/compact` 通过 `thread/compact/start` 触发，原生 `/review` 通过 `review/start` 触发。模型、effort、权限模式或附加目录等 Claude 启动参数发生变化时才重启 Claude 进程；切换项目、会话或引擎时会关闭旧桥接进程。Codex 的停止优先调用 `turn/interrupt`，超时后再终止进程。
+daemon 通过 stdio 连接 Codex App Server，按需调用 `model/list` 和 `skills/list`。新会话调用 `thread/start`，已有会话调用 `thread/resume`。`turn/start` 开始任务，`item/agentMessage/delta` 返回流式文本。原生 `/compact` 和 `/review` 分别调用 `thread/compact/start` 和 `review/start`。
 
-Claude 桥接设置 `CLAUDE_CODE_ENTRYPOINT=cc-app`，让手机会话出现在原生 `claude -r` 列表。daemon 在启动、Claude 任务结束和手机会话改名后同步原生历史：只处理自身 catalog 中的 Claude 会话，将旧 SDK 来源标识按原字节长度更新为 App 来源，并追加原生 `custom-title` 记录。消息、会话 ID 和消息链不变；首次更新前保留 `.cc-remote-history.bak` 备份，未写完整的 transcript 留待下次同步。该兼容行为已在 Claude Code 2.1.293 验证，依赖其会话来源和标题格式。
 
-运行期间，daemon 将输出归一化为 `text`、`activity`、`session_info` 和 `permission_request`。Codex 会话复用同一套消息协议，活动与 session info 由 `codexBridge` 提取。`activity` 会移除私有思考文本、完整工具结果和附件本机路径，同时保留 `Skill` 工具的具体 Skill 名称。`text` 在 daemon 侧短时合批后再推送，任务进入 `done` / `stopped` / `error` 前会 flush 尾包，随后广播空闲状态和更新后的 catalog。所有会话级消息都带 `engine` 字段。
+运行期间，daemon 将输出归一化为 `text`、`activity`、`session_info` 和 `codex_question`。Codex 会话复用同一套消息协议，活动与 session info 由 `codexBridge` 提取。`activity` 会移除私有思考文本、完整工具结果和附件本机路径，同时保留 `Skill` 工具的具体 Skill 名称。`text` 在 daemon 侧短时合批后再推送，任务进入 `done` / `stopped` / `error` 前会 flush 尾包，随后广播空闲状态和更新后的 catalog。所有会话级消息都带 `engine` 字段。
 
 `transcript_snapshot` 是会话内容的权威来源。App 可以先显示本地缓存，WebSocket 鉴权后再以 daemon 快照补齐断线输出。WebSocket 客户端按退避间隔自动重连；每次连接首次完成鉴权后，未收到 `prompt_accepted` 的 Prompt 会使用原 `promptId` 重发，普通 `status` 广播不触发重发，已确认的 Prompt 不会重发。daemon 的去重依赖当前有界收据缓存，不保证跨 daemon 重启只执行一次。重连后通过同一份快照和活动任务状态继续展示运行中或停止中的任务。daemon 重启时，持久化为 running 的任务会归一化为 interrupted。
 
@@ -145,11 +143,10 @@ App 回到前台时先启动或检查 WebSocket，探测结束后仍已鉴权的
 
 助手回复中的 `cite` / `filecite` 专用引用标记由 `assistant_citations.dart` 在显示层处理。当前 transcript 没有引用编号到网址或文件路径的映射，因此显示「来源链接未提供」或「文件引用未提供路径」，不构造跳转地址。流式输出中尚未收齐的引用暂不显示；行内代码与围栏代码中的字面标记保留。显示与「复制全部」使用处理后的文本，原始会话记录和用户消息保留原文。
 
-恢复历史 Claude session 时，桥接层会在初始化失败时保留子进程退出码与 stderr，避免 CLI 的真实错误被通用初始化错误覆盖。若 daemon 识别到 session 已不存在，只清除旧 Claude session ID，并在同一轮请求中无 `--resume` 重试一次；其他初始化错误不会触发自动重试。桥接层和 daemon WebSocket 端到端测试均覆盖这一行为。
 
 ## 通知
 
-Android 本地通知由已建立的 App WebSocket 触发，覆盖任务完成、失败、停止和等待权限。通知偏好本地持久化，点击通知返回对应会话。
+Android 本地通知由已建立的 App WebSocket 触发，覆盖任务完成、失败、停止和提问。通知偏好本地持久化，点击通知返回对应会话。
 
 App 进程被系统彻底杀死后没有常驻连接，因此不能继续接收事件。这个场景需要后续接入 FCM。
 
@@ -157,7 +154,7 @@ App 进程被系统彻底杀死后没有常驻连接，因此不能继续接收�
 
 daemon 默认只监听 loopback，公网访问由 tunnel 提供。已配对手机可以浏览电脑目录并在所选目录创建会话，目录接口只返回文件夹信息。工作区文件与 Git diff 接口保持只读，仍限制在活动项目内并遵循 Git 忽略规则。手机不能直接调用任意 shell，也不能用 Bearer token 访问本机控制接口。
 
-权限模式映射 Claude Code 原生模式。`bypassPermissions` 可在电脑端关闭；即使开启，手机也需要二次确认，并只对单次任务生效。审批请求只能允许一次或拒绝，手机不能修改工具参数。Codex 会话没有逐工具审批，改用沙箱模式限定写入范围；daemon 在 Windows 上按 PATH 探测 `@openai/codex` 的 `codex.js` 启动器并用当前 Node 运行，可用 `CODEX_BIN` / `CODEX_ARGS` 覆盖。transcript 中 `claudeSessionId` 已更名为 `engineSessionId`，旧快照加载时自动迁移。
+Codex 通过沙箱限制写入范围。Windows 上 daemon 按 PATH 查找 `@openai/codex` 的 `codex.js` 启动器并用当前 Node 运行。可用 `CODEX_BIN` 和 `CODEX_ARGS` 覆盖。
 
 ## 当前未完成
 

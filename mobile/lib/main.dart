@@ -27,6 +27,7 @@ import 'camera_permission.dart';
 import 'chat_surfaces.dart';
 import 'conversation_option_sheet.dart';
 import 'codex_model_picker.dart';
+import 'codex_question_card.dart';
 import 'appearance_preference.dart';
 import 'data/api_client.dart';
 import 'data/peer_transport.dart';
@@ -125,8 +126,8 @@ class CcRemoteApp extends StatefulWidget {
   final RemoteApiClient? apiClient;
   final BackgroundNotificationService? notificationService;
   final NotificationPreferenceStore? notificationPreferenceStore;
-  final ClaudeModelPreferenceStore? modelPreferenceStore;
-  final ClaudeEffortPreferenceStore? effortPreferenceStore;
+  final CodexModelPreferenceStore? modelPreferenceStore;
+  final CodexEffortPreferenceStore? effortPreferenceStore;
   final AppearancePreferenceStore? appearancePreferenceStore;
   final WallpaperStore? wallpaperStore;
   final ReadingFontSizePreferenceStore? readingFontSizePreferenceStore;
@@ -247,8 +248,8 @@ class DemoShell extends StatefulWidget {
   final RemoteApiClient? apiClient;
   final BackgroundNotificationService? notificationService;
   final NotificationPreferenceStore? notificationPreferenceStore;
-  final ClaudeModelPreferenceStore? modelPreferenceStore;
-  final ClaudeEffortPreferenceStore? effortPreferenceStore;
+  final CodexModelPreferenceStore? modelPreferenceStore;
+  final CodexEffortPreferenceStore? effortPreferenceStore;
   final CameraPermissionService? cameraPermissionService;
   final ValueListenable<double> readingFontScaleListenable;
   final Future<void> Function(double scale, {bool persist})
@@ -301,9 +302,6 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
     'status',
     'prompt_accepted',
     'transcript_snapshot',
-    'permission_request',
-    'permission_resolved',
-    'permission_expired',
     'text',
     'commands',
     'session_info',
@@ -316,9 +314,6 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
     'prompt_accepted',
     'text',
     'activity',
-    'permission_request',
-    'permission_resolved',
-    'permission_expired',
     'done',
     'stopped',
     'error',
@@ -382,22 +377,18 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
   WorkspaceSnapshot? workspaceChangeBaseline;
   int workspaceEchoGeneration = 0;
   int remoteTranscriptRevision = 0;
-  bool allowBypassPermissions = false;
   List<CodexSandboxMode> codexSandboxModes = CodexSandboxMode.supportedModes;
   bool notificationsEnabled = true;
   bool notificationsReady = false;
   bool currentRunFailed = false;
   bool uploadingAttachments = false;
-  ClaudeModelPreference selectedModel = ClaudeModelPreference.followComputer;
   String? selectedCodexModel;
   CodexSpeedPreference selectedCodexSpeed = CodexSpeedPreference.followComputer;
-  final codexModelPreferenceStore = CodexModelPreferenceStore();
+  late final CodexModelPreferenceStore codexModelPreferenceStore;
   bool preparingPrompt = false;
-  ClaudeEffortPreference selectedEffort = ClaudeEffortPreference.automatic;
+  CodexEffortPreference selectedEffort = CodexEffortPreference.automatic;
   CodexSandboxMode selectedCodexSandboxMode = CodexSandboxMode.dangerFullAccess;
   CodexSandboxMode activeCodexSandboxMode = CodexSandboxMode.dangerFullAccess;
-  PermissionMode selectedPermissionMode = PermissionMode.auto;
-  PermissionMode activePermissionMode = PermissionMode.auto;
   SavedSession? session;
   late final RemoteWebSocketClient wsClient =
       widget.wsClient ?? RemoteWebSocketClient();
@@ -427,8 +418,6 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
   int commandCatalogGeneration = 0;
   final List<RemoteProjectSummary> projects = [];
   final List<RemoteSessionSummary> remoteSessions = [];
-  final List<RemotePermissionRequest> pendingPermissions = [];
-  final Set<String> respondingPermissionIds = {};
   Future<void> lastTranscriptWrite = Future<void>.value();
   Future<void>? refreshConnectionInFlight;
   bool refreshConnectionForcesReconnect = false;
@@ -445,7 +434,6 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
   Timer? streamPersistTimer;
   DateTime? lastStreamPersistAt;
   late final Future<void> modelPreferenceInitialization;
-  int modelPreferenceRevision = 0;
   late final Future<void> effortPreferenceInitialization;
   int effortPreferenceRevision = 0;
   int transcriptJumpGeneration = 0;
@@ -453,11 +441,11 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
   late final BackgroundNotificationService notificationService;
   late final NotificationPreferenceStore notificationPreferenceStore;
   late final BackgroundNotificationController notificationController;
-  late final ClaudeModelPreferenceStore modelPreferenceStore;
-  late final ClaudeEffortPreferenceStore effortPreferenceStore;
+  late final CodexEffortPreferenceStore effortPreferenceStore;
   late final CameraPermissionService cameraPermissionService;
   String? pendingNotificationSessionId;
-  final lastCodexQuestion = <String, (String, String)>{};
+  final seenCodexQuestions = <QuestionKey>{};
+  final codexQuestions = <QuestionKey, CodexQuestion>{};
   QueuedPrompt? queuedPrompt;
   int peekGeneration = 0;
   String? viewingSessionId;
@@ -487,24 +475,14 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed);
 
   bool get runningBlocksSessionSwitch =>
-      running &&
-      (!parallelCodexSupported ||
-          activeSessionEngine != SessionEngine.codex ||
-          queuedPrompt != null);
+      running && (!parallelCodexSupported || queuedPrompt != null);
 
   bool get directorySwitchBlocked =>
       runningBlocksSessionSwitch ||
       uploadingAttachments ||
-      queuedPrompt != null ||
-      pendingPermissions.isNotEmpty;
+      queuedPrompt != null;
 
   Object? get ws => wsClient.channel;
-  SessionEngine get activeSessionEngine {
-    for (final item in remoteSessions) {
-      if (item.id == activeSessionId) return item.engine;
-    }
-    return SessionEngine.claude;
-  }
 
   @override
   void initState() {
@@ -513,10 +491,10 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         widget.notificationService ?? LocalBackgroundNotificationService();
     notificationPreferenceStore =
         widget.notificationPreferenceStore ?? NotificationPreferenceStore();
-    modelPreferenceStore =
-        widget.modelPreferenceStore ?? ClaudeModelPreferenceStore();
+    codexModelPreferenceStore =
+        widget.modelPreferenceStore ?? CodexModelPreferenceStore();
     effortPreferenceStore =
-        widget.effortPreferenceStore ?? ClaudeEffortPreferenceStore();
+        widget.effortPreferenceStore ?? CodexEffortPreferenceStore();
     cameraPermissionService =
         widget.cameraPermissionService ?? const SystemCameraPermissionService();
     notificationController = BackgroundNotificationController(
@@ -664,63 +642,37 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
   }
 
   Future<void> initializeModelPreference() async {
-    final revision = modelPreferenceRevision;
-    final preference = await modelPreferenceStore.load();
     final codexPreference = await codexModelPreferenceStore.load();
     final codexSpeed = await codexModelPreferenceStore.loadSpeed();
-    if (!mounted || revision != modelPreferenceRevision) return;
+    if (!mounted) return;
     setState(() {
-      selectedModel = preference;
       selectedCodexModel = codexPreference;
       selectedCodexSpeed = codexSpeed;
     });
   }
 
-  Future<void> setModelPreference(ClaudeModelPreference preference) async {
-    modelPreferenceRevision += 1;
-    await modelPreferenceStore.save(preference);
-    if (mounted) setState(() => selectedModel = preference);
-  }
-
   Future<void> openModelPicker(BuildContext context) async {
     await modelPreferenceInitialization;
     if (!context.mounted) return;
-    if (activeSessionEngine == SessionEngine.codex) {
-      final sessionId = activeSessionId;
-      final next = await showCodexModelPicker(
-        context,
-        selected: selectedCodexModel,
-        loadModels: loadCodexModels,
-        speed: selectedCodexSpeed,
-        onSpeedSelected: (speed) async {
-          await codexModelPreferenceStore.saveSpeed(speed);
-          if (mounted) setState(() => selectedCodexSpeed = speed);
-        },
-      );
-      if (next == null || !context.mounted || activeSessionId != sessionId) {
-        return;
-      }
-      try {
-        await codexModelPreferenceStore.save(next);
-        if (mounted) {
-          setState(() => selectedCodexModel = normalizeCodexModel(next));
-        }
-      } catch (_) {
-        if (!context.mounted) return;
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('模型设置保存失败，请重试')));
-      }
+    final sessionId = activeSessionId;
+    final next = await showCodexModelPicker(
+      context,
+      selected: selectedCodexModel,
+      loadModels: loadCodexModels,
+      speed: selectedCodexSpeed,
+      onSpeedSelected: (speed) async {
+        await codexModelPreferenceStore.saveSpeed(speed);
+        if (mounted) setState(() => selectedCodexSpeed = speed);
+      },
+    );
+    if (next == null || !context.mounted || activeSessionId != sessionId) {
       return;
     }
-    final next = await showClaudeModelPicker(
-      context,
-      selected: selectedModel,
-      currentModel: modelName,
-    );
-    if (next == null || next == selectedModel || !context.mounted) return;
     try {
-      await setModelPreference(next);
+      await codexModelPreferenceStore.save(next);
+      if (mounted) {
+        setState(() => selectedCodexModel = normalizeCodexModel(next));
+      }
     } catch (_) {
       if (!context.mounted) return;
       ScaffoldMessenger.of(
@@ -841,7 +793,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       final data = jsonDecode(response.body);
       if (data is! Map ||
           data['sessionId'] != sessionId ||
-          data['engine'] != activeSessionEngine.wireName ||
+          data['engine'] != 'codex' ||
           data['commands'] is! List) {
         throw const FormatException('invalid_command_catalog');
       }
@@ -876,7 +828,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
     setState(() => selectedEffort = preference);
   }
 
-  Future<void> setEffortPreference(ClaudeEffortPreference preference) async {
+  Future<void> setEffortPreference(CodexEffortPreference preference) async {
     effortPreferenceRevision += 1;
     try {
       await effortPreferenceStore.save(preference);
@@ -887,12 +839,6 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         context,
       ).showSnackBar(const SnackBar(content: Text('思考强度保存失败，请重试')));
     }
-  }
-
-  void resetSessionOnlyEffort() {
-    if (selectedEffort != ClaudeEffortPreference.max) return;
-    effortPreferenceRevision += 1;
-    selectedEffort = ClaudeEffortPreference.automatic;
   }
 
   Future<void> requestInitialCameraPermission() async {
@@ -1020,7 +966,8 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
   }
 
   Future<void> clearTranscriptStore() async {
-    lastCodexQuestion.clear();
+    seenCodexQuestions.clear();
+    codexQuestions.clear();
     pendingNotificationSessionId = null;
     clearStreamTextBatch(apply: false);
     streamPersistTimer?.cancel();
@@ -1318,7 +1265,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       stopping = false;
       wsReady = true;
       remoteOffline = false;
-      modelName = 'claude-opus-4-8';
+      modelName = 'gpt-6-sol';
       contextWindow = 200000;
       remainingContext = 174919;
       activeRunId = null;
@@ -1368,7 +1315,6 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
             id: 'demo-session-mobile',
             projectId: 'demo-mobile',
             title: '配对页扫码',
-            engine: SessionEngine.codex,
             updatedAt: 1,
             running: false,
             messageCount: 3,
@@ -1390,6 +1336,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
 
   void closeWs() {
     cancelSessionSelection();
+    codexQuestions.clear();
     sessionTranscriptCache.clear();
     wsClient.close();
     wsReady = false;
@@ -1424,6 +1371,8 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
   }
 
   void handleWsConnectionState(RemoteConnectionSnapshot snapshot) {
+    // Authentication replays only questions that are still open on the host.
+    if (snapshot.phase == RemoteConnectionPhase.connecting) codexQuestions.clear();
     final reconnected = snapshot.phase == RemoteConnectionPhase.connected &&
         reconnectSnapshot.phase != RemoteConnectionPhase.connected;
     reconnectSnapshot = snapshot;
@@ -1432,7 +1381,6 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       reconnectSnapshot = snapshot;
       if (snapshot.phase == RemoteConnectionPhase.connecting) {
         expectedSelectionCatalogId = null;
-        respondingPermissionIds.clear();
       }
       if (snapshot.phase == RemoteConnectionPhase.connected) {
         wsReady = true;
@@ -1469,7 +1417,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         ? Map<String, dynamic>.from(data)
         : jsonDecode(data.toString());
     if (decoded is! Map<String, dynamic>) return;
-
+    if (decoded['engine'] != null && decoded['engine'] != 'codex') return;
     if (decoded['authenticated'] == false) {
       unawaited(recoverUnauthorizedSession());
       return;
@@ -1525,29 +1473,56 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
 
     switch (decoded['type']) {
       case 'codex_question':
-        // This is a notification for any running session, never a chat mutation.
+      case 'codex_question_result':
         final id = decoded['sessionId'];
         final run = decoded['runId'];
         final questionId = decoded['questionId'];
-        if (decoded['engine'] != 'codex' ||
-            id is! String ||
+        if (id is! String ||
             run is! String ||
             run.isEmpty ||
             questionId is! String ||
-            questionId.isEmpty ||
+            questionId.isEmpty) {
+          return;
+        }
+        final key = (session: id, run: run, id: questionId);
+        if (decoded['type'] == 'codex_question_result') {
+          final pending = codexQuestions[key];
+          if (pending == null) return;
+          final status = decoded['status'];
+          setState(() {
+            if (status == 'failed') {
+              pending.sending = false;
+              pending.error = '回答发送失败，请重试';
+            } else if (status == 'answered' || status == 'expired') {
+              codexQuestions.remove(key);
+            }
+          });
+          if (pending.sending && id == activeSessionId && run == activeRunId) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(status == 'answered' ? '已发送回答' : '这个问题已失效'),
+              ),
+            );
+          }
+          return;
+        }
+        if (decoded['engine'] != 'codex' ||
             (id == activeSessionId &&
                 activeRunId != null &&
-                run != activeRunId) ||
-            lastCodexQuestion[id] == (run, questionId)) {
+                run != activeRunId)) {
           return;
         }
         final source = remoteSessions.where((s) => s.id == id).firstOrNull;
-        if (source == null || source.engine != SessionEngine.codex) return;
-        lastCodexQuestion[id] = (run, questionId);
+        if (source == null) return;
+        final request = CodexQuestion.parse(key, decoded['questions']);
+        if (request != null && !codexQuestions.containsKey(key)) {
+          setState(() => codexQuestions[key] = request);
+        }
+        if (!seenCodexQuestions.add(key)) return;
         final question = decoded['question'];
         showBackgroundNotification(
           key: 'question-$id-$run-$questionId',
-          title: 'Codex 有问题需要你回答',
+          title: '星铃有问题需要你回答',
           detail: question is String ? question : null,
           source: source,
         );
@@ -1616,70 +1591,13 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
 
       case 'permission_capabilities':
         setState(() {
-          allowBypassPermissions = decoded['allowBypassPermissions'] == true;
           codexSandboxModes =
               CodexSandboxMode.listFromWire(decoded['codexSandboxModes']) ??
               CodexSandboxMode.supportedModes;
           if (!codexSandboxModes.contains(selectedCodexSandboxMode)) {
             selectedCodexSandboxMode = codexSandboxModes.first;
           }
-          if (!allowBypassPermissions &&
-              selectedPermissionMode == PermissionMode.bypassPermissions) {
-            selectedPermissionMode = PermissionMode.auto;
-          }
         });
-      case 'permission_request':
-        final request = RemotePermissionRequest.tryParse(decoded);
-        if (request == null) return;
-        setState(() {
-          if (viewingSessionId != null) clearSessionPeek();
-
-          final index = pendingPermissions.indexWhere(
-            (item) => item.requestId == request.requestId,
-          );
-          if (index >= 0) {
-            pendingPermissions[index] = request;
-          } else {
-            pendingPermissions.add(request);
-            if (canAnimateLiveFeedback) {
-              transcriptMotion.recordPermission(request.requestId);
-            }
-            // A permission decision is the product's highest-stakes moment;
-            // give it the same physical nudge the gauge detents already use.
-            HapticFeedback.selectionClick();
-          }
-        });
-        showBackgroundNotification(
-          key: 'permission-${request.requestId}',
-          title: '需要权限确认',
-          detail:
-              request.description ??
-              request.detail ??
-              request.displayName ??
-              request.toolName,
-        );
-      case 'permission_resolved':
-        final requestId = decoded['requestId'];
-        if (requestId is! String) return;
-        setState(() {
-          pendingPermissions.removeWhere(
-            (request) => request.requestId == requestId,
-          );
-          respondingPermissionIds.remove(requestId);
-        });
-      case 'permission_expired':
-        final requestId = decoded['requestId'];
-        if (requestId is! String) return;
-        setState(() {
-          if (viewingSessionId != null) clearSessionPeek();
-          pendingPermissions.removeWhere(
-            (request) => request.requestId == requestId,
-          );
-          respondingPermissionIds.remove(requestId);
-          messages.add(TranscriptMessage.system('这个审批请求已失效'));
-        });
-
-        persistTranscriptSnapshotLater();
       case 'text':
         queueAssistantText(
           decoded['text'] as String? ?? '',
@@ -1738,9 +1656,6 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
           activeRunId = null;
           runStartedAt = null;
           removeDisconnectedRunNotice();
-          activePermissionMode = selectedPermissionMode;
-          pendingPermissions.clear();
-          respondingPermissionIds.clear();
           removeCurrentTurnActivities(messages);
           if (!hasAssistantReplyAfterLastUser(messages)) {
             messages.add(TranscriptMessage.system('本轮没有返回文本，请重试'));
@@ -1766,9 +1681,6 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
           activeRunId = null;
           runStartedAt = null;
           removeDisconnectedRunNotice();
-          activePermissionMode = selectedPermissionMode;
-          pendingPermissions.clear();
-          respondingPermissionIds.clear();
           finishRunningActivities(messages, ActivityState.stopped);
           messages.add(TranscriptMessage.system('已停止'));
         });
@@ -1783,7 +1695,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       case 'error':
         final errorMessage = switch (decoded['message']) {
           'codex_concurrency_limit' => '已有两个 Codex 会话在运行，等一个结束后再发送',
-          'claude_is_busy' => '电脑端正忙，请稍后重试',
+          'session_busy' => '电脑端正忙，请稍后重试',
           'native_session_is_busy' => '电脑端仍在处理这个会话，请等它完成后再发送',
           'native_history_sync_failed' => '会话历史同步失败，已有记录已保留，请重试',
           _ => decoded['message']?.toString() ?? '未知错误',
@@ -1796,9 +1708,6 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
           activeRunId = null;
           runStartedAt = null;
           removeDisconnectedRunNotice();
-          activePermissionMode = selectedPermissionMode;
-          pendingPermissions.clear();
-          respondingPermissionIds.clear();
           finishRunningActivities(messages, ActivityState.error);
           messages.add(TranscriptMessage.system('错误：$errorMessage'));
         });
@@ -1844,32 +1753,18 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         contextWindow: snapshot.contextWindow,
         remainingContext: snapshot.remainingContext,
       );
-      activePermissionMode = snapshot.permissionMode;
-      selectedPermissionMode = snapshot.permissionMode;
       activeCodexSandboxMode = snapshot.codexSandboxMode;
       selectedCodexSandboxMode =
           codexSandboxModes.contains(snapshot.codexSandboxMode)
           ? snapshot.codexSandboxMode
           : codexSandboxModes.first;
-      pendingPermissions
-        ..clear()
-        ..addAll(snapshot.pendingPermissions);
-      respondingPermissionIds.removeWhere(
-        (requestId) => !pendingPermissions.any(
-          (request) => request.requestId == requestId,
-        ),
-      );
       if (completingSelection) {
         final jump = transcriptJumpRequest;
         // Keep the catalog guard until WebSocket confirms the selection.
         selectingSessionId = null;
-        resetSessionOnlyEffort();
         sessionSelectionGeneration++;
         clearSessionPeek();
         transcriptJumpRequest = jump;
-      }
-      if (viewingSessionId != null && pendingPermissions.isNotEmpty) {
-        clearSessionPeek();
       }
     });
     if (completingSelection) {
@@ -1914,11 +1809,6 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         activeRunId = null;
         runStartedAt = null;
         remoteTranscriptRevision = 0;
-        allowBypassPermissions = false;
-        selectedPermissionMode = PermissionMode.auto;
-        activePermissionMode = PermissionMode.auto;
-        pendingPermissions.clear();
-        respondingPermissionIds.clear();
       });
     } finally {
       _recoveringUnauthorizedSession = false;
@@ -1931,7 +1821,6 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
     setState(() {
       wsReady = false;
       remoteOffline = true;
-      respondingPermissionIds.clear();
       if (running) {
         if (!messages.any(
           (item) =>
@@ -2050,9 +1939,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
   }) {
     if (text.isEmpty && !replace) return;
     if (!mounted) return;
-    final start =
-        messages.lastIndexWhere((message) => message.role == MessageRole.user) +
-        1;
+    final start = messages.lastIndexWhere((message) => message.startsTurn) + 1;
     final lastIndex = messageId == null
         ? messages.length - 1
         : messages.lastIndexWhere(
@@ -2184,7 +2071,6 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
           sessionId: sessionId,
           text: text,
           attachments: List<AttachmentDraft>.from(pendingAttachments),
-          permissionMode: selectedPermissionMode,
           codexSandboxMode: selectedCodexSandboxMode,
         );
         promptController.clear();
@@ -2193,8 +2079,6 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       HapticFeedback.selectionClick();
       return;
     }
-
-    final engine = activeSessionEngine;
 
     if (widget.demoMode) {
       setState(() {
@@ -2230,7 +2114,8 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
     if (!wsReady ||
         channel == null ||
         current == null ||
-        currentSessionId == null) {
+        currentSessionId == null ||
+        !remoteSessions.any((entry) => entry.id == currentSessionId)) {
       if (current != null) refreshConnection();
       setState(() {
         running = false;
@@ -2248,8 +2133,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
     final drafts = retryPrompt == null
         ? List<AttachmentDraft>.from(pendingAttachments)
         : const <AttachmentDraft>[];
-    if (engine == SessionEngine.codex &&
-        drafts.any((attachment) => !attachment.isImage)) {
+    if (drafts.any((attachment) => !attachment.isImage)) {
       showAttachmentError(const AttachmentException('codex_images_only'));
       return;
     }
@@ -2285,20 +2169,16 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       return;
     }
 
-    final permissionMode = selectedPermissionMode;
     final codexSandboxMode = selectedCodexSandboxMode;
     final sent = wsClient.sendPrompt(
       buildPromptMessage(
         promptId: createPromptId(),
         text: text,
         attachmentIds: uploaded.map((attachment) => attachment.id),
-        permissionMode: permissionMode,
         sessionId: currentSessionId,
-        model: selectedModel,
         codexModel: selectedCodexModel,
         codexSpeed: selectedCodexSpeed,
         effort: selectedEffort,
-        engine: engine,
         codexSandboxMode: codexSandboxMode,
       ),
       expectedConnection: channel,
@@ -2323,7 +2203,6 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       workspaceChangeBaseline = workspaceBaseline;
       runStartedAt = DateTime.now();
       currentRunFailed = false;
-      activePermissionMode = permissionMode;
       activeCodexSandboxMode = codexSandboxMode;
       beginPrompt(messages, text, attachments: uploaded);
       if (canAnimateLiveFeedback) {
@@ -2343,11 +2222,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       return;
     }
     FocusScope.of(context).unfocus();
-    final engine = activeSessionEngine;
-    final source = await showAttachmentSourceSheet(
-      context,
-      imagesOnly: engine == SessionEngine.codex,
-    );
+    final source = await showAttachmentSourceSheet(context);
     if (source == null || !mounted) return;
     try {
       if (source == AttachmentSource.camera) {
@@ -2360,10 +2235,8 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       final picked = switch (source) {
         AttachmentSource.camera => await attachmentPicker.takePhoto(),
         AttachmentSource.photos => await attachmentPicker.pickPhotos(),
-        AttachmentSource.files => await attachmentPicker.pickFiles(),
       };
-      if (engine == SessionEngine.codex &&
-          picked.any((attachment) => !attachment.isImage)) {
+      if (picked.any((attachment) => !attachment.isImage)) {
         throw const AttachmentException('codex_images_only');
       }
       if (!mounted || picked.isEmpty) return;
@@ -2438,41 +2311,28 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       ..showSnackBar(SnackBar(content: Text(message)));
   }
 
-  void selectPermissionMode(PermissionMode mode) {
-    if (running ||
-        (mode == PermissionMode.bypassPermissions && !allowBypassPermissions)) {
-      return;
-    }
-    setState(() => selectedPermissionMode = mode);
-  }
-
   void selectCodexSandboxMode(CodexSandboxMode mode) {
     if (running) return;
     setState(() => selectedCodexSandboxMode = mode);
   }
 
-  void respondToPermission(RemotePermissionRequest request, String decision) {
-    final channel = ws;
-    if (channel == null ||
-        !wsReady ||
-        respondingPermissionIds.contains(request.requestId)) {
+  void answerCodexQuestion(CodexQuestion request, List<String> answers) {
+    final key = request.key;
+    if (request.sending || !running || stopping || !wsReady ||
+        key.session != activeSessionId || key.run != activeRunId ||
+        codexQuestions[key] != request) {
       return;
     }
-    setState(() => respondingPermissionIds.add(request.requestId));
-    final sent = wsClient.send({
-      'type': 'permission_response',
-      'requestId': request.requestId,
-      'decision': decision,
-      if (activeSessionId != null) 'sessionId': activeSessionId,
-      if (activeRunId != null) 'runId': activeRunId,
-    }, expectedConnection: channel);
-    if (!sent) {
-      setState(() {
-        respondingPermissionIds.remove(request.requestId);
-        messages.add(TranscriptMessage.system('审批发送失败，正在自动重连'));
-      });
-      persistTranscriptSnapshotLater();
+    final message = request.response(answers);
+    if (utf8.encode(jsonEncode(message)).length > 64 * 1024) {
+      setState(() => request.error = '回答太长了，请精简后再发送');
+      return;
     }
+    final sent = wsClient.send(message, expectedConnection: ws);
+    setState(() {
+      request.sending = sent;
+      request.error = sent ? null : '未连接，请重连后再发送';
+    });
   }
 
   Future<void> stopRun() async {
@@ -2536,25 +2396,14 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
 
   Future<void> beginNewConversation() async {
     if (directorySwitchBlocked) return;
-    var engine = SessionEngine.claude;
-    if (!widget.demoMode) {
-      final selected = await showSessionEnginePicker(
-        context,
-        selected: activeSessionEngine,
-      );
-      if (selected == null || !mounted) return;
-      engine = selected;
-      if (directorySwitchBlocked) return;
-      if (activeProjectId case final String projectId when running) {
-        await createRemoteSession(projectId, engine);
-        return;
-      }
+    if (!widget.demoMode && running && activeProjectId != null) {
+      await createRemoteSession(activeProjectId!);
+      return;
     }
 
     if (widget.demoMode) {
       setState(() {
         cancelSessionSelection();
-        resetSessionOnlyEffort();
         modelName = null;
         contextWindow = null;
         remainingContext = null;
@@ -2569,8 +2418,6 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
           ..add(TranscriptMessage.system('已开启新对话'));
         pendingAttachments.clear();
         uploadingAttachments = false;
-        selectedPermissionMode = PermissionMode.auto;
-        activePermissionMode = PermissionMode.auto;
       });
       persistTranscriptSnapshotLater();
       return;
@@ -2584,7 +2431,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         current.origin,
         '/api/new-conversation',
         token: current.token,
-        body: jsonEncode({'engine': engine.wireName}),
+        body: jsonEncode({'engine': 'codex'}),
         jsonBody: true,
         timeout: networkTimeout,
       );
@@ -2601,7 +2448,6 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       final body = jsonDecode(res.body);
       setState(() {
         cancelSessionSelection();
-        resetSessionOnlyEffort();
         if (body is Map<String, dynamic> && body['sessionId'] is String) {
           changeActiveSession(body['sessionId'] as String);
         }
@@ -2620,10 +2466,6 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         messages.clear();
         pendingAttachments.clear();
         uploadingAttachments = false;
-        pendingPermissions.clear();
-        respondingPermissionIds.clear();
-        selectedPermissionMode = PermissionMode.auto;
-        activePermissionMode = PermissionMode.auto;
       });
       persistTranscriptSnapshotLater();
     } catch (_) {
@@ -2675,11 +2517,6 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       activeRunId = null;
       runStartedAt = null;
       remoteTranscriptRevision = 0;
-      allowBypassPermissions = false;
-      selectedPermissionMode = PermissionMode.auto;
-      activePermissionMode = PermissionMode.auto;
-      pendingPermissions.clear();
-      respondingPermissionIds.clear();
       promptController.clear();
       pendingAttachments.clear();
       uploadingAttachments = false;
@@ -2850,15 +2687,11 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) handlePromptChanged();
       });
-      pendingPermissions.clear();
-      respondingPermissionIds.clear();
       setSessionInfo(
         modelName: null,
         contextWindow: null,
         remainingContext: null,
       );
-      selectedPermissionMode = PermissionMode.auto;
-      activePermissionMode = PermissionMode.auto;
       if (selectingSessionId == null) clearSessionPeek();
       queuedPrompt = null;
     }
@@ -2871,9 +2704,10 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
     remoteSessions
       ..clear()
       ..addAll(catalog.sessions);
-    lastCodexQuestion.removeWhere(
-      (id, _) => !remoteSessions.any((s) => s.id == id && s.running),
-    );
+    bool inactive(QuestionKey key) =>
+        !remoteSessions.any((s) => s.id == key.session && s.running);
+    seenCodexQuestions.removeWhere(inactive);
+    codexQuestions.removeWhere((key, _) => inactive(key));
     final project = catalog.activeProject;
     if (project != null && session != null) {
       session = session!.copyWith(workspaceDir: project.path);
@@ -2914,14 +2748,13 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       AppMaterialPageRoute<void>(
         reduceMotion: MediaQuery.disableAnimationsOf(context),
         builder: (_) => NativeSessionPickerPage(
-          initialEngine: activeSessionEngine,
           busyListenable: directoryBusy,
-          onList: (engine, cursor) => request(() => api.list(engine, cursor)),
+          onList: (cursor) => request(() => api.list(cursor)),
           onSync: (target) async {
             if (directorySwitchBlocked ||
                 running ||
                 remoteSessions.any((item) => item.running)) {
-              throw const NativeSessionException('claude_is_busy');
+              throw const NativeSessionException('session_busy');
             }
             final previousSessionId = activeSessionId;
             final selectionGeneration = sessionSelectionGeneration;
@@ -2936,9 +2769,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
             }
             setState(() {
               cancelSessionSelection();
-              if (previousSessionId != result.catalog.activeSessionId) {
-                resetSessionOnlyEffort();
-              }
+              if (previousSessionId != result.catalog.activeSessionId) {}
               clearSessionPeek();
               transcriptJumpRequest = null;
               applyCatalog(result.catalog);
@@ -2952,7 +2783,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> openDirectoryPicker({SessionEngine? initialEngine}) async {
+  Future<void> openDirectoryPicker() async {
     final current = session;
     if (current == null) return;
     final api = DirectoryApi(
@@ -2991,18 +2822,15 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         builder: (_) => DirectoryPickerPage(
           currentPath: current.workspaceDir,
           recentProjects: List.of(projects),
-          initialEngine: initialEngine ?? activeSessionEngine,
           busyListenable: directoryBusy,
           onBrowse: (path) => request(() => api.browse(path)),
-          onCreate: (path, engine) async {
+          onCreate: (path) async {
             if (directorySwitchBlocked) {
               throw const DirectoryRequestException('directory_busy');
             }
             final previousSessionId = activeSessionId;
             final selectionGeneration = sessionSelectionGeneration;
-            final catalog = await request(
-              () => api.createSession(path, engine),
-            );
+            final catalog = await request(() => api.createSession(path));
             if (selectionGeneration != sessionSelectionGeneration &&
                 selectingSessionId != null) {
               throw const DirectoryRequestException('connection_changed');
@@ -3013,7 +2841,6 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
             }
             setState(() {
               cancelSessionSelection();
-              resetSessionOnlyEffort();
               clearSessionPeek();
               transcriptJumpRequest = null;
               applyCatalog(catalog);
@@ -3046,12 +2873,10 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       onSyncDesktop: widget.demoMode
           ? null
           : () => unawaited(openNativeSessionPicker()),
-      onOpenDirectory: widget.demoMode
-          ? null
-          : (engine) => unawaited(openDirectoryPicker(initialEngine: engine)),
+      onOpenDirectory: widget.demoMode ? null : openDirectoryPicker,
       onSearchResult: openRemoteSearchResult,
-      onCreate: (projectId, engine) =>
-          createRemoteSession(projectId, engine, reportError: false),
+      onCreate: (projectId) =>
+          createRemoteSession(projectId, reportError: false),
       onRename: (id, title) =>
           renameRemoteSession(id, title, reportError: false),
       onArchive: (id) => archiveRemoteSession(id, reportError: false),
@@ -3083,12 +2908,10 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       onSyncDesktop: widget.demoMode
           ? null
           : () => unawaited(openNativeSessionPicker()),
-      onOpenDirectory: widget.demoMode
-          ? null
-          : (engine) => unawaited(openDirectoryPicker(initialEngine: engine)),
+      onOpenDirectory: widget.demoMode ? null : openDirectoryPicker,
       onSearchResult: openRemoteSearchResult,
-      onCreate: (projectId, engine) =>
-          createRemoteSession(projectId, engine, reportError: false),
+      onCreate: (projectId) =>
+          createRemoteSession(projectId, reportError: false),
       onRename: (id, title) =>
           renameRemoteSession(id, title, reportError: false),
       onArchive: (id) => archiveRemoteSession(id, reportError: false),
@@ -3158,7 +2981,6 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
   Future<List<RemoteSessionSearchResult>> searchRemoteSessions(
     String query, {
     String? projectId,
-    SessionEngine? engine,
     bool? archived,
   }) async {
     if (widget.demoMode) return const [];
@@ -3169,7 +2991,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         'q': query,
         'limit': '50',
         'projectId': ?projectId,
-        if (engine != null) 'engine': engine.wireName,
+        'engine': 'codex',
         if (archived != null) 'archived': '$archived',
       },
     ).query;
@@ -3239,7 +3061,6 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         offset: queued.text.length,
       );
       pendingAttachments.addAll(queued.attachments);
-      selectedPermissionMode = queued.permissionMode;
       selectedCodexSandboxMode = queued.codexSandboxMode;
     }
   }
@@ -3289,7 +3110,6 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       pendingAttachments
         ..clear()
         ..addAll(queued.attachments);
-      selectedPermissionMode = queued.permissionMode;
       selectedCodexSandboxMode = queued.codexSandboxMode;
     });
     await sendPrompt();
@@ -3424,7 +3244,6 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
     }
     if (target == null) return false;
     if (target.archived) {
-      if (pendingPermissions.isNotEmpty) return false;
       unawaited(openSessionPeek(target, jump: jump));
       return true;
     }
@@ -3437,7 +3256,6 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       archived: target.archived,
     );
     if (intent == SessionOpenIntent.peek) {
-      if (pendingPermissions.isNotEmpty) return false;
       unawaited(openSessionPeek(target, jump: jump));
       return true;
     }
@@ -3450,15 +3268,10 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       setState(() {
         clearSessionPeek();
         transcriptJumpRequest = jump;
-        if (selectedEffort == ClaudeEffortPreference.max) {
-          resetSessionOnlyEffort();
-        }
         changeActiveSession(selected.id);
         activeProjectId = selected.projectId;
         queuedPrompt = null;
         pendingAttachments.clear();
-        pendingPermissions.clear();
-        respondingPermissionIds.clear();
         uploadingAttachments = false;
         stopping = false;
         remoteTranscriptRevision = 0;
@@ -3681,17 +3494,13 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         throw const FormatException('bad_select_session_transcript');
       }
       setState(() {
-        resetSessionOnlyEffort();
         applyCatalog(catalog);
       });
-      handleWsMessage(
-        {
-          ...snapshotMap,
-          'type': 'transcript_snapshot',
-          'sessionId': sessionId,
-        },
-        parsedSnapshot: parsedSnapshot,
-      );
+      handleWsMessage({
+        ...snapshotMap,
+        'type': 'transcript_snapshot',
+        'sessionId': sessionId,
+      }, parsedSnapshot: parsedSnapshot);
     } on UnauthorizedSession {
       if (isCurrent()) await recoverUnauthorizedSession();
     } catch (_) {
@@ -3714,12 +3523,11 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       session?.token == saved.token;
 
   Future<void> createRemoteSession(
-    String projectId,
-    SessionEngine engine, {
+    String projectId, {
     bool reportError = true,
   }) async {
     if (directorySwitchBlocked) {
-      if (!reportError) throw StateError('claude_is_busy');
+      if (!reportError) throw StateError('session_busy');
       return;
     }
     final current = session;
@@ -3733,7 +3541,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         current.origin,
         '/api/projects/$projectId/sessions',
         token: current.token,
-        body: jsonEncode({'engine': engine.wireName}),
+        body: jsonEncode({'engine': 'codex'}),
         jsonBody: true,
         timeout: networkTimeout,
       );
@@ -3755,10 +3563,11 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       }
       setState(() {
         cancelSessionSelection();
-        resetSessionOnlyEffort();
         applyCatalog(catalog);
       });
-      final snapshot = cachedSessionTranscript(catalog.activeSessionId)?.snapshot;
+      final snapshot = cachedSessionTranscript(
+        catalog.activeSessionId,
+      )?.snapshot;
       if (snapshot != null) {
         applyRemoteTranscriptSnapshot(catalog.activeSessionId, snapshot);
       }
@@ -3892,7 +3701,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
     String action, {
     bool? pinned,
   }) async {
-    if (running || uploadingAttachments) throw StateError('claude_is_busy');
+    if (running || uploadingAttachments) throw StateError('session_busy');
     final current = session;
     if (current == null) throw StateError('connection_changed');
     final res = await apiClient.post(
@@ -4002,11 +3811,6 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         commandEntries.clear();
         resetCommandCatalog();
         remoteTranscriptRevision = 0;
-        allowBypassPermissions = false;
-        selectedPermissionMode = PermissionMode.auto;
-        activePermissionMode = PermissionMode.auto;
-        pendingPermissions.clear();
-        respondingPermissionIds.clear();
       });
       connectWs(saved);
     } catch (err) {
@@ -4062,10 +3866,8 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         offline: remoteOffline,
         reconnectSnapshot: reconnectSnapshot,
         modelName: modelName,
-        selectedModel: selectedModel,
         selectedCodexModel: selectedCodexModel,
         selectedCodexSpeed: selectedCodexSpeed,
-        engine: activeSessionEngine,
         selectedEffort: selectedEffort,
         contextWindow: contextWindow,
         remainingContext: remainingContext,
@@ -4081,14 +3883,18 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         commandsLoading: commandsLoading,
         commandsFailed: commandsFailed,
         onRefreshCommands: () => unawaited(refreshCommandCatalog()),
-        permissionMode: running ? activePermissionMode : selectedPermissionMode,
-        allowBypassPermissions: allowBypassPermissions,
         codexSandboxModes: codexSandboxModes,
         codexSandboxMode: running
             ? activeCodexSandboxMode
             : selectedCodexSandboxMode,
-        pendingPermissions: pendingPermissions,
-        respondingPermissionIds: respondingPermissionIds,
+        codexQuestion: codexQuestions.values
+            .where(
+              (question) =>
+                  question.key.session == activeSessionId &&
+                  question.key.run == activeRunId,
+            )
+            .firstOrNull,
+        onAnswerCodex: answerCodexQuestion,
         promptController: promptController,
         pendingAttachments: pendingAttachments,
         onFillPrompt: fillPrompt,
@@ -4097,12 +3903,9 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
           context,
           session,
           notificationsEnabled,
-          activeSessionEngine == SessionEngine.claude ? modelName : null,
-          selectedModel,
           widget.readingFontScaleListenable.value,
           refreshConnection,
           setNotificationsEnabled,
-          setModelPreference,
           widget.onReadingFontScaleChanged,
           logoutPairedDevice,
           onOpenDevices: multiDeviceSupported ? openDeviceManager : null,
@@ -4119,10 +3922,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         onOpenWorkspacePath: openWorkspacePath,
         workspaceChangeEcho: workspaceChangeEcho,
         onTranscriptJumpHandled: handleTranscriptJumpHandled,
-        onPermissionModeSelected: selectPermissionMode,
         onCodexSandboxModeSelected: selectCodexSandboxMode,
-        onPermissionAllow: (request) => respondToPermission(request, 'allow'),
-        onPermissionDeny: (request) => respondToPermission(request, 'deny'),
         onAddAttachment: chooseAttachments,
         onRemoveAttachment: removePendingAttachment,
         onSend: sendPrompt,
@@ -4984,7 +4784,6 @@ enum ConsolePhase {
   connected,
   uploading,
   running,
-  awaitingPermission,
   stopping,
   stopTimedOut,
   stopped,
@@ -4996,10 +4795,9 @@ enum ConsoleTone { neutral, active, warning, danger }
 
 @immutable
 class ConsolePresentation {
-  const ConsolePresentation(this.phase, {this.engine = SessionEngine.claude});
+  const ConsolePresentation(this.phase);
 
   final ConsolePhase phase;
-  final SessionEngine engine;
 
   static ConsolePresentation resolve({
     required bool connected,
@@ -5007,41 +4805,33 @@ class ConsolePresentation {
     required bool running,
     required bool stopping,
     required bool uploading,
-    bool awaitingPermission = false,
     bool stopTimedOut = false,
     bool stopped = false,
     bool failed = false,
-    SessionEngine engine = SessionEngine.claude,
   }) {
     if (offline) {
-      return ConsolePresentation(ConsolePhase.offline, engine: engine);
+      return ConsolePresentation(ConsolePhase.offline);
     }
     if (running && stopping) {
-      return ConsolePresentation(ConsolePhase.stopping, engine: engine);
+      return ConsolePresentation(ConsolePhase.stopping);
     }
     if (running && stopTimedOut) {
-      return ConsolePresentation(ConsolePhase.stopTimedOut, engine: engine);
-    }
-    if (running && awaitingPermission) {
-      return ConsolePresentation(
-        ConsolePhase.awaitingPermission,
-        engine: engine,
-      );
+      return ConsolePresentation(ConsolePhase.stopTimedOut);
     }
     if (running) {
-      return ConsolePresentation(ConsolePhase.running, engine: engine);
+      return ConsolePresentation(ConsolePhase.running);
     }
     if (uploading) {
-      return ConsolePresentation(ConsolePhase.uploading, engine: engine);
+      return ConsolePresentation(ConsolePhase.uploading);
     }
     if (!connected) {
-      return ConsolePresentation(ConsolePhase.connecting, engine: engine);
+      return ConsolePresentation(ConsolePhase.connecting);
     }
-    if (failed) return ConsolePresentation(ConsolePhase.failed, engine: engine);
+    if (failed) return ConsolePresentation(ConsolePhase.failed);
     if (stopped) {
-      return ConsolePresentation(ConsolePhase.stopped, engine: engine);
+      return ConsolePresentation(ConsolePhase.stopped);
     }
-    return ConsolePresentation(ConsolePhase.connected, engine: engine);
+    return ConsolePresentation(ConsolePhase.connected);
   }
 
   String get statusLabel => switch (phase) {
@@ -5049,7 +4839,6 @@ class ConsolePresentation {
     ConsolePhase.connected => '已连接',
     ConsolePhase.uploading => '上传中',
     ConsolePhase.running => '运行中',
-    ConsolePhase.awaitingPermission => '等待审批',
     ConsolePhase.stopping => '正在停止',
     ConsolePhase.stopTimedOut => '停止未确认',
     ConsolePhase.stopped => '已停止',
@@ -5061,20 +4850,17 @@ class ConsolePresentation {
     ConsolePhase.connecting => '连接后可以继续输入',
     ConsolePhase.connected ||
     ConsolePhase.stopped ||
-    ConsolePhase.failed => '输入要发给 ${engine.displayName} 的内容',
+    ConsolePhase.failed => '给星铃发消息',
     ConsolePhase.uploading => '正在上传附件…',
     ConsolePhase.running => '下一句可以先写着，点排队发送',
 
-    ConsolePhase.awaitingPermission => '请先处理权限请求',
     ConsolePhase.stopping => '等待主机确认停止',
     ConsolePhase.stopTimedOut => '主机未确认停止，可再次尝试',
     ConsolePhase.offline => '重新连接后继续',
   };
 
   ConsoleTone get tone => switch (phase) {
-    ConsolePhase.running ||
-    ConsolePhase.awaitingPermission ||
-    ConsolePhase.uploading => ConsoleTone.active,
+    ConsolePhase.running || ConsolePhase.uploading => ConsoleTone.active,
     // Unconfirmed stop and a host that is gone but retrying are "degraded
     // but alive": amber, not red — red is reserved for finished failures.
     ConsolePhase.stopping || ConsolePhase.stopTimedOut => ConsoleTone.warning,
@@ -5094,15 +4880,12 @@ class ConsolePresentation {
     ConsolePhase.stopped ||
     ConsolePhase.failed ||
     ConsolePhase.running ||
-    ConsolePhase.awaitingPermission ||
     ConsolePhase.stopTimedOut => true,
     _ => false,
   };
 
   bool get canQueue => switch (phase) {
-    ConsolePhase.running ||
-    ConsolePhase.awaitingPermission ||
-    ConsolePhase.stopTimedOut => true,
+    ConsolePhase.running || ConsolePhase.stopTimedOut => true,
     _ => false,
   };
 
@@ -5110,16 +4893,13 @@ class ConsolePresentation {
 
   bool get showsStop => switch (phase) {
     ConsolePhase.running ||
-    ConsolePhase.awaitingPermission ||
     ConsolePhase.stopping ||
     ConsolePhase.stopTimedOut => true,
     _ => false,
   };
 
   bool get canStop => switch (phase) {
-    ConsolePhase.running ||
-    ConsolePhase.awaitingPermission ||
-    ConsolePhase.stopTimedOut => true,
+    ConsolePhase.running || ConsolePhase.stopTimedOut => true,
     _ => false,
   };
 
@@ -5406,11 +5186,9 @@ class ChatScreen extends StatelessWidget {
     required this.offline,
     this.reconnectSnapshot = const RemoteConnectionSnapshot.idle(),
     required this.modelName,
-    this.selectedModel = ClaudeModelPreference.followComputer,
     this.selectedCodexModel,
     this.selectedCodexSpeed = CodexSpeedPreference.followComputer,
-    this.engine = SessionEngine.claude,
-    this.selectedEffort = ClaudeEffortPreference.automatic,
+    this.selectedEffort = CodexEffortPreference.automatic,
     required this.contextWindow,
     required this.remainingContext,
     required this.messages,
@@ -5425,12 +5203,10 @@ class ChatScreen extends StatelessWidget {
     this.commandsLoading = false,
     this.commandsFailed = false,
     this.onRefreshCommands,
-    required this.permissionMode,
-    required this.allowBypassPermissions,
     this.codexSandboxMode = CodexSandboxMode.dangerFullAccess,
     this.codexSandboxModes = CodexSandboxMode.supportedModes,
-    required this.pendingPermissions,
-    required this.respondingPermissionIds,
+    this.codexQuestion,
+    this.onAnswerCodex,
     required this.promptController,
     this.pendingAttachments = const [],
     required this.onFillPrompt,
@@ -5445,10 +5221,7 @@ class ChatScreen extends StatelessWidget {
     this.onOpenWorkspaceChanges,
     this.onOpenWorkspacePath,
     this.onTranscriptJumpHandled,
-    required this.onPermissionModeSelected,
     this.onCodexSandboxModeSelected,
-    required this.onPermissionAllow,
-    required this.onPermissionDeny,
     this.onAddAttachment,
     this.onRemoveAttachment,
     required this.onSend,
@@ -5476,11 +5249,9 @@ class ChatScreen extends StatelessWidget {
   final bool offline;
   final RemoteConnectionSnapshot reconnectSnapshot;
   final String? modelName;
-  final ClaudeModelPreference selectedModel;
   final String? selectedCodexModel;
   final CodexSpeedPreference selectedCodexSpeed;
-  final SessionEngine engine;
-  final ClaudeEffortPreference selectedEffort;
+  final CodexEffortPreference selectedEffort;
   final int? contextWindow;
   final int? remainingContext;
   final List<TranscriptMessage> messages;
@@ -5498,19 +5269,17 @@ class ChatScreen extends StatelessWidget {
   final bool commandsLoading;
   final bool commandsFailed;
   final VoidCallback? onRefreshCommands;
-  final PermissionMode permissionMode;
-  final bool allowBypassPermissions;
   final CodexSandboxMode codexSandboxMode;
   final List<CodexSandboxMode> codexSandboxModes;
-  final List<RemotePermissionRequest> pendingPermissions;
-  final Set<String> respondingPermissionIds;
+  final CodexQuestion? codexQuestion;
+  final void Function(CodexQuestion, List<String>)? onAnswerCodex;
   final TextEditingController promptController;
   final List<AttachmentDraft> pendingAttachments;
   final ValueChanged<String> onFillPrompt;
   final VoidCallback onReconnect;
   final VoidCallback onOpenSettings;
   final ValueChanged<BuildContext> onOpenModelPicker;
-  final ValueChanged<ClaudeEffortPreference>? onEffortSelected;
+  final ValueChanged<CodexEffortPreference>? onEffortSelected;
   final VoidCallback? onNewConversation;
   final VoidCallback onOpenSessions;
   final VoidCallback onOpenWorkspace;
@@ -5518,10 +5287,7 @@ class ChatScreen extends StatelessWidget {
   final ValueChanged<String?>? onOpenWorkspaceChanges;
   final ValueChanged<String>? onOpenWorkspacePath;
   final ValueChanged<TranscriptJumpRequest>? onTranscriptJumpHandled;
-  final ValueChanged<PermissionMode> onPermissionModeSelected;
   final ValueChanged<CodexSandboxMode>? onCodexSandboxModeSelected;
-  final ValueChanged<RemotePermissionRequest> onPermissionAllow;
-  final ValueChanged<RemotePermissionRequest> onPermissionDeny;
   final VoidCallback? onAddAttachment;
   final ValueChanged<AttachmentDraft>? onRemoveAttachment;
   final VoidCallback onSend;
@@ -5544,11 +5310,9 @@ class ChatScreen extends StatelessWidget {
       running: running,
       stopping: stopping,
       uploading: uploadingAttachments,
-      awaitingPermission: pendingPermissions.isNotEmpty,
       stopTimedOut: evidence.stopTimedOut,
       stopped: evidence.stopped,
       failed: evidence.failed,
-      engine: engine,
     );
     final previousPrompt = evidence.previousPrompt;
     final canRestorePreviousPrompt =
@@ -5578,27 +5342,30 @@ class ChatScreen extends StatelessWidget {
             label: peek!.failed
                 ? '切换「${peek!.title}」失败'
                 : '正在同步「${peek!.title}」',
-            child: Row(
-              children: [
-                Expanded(
-                  child: peek!.failed
-                      ? TextButton.icon(
-                          onPressed: onRetryPeek,
-                          icon: SmartIcon(
-                            LucideIcons.rotateCcw,
-                            size: AppIconSizes.inline,
-                          ),
-                          label: const Text('重试'),
-                        )
-                      : const SizedBox.shrink(),
-                ),
-                IconButton(
-                  key: const ValueKey('session-switch-return'),
-                  tooltip: '返回当前会话',
-                  onPressed: onExitPeek,
-                  icon: const SmartIcon(LucideIcons.x, size: 18),
-                ),
-              ],
+            child: Padding(
+              padding: const EdgeInsets.only(top: _AgentNameplate.hitPadding),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: peek!.failed
+                        ? TextButton.icon(
+                            onPressed: onRetryPeek,
+                            icon: SmartIcon(
+                              LucideIcons.rotateCcw,
+                              size: AppIconSizes.inline,
+                            ),
+                            label: const Text('重试'),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                  IconButton(
+                    key: const ValueKey('session-switch-return'),
+                    tooltip: '返回当前会话',
+                    onPressed: onExitPeek,
+                    icon: const SmartIcon(LucideIcons.x, size: 18),
+                  ),
+                ],
+              ),
             ),
           )
         : peeking
@@ -5631,7 +5398,8 @@ class ChatScreen extends StatelessWidget {
     Widget buildHeader(String? activeModelName, Widget? notification) =>
         ConnectionHeader(
           session: session,
-          running: running,
+          activeSessionId: activeSessionId,
+          running: running && !peeking,
           stopping: stopping,
           uploadingAttachments: uploadingAttachments,
           connected: connected,
@@ -5684,17 +5452,14 @@ class ChatScreen extends StatelessWidget {
       loading: peeking && (peek!.loading || peek!.failed),
       running: peeking ? false : running,
       runStartedAt: peeking ? null : runStartedAt,
-      pendingPermissions: peeking
-          ? const <RemotePermissionRequest>[]
-          : pendingPermissions,
-      respondingPermissionIds: respondingPermissionIds,
+      pendingQuestionId: peeking || !running || stopping
+          ? null
+          : codexQuestion?.key.id,
       connected: connected,
       offline: offline,
       workspaceChangeEcho: peeking ? null : workspaceChangeEcho,
       onFillPrompt: onFillPrompt,
       onReconnect: onReconnect,
-      onPermissionAllow: onPermissionAllow,
-      onPermissionDeny: onPermissionDeny,
       onJumpHandled: onTranscriptJumpHandled,
       onOpenWorkspaceChanges: peeking ? null : onOpenWorkspaceChanges,
       onRetryReply:
@@ -5747,8 +5512,20 @@ class ChatScreen extends StatelessWidget {
       );
     }
 
-    final showComposer =
-        peeking || !(offline && messages.isEmpty && pendingPermissions.isEmpty);
+    final showComposer = peeking || !(offline && messages.isEmpty);
+
+    Widget withQuestion(Widget composer) {
+      final question = codexQuestion;
+      if (peeking || !running || stopping || question == null) return composer;
+      return CodexQuestionCard(
+        key: ValueKey(question.key),
+        question: question,
+        onAnswer: connected && !offline && onAnswerCodex != null
+            ? (answers) => onAnswerCodex!(question, answers)
+            : null,
+        composer: composer,
+      );
+    }
 
     // Edge-to-edge: use viewPadding so the float clears the home indicator
     // even when MediaQuery.padding.bottom is 0.
@@ -5780,20 +5557,7 @@ class ChatScreen extends StatelessWidget {
                 bottom: false,
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(8, 8, 8, 12),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      header,
-                      if (!peeking &&
-                          ConsoleStatusStrip.shouldShow(presentation)) ...[
-                        const SizedBox(height: 8),
-                        ConsoleStatusStrip(
-                          presentation: presentation,
-                          hostLabel: session?.deviceName,
-                        ),
-                      ],
-                    ],
-                  ),
+                  child: header,
                 ),
               ),
             ),
@@ -5831,46 +5595,44 @@ class ChatScreen extends StatelessWidget {
                       excluding: switching,
                       child: Opacity(
                         opacity: switching ? 0.45 : 1,
-                        child: withSessionInfo(
-                          (info) => PromptBar(
-                            controller: promptController,
-                            attachments: pendingAttachments,
-                            commands: commands,
-                            commandEntries: commandEntries,
-                            commandsLoading: commandsLoading,
-                            commandsFailed: commandsFailed,
-                            onRefreshCommands: onRefreshCommands,
-                            running: running,
-                            stopping: stopping,
-                            uploading: uploadingAttachments,
-                            connected: connected,
-                            offline: offline,
-                            permissionMode: permissionMode,
-                            allowBypassPermissions: allowBypassPermissions,
-                            modelName: info.modelName,
-                            contextWindow: info.contextWindow,
-                            remainingContext: info.remainingContext,
-                            engine: engine,
-                            selectedModel: selectedModel,
-                            selectedCodexModel: selectedCodexModel,
-                            selectedCodexSpeed: selectedCodexSpeed,
-                            selectedEffort: selectedEffort,
-                            codexSandboxMode: codexSandboxMode,
-                            presentation: presentation,
-                            queuedPreview: queuedPreview,
-                            onCancelQueue: onCancelQueue,
-                            onPermissionModeSelected: onPermissionModeSelected,
-                            onCodexSandboxModeSelected:
-                                onCodexSandboxModeSelected,
-                            onCommandSelected: (command) =>
-                                onFillPrompt('/$command '),
-                            onAddAttachment: onAddAttachment,
-                            onRemoveAttachment: onRemoveAttachment,
-                            onModelPressed: onOpenModelPicker,
-                            onEffortSelected: onEffortSelected,
-                            onReconnect: onReconnect,
-                            onSend: onSend,
-                            onStop: onStop,
+                        child: withQuestion(
+                          withSessionInfo(
+                            (info) => PromptBar(
+                              controller: promptController,
+                              attachments: pendingAttachments,
+                              commands: commands,
+                              commandEntries: commandEntries,
+                              commandsLoading: commandsLoading,
+                              commandsFailed: commandsFailed,
+                              onRefreshCommands: onRefreshCommands,
+                              running: running,
+                              stopping: stopping,
+                              uploading: uploadingAttachments,
+                              connected: connected,
+                              offline: offline,
+                              modelName: info.modelName,
+                              contextWindow: info.contextWindow,
+                              remainingContext: info.remainingContext,
+                              selectedCodexModel: selectedCodexModel,
+                              selectedCodexSpeed: selectedCodexSpeed,
+                              selectedEffort: selectedEffort,
+                              codexSandboxMode: codexSandboxMode,
+                              codexSandboxModes: codexSandboxModes,
+                              presentation: presentation,
+                              queuedPreview: queuedPreview,
+                              onCancelQueue: onCancelQueue,
+                              onCodexSandboxModeSelected:
+                                  onCodexSandboxModeSelected,
+                              onCommandSelected: (command) =>
+                                  onFillPrompt('/$command '),
+                              onAddAttachment: onAddAttachment,
+                              onRemoveAttachment: onRemoveAttachment,
+                              onModelPressed: onOpenModelPicker,
+                              onEffortSelected: onEffortSelected,
+                              onReconnect: onReconnect,
+                              onSend: onSend,
+                              onStop: onStop,
+                            ),
                           ),
                         ),
                       ),
@@ -6153,6 +5915,7 @@ class ConnectionHeader extends StatelessWidget {
   const ConnectionHeader({
     super.key,
     required this.session,
+    this.activeSessionId,
     required this.running,
     this.stopping = false,
     required this.uploadingAttachments,
@@ -6172,6 +5935,7 @@ class ConnectionHeader extends StatelessWidget {
   });
 
   final SavedSession? session;
+  final String? activeSessionId;
   final bool running;
   final bool stopping;
   final bool uploadingAttachments;
@@ -6204,385 +5968,369 @@ class ConnectionHeader extends StatelessWidget {
         console.phase == ConsolePhase.running ||
         console.phase == ConsolePhase.stopping ||
         console.phase == ConsolePhase.stopTimedOut ||
-        console.phase == ConsolePhase.uploading ||
-        console.phase == ConsolePhase.awaitingPermission;
+        console.phase == ConsolePhase.uploading;
     final headerFillOpacity =
         AppPalette.of(context).brightness == Brightness.dark ? 0.34 : 0.42;
 
-    return ConstrainedBox(
+    const avatar = Image(
+      image: AssetImage('assets/agent_avatar.png'),
+      width: AppSizes.touchTarget,
+      height: AppSizes.touchTarget,
+      excludeFromSemantics: true,
+    );
+    final animateAvatar =
+        running &&
+        console.phase == ConsolePhase.running &&
+        !MediaQuery.disableAnimationsOf(context) &&
+        TickerMode.of(context);
+    final status =
+        notification ??
+        (showActivePill
+            ? _AgentNameplate.active(context, console, onOpenWorkspace)
+            : const _AgentNameplate());
+    return Stack(
       key: const ValueKey('session-header'),
-      constraints: const BoxConstraints(minHeight: AppSizes.sessionHeader),
-      child: Row(
-        children: [
-          SignalPressEffect(
-            builder: (context, pressed, child) => SignalAnimatedSurface(
-              key: const ValueKey('session-menu-surface'),
-              duration: appPressAnimationDuration(context, pressed),
-              decoration: BoxDecoration(
-                color: pressed
-                    ? AppPalette.of(context).composerControlPressed
-                    : Colors.transparent,
-                shape: BoxShape.circle,
-              ),
-              child: ChatGlass(
-                shape: const CircleBorder(),
-                blurWhileScrolling: true,
-                fillOpacity: headerFillOpacity,
-                material: ChatGlassMaterial.clearRimReducedBlur,
-                child: child,
-              ),
-            ),
-            child: _HeaderIconButton(
-              tooltip: '项目与会话',
-              icon: LucideIcons.menu,
-              onPressed: onOpenSessions,
-            ),
+      alignment: Alignment.topCenter,
+      children: [
+        Padding(
+          padding: const EdgeInsets.only(
+            top: AppSizes.sessionHeader - AppSizes.touchTarget,
           ),
-          const SizedBox(width: AppSpacing.xs),
-          Expanded(
-            child: Center(
-              child:
-                  notification ??
-                  (showActivePill
-                      ? _HeaderActivityPill(
-                          key: const ValueKey('session-activity-pill'),
-                          presentation: console,
-                          onTap: onOpenWorkspace,
-                        )
-                      : const SizedBox.shrink()),
-            ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 160),
+            child: status,
           ),
-          const SizedBox(width: AppSpacing.xs),
-          SignalPressEffect(
-            builder: (context, pressed, child) => SignalAnimatedSurface(
-              key: const ValueKey('session-actions-surface'),
-              duration: appPressAnimationDuration(context, pressed),
-              decoration: BoxDecoration(
-                color: pressed
-                    ? AppPalette.of(context).composerControlPressed
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(AppRadii.pill),
-              ),
-              child: ChatGlass(
-                shape: const StadiumBorder(),
-                blurWhileScrolling: true,
-                fillOpacity: headerFillOpacity,
-                material: ChatGlassMaterial.clearRimReducedBlur,
-                child: child,
-              ),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _HeaderIconButton(
-                  key: const ValueKey('session-new-button'),
-                  tooltip: '新对话',
-                  icon: LucideIcons.plus,
-                  onPressed: console.canDraft ? onNewConversation : null,
+        ),
+        Row(
+          children: [
+            SignalPressEffect(
+              builder: (context, pressed, child) => SignalAnimatedSurface(
+                key: const ValueKey('session-menu-surface'),
+                duration: appPressAnimationDuration(context, pressed),
+                decoration: BoxDecoration(
+                  color: pressed
+                      ? AppPalette.of(context).composerControlPressed
+                      : Colors.transparent,
+                  shape: BoxShape.circle,
                 ),
-                SessionMoreButton(
-                  connected: connected,
-                  offline: console.showsReconnect,
-                  connectionTransport: connectionTransport,
-                  modelName: modelName,
-                  workspaceName: session?.workspaceName,
-                  onReconnect: onReconnect,
-                  onOpenWorkspace: onOpenWorkspace,
-                  onOpenSettings: onOpenSettings,
+                child: ChatGlass(
+                  shape: const CircleBorder(),
+                  blurWhileScrolling: true,
+                  fillOpacity: headerFillOpacity,
+                  material: ChatGlassMaterial.clearRimReducedBlur,
+                  child: child,
                 ),
-              ],
+              ),
+              child: _HeaderIconButton(
+                tooltip: '项目与会话',
+                icon: LucideIcons.menu,
+                onPressed: onOpenSessions,
+              ),
             ),
-          ),
-        ],
-      ),
+            const Spacer(),
+            SignalPressEffect(
+              builder: (context, pressed, child) => SignalAnimatedSurface(
+                key: const ValueKey('session-actions-surface'),
+                duration: appPressAnimationDuration(context, pressed),
+                decoration: BoxDecoration(
+                  color: pressed
+                      ? AppPalette.of(context).composerControlPressed
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(AppRadii.pill),
+                ),
+                child: ChatGlass(
+                  shape: const StadiumBorder(),
+                  blurWhileScrolling: true,
+                  fillOpacity: headerFillOpacity,
+                  material: ChatGlassMaterial.clearRimReducedBlur,
+                  child: child,
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _HeaderIconButton(
+                    key: const ValueKey('session-new-button'),
+                    tooltip: '新对话',
+                    icon: LucideIcons.plus,
+                    onPressed: console.canDraft ? onNewConversation : null,
+                  ),
+                  SessionMoreButton(
+                    connected: connected,
+                    offline: console.showsReconnect,
+                    connectionTransport: connectionTransport,
+                    modelName: modelName,
+                    workspaceName: session?.workspaceName,
+                    onReconnect: onReconnect,
+                    onOpenWorkspace: onOpenWorkspace,
+                    onOpenSettings: onOpenSettings,
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+        IgnorePointer(
+          child: animateAvatar
+              ? _RunningAgentAvatar(
+                  key: ValueKey(activeSessionId),
+                  child: avatar,
+                )
+              : avatar,
+        ),
+      ],
     );
   }
 }
 
-class _HeaderActivityPill extends StatelessWidget {
-  const _HeaderActivityPill({
-    super.key,
-    required this.presentation,
-    this.onTap,
-  });
+class _RunningAgentAvatar extends StatefulWidget {
+  const _RunningAgentAvatar({super.key, required this.child});
 
-  final ConsolePresentation presentation;
-  final VoidCallback? onTap;
+  final Widget child;
 
   @override
-  Widget build(BuildContext context) {
-    final palette = AppPalette.of(context);
-    final toneColor = presentation.phase == ConsolePhase.awaitingPermission
-        ? palette.success
-        : switch (presentation.tone) {
-            ConsoleTone.active => AppPalette.of(context).accentStrong,
-            ConsoleTone.warning => AppPalette.of(context).warning,
-            ConsoleTone.danger => AppPalette.of(context).danger,
-            ConsoleTone.neutral => AppPalette.of(context).muted,
-          };
-
-    final Widget indicator;
-    if (presentation.phase == ConsolePhase.running) {
-      indicator = SignalActivityIcon(color: toneColor);
-    } else if (presentation.phase == ConsolePhase.uploading) {
-      indicator = SmartIcon(
-        LucideIcons.uploadCloud,
-        size: AppIconSizes.badge,
-        color: toneColor,
-      );
-    } else if (presentation.phase == ConsolePhase.stopping) {
-      indicator = SmartIcon(
-        LucideIcons.square,
-        size: AppIconSizes.badge,
-        color: toneColor,
-      );
-    } else if (presentation.phase == ConsolePhase.stopTimedOut) {
-      indicator = SmartIcon(
-        LucideIcons.circleAlert,
-        size: AppIconSizes.badge,
-        color: toneColor,
-      );
-    } else if (presentation.phase == ConsolePhase.awaitingPermission) {
-      indicator = SmartIcon(
-        LucideIcons.shield,
-        size: AppIconSizes.badge,
-        color: toneColor,
-      );
-    } else {
-      indicator = SmartIcon(
-        LucideIcons.activity,
-        size: AppIconSizes.badge,
-        color: toneColor,
-      );
-    }
-
-    return _HeaderStatusPill(
-      phase: presentation.phase.name,
-      label: presentation.phase == ConsolePhase.stopping
-          ? '等待停止确认'
-          : presentation.statusLabel,
-      color: toneColor,
-      indicator: indicator,
-      onTap: onTap,
-      semanticsHint: '查看工作区',
-    );
-  }
+  State<_RunningAgentAvatar> createState() => _RunningAgentAvatarState();
 }
 
-class _HeaderStatusPill extends StatelessWidget {
-  const _HeaderStatusPill({
-    super.key,
+class _RunningAgentAvatarState extends State<_RunningAgentAvatar>
+    with SingleTickerProviderStateMixin {
+  late final motion = AnimationController(
+    vsync: this,
+    duration: AppMotion.feedback,
+  );
+  Timer? pause;
+  int direction = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    play();
+  }
+
+  void play() {
+    motion.forward(from: 0).then((_) {
+      pause = Timer(const Duration(seconds: 4), () {
+        direction = direction == 1 ? -1 : 1;
+        motion.duration = const Duration(milliseconds: 800);
+        play();
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    pause?.cancel();
+    motion.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => RepaintBoundary(
+    child: AnimatedBuilder(
+      animation: motion,
+      child: widget.child,
+      builder: (context, child) {
+        final t = motion.value;
+        if (direction == 0) {
+          return Transform.translate(
+            offset: Offset(0, -16 * t * (1 - t)),
+            child: child,
+          );
+        }
+        final tilt = (1 - cos(2 * pi * t)) / 2;
+        return Transform.rotate(
+          angle: direction * tilt * pi / 20,
+          alignment: const Alignment(0, 0.5),
+          child: Stack(
+            children: [
+              child!,
+              Positioned(
+                left: 34,
+                top: 12,
+                child: Transform.scale(
+                  scale: tilt * tilt,
+                  child: const Icon(
+                    PhosphorIconsFill.sparkle,
+                    color: Colors.white,
+                    size: 10,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    ),
+  );
+}
+
+class _AgentNameplate extends StatelessWidget {
+  static const hitPadding = AppSizes.touchTarget - 34;
+
+  const _AgentNameplate({
     this.statusKey,
-    required this.phase,
-    required this.label,
-    required this.color,
-    required this.indicator,
+    this.label,
+    this.color,
+    this.indicator,
     this.semanticsLabel,
     this.semanticsHint,
     this.onTap,
   });
 
+  factory _AgentNameplate.active(
+    BuildContext context,
+    ConsolePresentation presentation,
+    VoidCallback onTap,
+  ) {
+    final palette = AppPalette.of(context);
+    final color = presentation.tone == ConsoleTone.warning
+        ? palette.warning
+        : palette.activityThinking;
+    final label = presentation.phase == ConsolePhase.stopping
+        ? '等待停止确认'
+        : presentation.statusLabel;
+    return _AgentNameplate(
+      statusKey: const ValueKey('session-activity-pill'),
+      label: label,
+      color: color,
+      indicator: Icon(
+        switch (presentation.phase) {
+          ConsolePhase.uploading => LucideIcons.uploadCloud,
+          ConsolePhase.stopping => LucideIcons.square,
+          ConsolePhase.stopTimedOut => LucideIcons.circleAlert,
+          _ => PhosphorIconsFill.sparkle,
+        },
+        size: 12,
+        color: color,
+      ),
+      onTap: onTap,
+      semanticsLabel: '星铃，$label',
+      semanticsHint: '查看工作区',
+    );
+  }
+
   final Key? statusKey;
-  final String phase;
-  final String label;
-  final Color color;
-  final Widget indicator;
+  final String? label;
+  final Color? color;
+  final Widget? indicator;
   final String? semanticsLabel;
   final String? semanticsHint;
   final VoidCallback? onTap;
 
+  static Widget _reveal(Widget child, Animation<double> animation) =>
+      AnimatedBuilder(
+        animation: animation,
+        builder: (context, child) => Align(
+          alignment: Alignment.centerLeft,
+          widthFactor: animation.value,
+          heightFactor: 1,
+          child: child,
+        ),
+        child: FadeTransition(
+          opacity: animation.drive(CurveTween(curve: const Interval(0.84, 1))),
+          child: AnimatedSize(
+            alignment: Alignment.centerLeft,
+            duration: AppMotion.fast,
+            curve: AppMotion.enter,
+            clipBehavior: Clip.none,
+            child: child,
+          ),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
-    final reduceMotion = MediaQuery.disableAnimationsOf(context);
-    final headerFillOpacity =
-        AppPalette.of(context).brightness == Brightness.dark ? 0.34 : 0.42;
-    final description = semanticsLabel ?? label;
-    return Semantics(
-      liveRegion: true,
-      container: true,
-      excludeSemantics: true,
-      button: onTap != null,
-      label: description,
-      hint: onTap == null ? null : semanticsHint,
-      onTap: onTap,
-      child: Tooltip(
-        message: onTap == null
-            ? description
-            : '$description，${semanticsHint ?? '查看详情'}',
-        child: ConstrainedBox(
-          key: statusKey,
-          constraints: const BoxConstraints(maxWidth: 160),
-          child: SizedBox(
-            width: 136,
-            child: SignalPressEffect(
-              child: Material(
-                color: Colors.transparent,
-                child: InkWell(
-                  onTap: onTap,
-                  borderRadius: BorderRadius.circular(AppRadii.pill),
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(
-                      minHeight: AppSizes.touchTarget,
-                    ),
-                    child: Center(
-                      heightFactor: 1,
-                      child: ChatGlass(
-                        shape: const StadiumBorder(),
-                        blurWhileScrolling: true,
-                        fillOpacity: headerFillOpacity,
-                        material: ChatGlassMaterial.clearRim,
-                        child: Container(
-                          constraints: const BoxConstraints(
-                            minHeight: AppSizes.touchTarget,
-                          ),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 8,
-                          ),
-                          child: AnimatedSwitcher(
-                            duration: reduceMotion
-                                ? Duration.zero
-                                : AppMotion.fast,
+    final reduced = MediaQuery.disableAnimationsOf(context);
+    final description = semanticsLabel ?? '星铃';
+    final suffix = label == null
+        ? null
+        : Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const SizedBox(width: 6),
+              ?indicator,
+              const SizedBox(width: 4),
+              Text(
+                label!,
+                style: TextStyle(
+                  color: color,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  height: 1.35,
+                ),
+              ),
+            ],
+          );
+    final nameStyle = Theme.of(context).textTheme.titleSmall;
+    final lineHeight =
+        MediaQuery.textScalerOf(context).scale(nameStyle?.fontSize ?? 14) *
+        (nameStyle?.height ?? 1.4);
+    return SignalPressEffect(
+      enabled: onTap != null,
+      child: Stack(
+        key: const ValueKey('recovery-state-panel'),
+        children: [
+          ExcludeSemantics(
+            child: Padding(
+              padding: const EdgeInsets.only(top: hitPadding),
+              child: ChatGlass(
+                key: const ValueKey('agent-nameplate'),
+                shape: const StadiumBorder(),
+                blurWhileScrolling: true,
+                material: ChatGlassMaterial.clearRimReducedBlur,
+                child: Container(
+                  constraints: BoxConstraints(
+                    minHeight: max(34, lineHeight.ceilToDouble() + 14),
+                  ),
+                  padding: const EdgeInsets.fromLTRB(14, 9, 14, 5),
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text('星铃', style: nameStyle),
+                        if (reduced)
+                          ?suffix
+                        else
+                          AnimatedSwitcher(
+                            duration: AppMotion.standard,
                             switchInCurve: AppMotion.enter,
                             switchOutCurve: AppMotion.enter,
-                            child: Row(
-                              key: ValueKey(phase),
-                              children: [
-                                ExcludeSemantics(
-                                  child: SizedBox.square(
-                                    dimension: 18,
-                                    child: Center(child: indicator),
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                Expanded(
-                                  child: Text(
-                                    label,
-                                    style: TextStyle(
-                                      color: color,
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600,
-                                      height: 1.35,
-                                    ),
-                                  ),
-                                ),
-                                if (onTap != null &&
-                                    MediaQuery.textScalerOf(context).scale(12) <=
-                                        16) ...[
-                                  const SizedBox(width: 4),
-                                  SmartIcon(
-                                    LucideIcons.chevronRight,
-                                    size: 12,
-                                    color: AppPalette.of(context).muted,
-                                  ),
-                                ],
-                              ],
-                            ),
+                            transitionBuilder: _reveal,
+                            child: suffix,
                           ),
-                        ),
-                      ),
+                      ],
                     ),
                   ),
                 ),
               ),
             ),
           ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Compact status row under the floating header (not inside the header chrome).
-class ConsoleStatusStrip extends StatelessWidget {
-  const ConsoleStatusStrip({
-    super.key,
-    required this.presentation,
-    this.hostLabel,
-  });
-
-  final ConsolePresentation presentation;
-  final String? hostLabel;
-
-  static bool shouldShow(ConsolePresentation presentation) {
-    return presentation.phase == ConsolePhase.awaitingPermission;
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final toneColor = switch (presentation.tone) {
-      ConsoleTone.active => AppPalette.of(context).accentStrong,
-      ConsoleTone.warning => AppPalette.of(context).warning,
-      ConsoleTone.danger => AppPalette.of(context).danger,
-      ConsoleTone.neutral => AppPalette.of(context).muted,
-    };
-    final icon = switch (presentation.phase) {
-      ConsolePhase.offline => LucideIcons.unlink,
-      ConsolePhase.running || ConsolePhase.uploading => LucideIcons.loader,
-      ConsolePhase.awaitingPermission => LucideIcons.shield,
-      ConsolePhase.stopping || ConsolePhase.stopTimedOut => LucideIcons.square,
-      ConsolePhase.stopped => LucideIcons.circlePause,
-      ConsolePhase.failed => LucideIcons.circleAlert,
-      _ => LucideIcons.monitor,
-    };
-    final host = hostLabel?.trim();
-    final showHost =
-        host != null &&
-        host.isNotEmpty &&
-        (presentation.phase == ConsolePhase.offline ||
-            presentation.phase == ConsolePhase.failed);
-    final detail = showHost ? host : null;
-
-    return Semantics(
-      liveRegion: true,
-      label: detail == null
-          ? presentation.statusLabel
-          : '${presentation.statusLabel}，$detail',
-      child: Container(
-        key: const ValueKey('console-status-strip'),
-        width: double.infinity,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-        decoration: BoxDecoration(
-          color: AppPalette.of(context).surface,
-          borderRadius: BorderRadius.circular(AppRadii.control),
-          border: Border.all(color: AppPalette.of(context).line),
-        ),
-        child: Row(
-          children: [
-            SmartIcon(icon, size: AppIconSizes.inline, color: toneColor),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                presentation.statusLabel,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: toneColor,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600,
-                  height: 1.3,
-                ),
-              ),
+          Positioned.fill(
+            child: Semantics(
+              key: statusKey,
+              container: true,
+              excludeSemantics: true,
+              liveRegion: label != null,
+              button: onTap != null,
+              label: description,
+              hint: onTap == null ? null : semanticsHint,
+              onTap: onTap,
+              child: onTap == null
+                  ? null
+                  : Tooltip(
+                      message: '$description，$semanticsHint',
+                      child: Material(
+                        color: Colors.transparent,
+                        child: InkWell(
+                          onTap: onTap,
+                          customBorder: const StadiumBorder(),
+                        ),
+                      ),
+                    ),
             ),
-            if (detail != null) ...[
-              const SizedBox(width: 8),
-              Flexible(
-                child: Text(
-                  detail,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.right,
-                  style: TextStyle(
-                    color: AppPalette.of(context).muted,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                    height: 1.3,
-                  ),
-                ),
-              ),
-            ],
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -6969,7 +6717,7 @@ class _RecoveryStatePanelState extends State<RecoveryStatePanel> {
               title: '任务执行失败',
               detail: widget.failureDetail?.trim().isNotEmpty == true
                   ? widget.failureDetail!.trim()
-                  : '${widget.presentation.engine.displayName} 没有完成这次任务。请检查错误后重试。',
+                  : '星铃没有完成这次任务。请检查错误后重试。',
               evidence: '对话记录和工作区变更仍保留',
               icon: LucideIcons.circleAlert,
               actionLabel: widget.onEditPreviousPrompt == null
@@ -6994,14 +6742,13 @@ class _RecoveryStatePanelState extends State<RecoveryStatePanel> {
           };
     if (content == null) {
       return switch (widget.presentation.phase) {
-        ConsolePhase.running ||
-        ConsolePhase.uploading ||
-        ConsolePhase.awaitingPermission => _HeaderActivityPill(
-          key: const ValueKey('session-activity-pill'),
-          presentation: widget.presentation,
-          onTap: widget.onOpenWorkspace,
-        ),
-        _ => const SizedBox.shrink(),
+        ConsolePhase.running || ConsolePhase.uploading =>
+          _AgentNameplate.active(
+            context,
+            widget.presentation,
+            widget.onOpenWorkspace,
+          ),
+        _ => const _AgentNameplate(),
       };
     }
     final phaseKey = showCompletion
@@ -7028,10 +6775,8 @@ class _RecoveryStatePanelState extends State<RecoveryStatePanel> {
         ? '停止尚未确认，任务可能仍在运行'
         : content.title;
 
-    return _HeaderStatusPill(
-      key: const ValueKey('recovery-state-panel'),
+    return _AgentNameplate(
       statusKey: ValueKey('recovery-state-$phaseKey'),
-      phase: phaseKey,
       label: summary,
       color: toneColor,
       semanticsLabel: semanticsLabel,
@@ -7114,12 +6859,9 @@ Future<void> showSettingsSheet(
   BuildContext context,
   SavedSession? session,
   bool notificationsEnabled,
-  String? currentModel,
-  ClaudeModelPreference selectedModel,
   double readingFontScale,
   VoidCallback onReconnect,
   Future<bool> Function(bool) onNotificationsChanged,
-  Future<void> Function(ClaudeModelPreference) onModelChanged,
   Future<void> Function(double scale, {bool persist}) onReadingFontScaleChanged,
   VoidCallback onLogout, {
   VoidCallback? onOpenDevices,
@@ -7138,12 +6880,9 @@ Future<void> showSettingsSheet(
       SettingsSheet(
         session: session,
         notificationsEnabled: notificationsEnabled,
-        currentModel: currentModel,
-        selectedModel: selectedModel,
         readingFontScale: readingFontScale,
         onReconnect: onReconnect,
         onNotificationsChanged: onNotificationsChanged,
-        onModelChanged: onModelChanged,
         onReadingFontScaleChanged: onReadingFontScaleChanged,
         onLogout: onLogout,
         onOpenDevices: onOpenDevices,
@@ -7153,51 +6892,6 @@ Future<void> showSettingsSheet(
     ),
   );
   FocusManager.instance.primaryFocus?.unfocus();
-}
-
-Future<SessionEngine?> showSessionEnginePicker(
-  BuildContext context, {
-  SessionEngine selected = SessionEngine.claude,
-}) async {
-  FocusManager.instance.primaryFocus?.unfocus();
-  final engine = await showAppOptionPicker<SessionEngine>(
-    context,
-    requestFocus: false,
-    builder: (sheetContext) => Column(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const AppOptionSheetHeader(
-          title: '选择会话引擎',
-          detail: '每个会话独立保存引擎，创建后不可更改。',
-        ),
-        const SizedBox(height: 12),
-        for (final engine in SessionEngine.values)
-          AppOptionRow(
-            key: ValueKey('session-engine-${engine.wireName}'),
-            title: engine == SessionEngine.claude ? 'Claude Code' : 'Codex',
-            description: engine == SessionEngine.claude
-                ? '使用 Claude Code'
-                : '使用 Codex CLI',
-            selected: engine == selected,
-            leading: Padding(
-              key: ValueKey('session-engine-icon-${engine.wireName}'),
-              padding: const EdgeInsets.all(8),
-              child: Image.asset(
-                engine == SessionEngine.claude
-                    ? 'assets/brands/claude-mark.png'
-                    : 'assets/brands/openai-mark.png',
-                excludeFromSemantics: true,
-                filterQuality: FilterQuality.high,
-              ),
-            ),
-            onTap: () => Navigator.pop(sheetContext, engine),
-          ),
-      ],
-    ),
-  );
-  FocusManager.instance.primaryFocus?.unfocus();
-  return engine;
 }
 
 class _SettingsModalSurface extends StatelessWidget {
@@ -7255,12 +6949,9 @@ class SettingsSheet extends StatefulWidget {
     super.key,
     required this.session,
     required this.notificationsEnabled,
-    required this.currentModel,
-    required this.selectedModel,
     required this.readingFontScale,
     required this.onReconnect,
     required this.onNotificationsChanged,
-    required this.onModelChanged,
     required this.onReadingFontScaleChanged,
     required this.onLogout,
     this.onOpenDevices,
@@ -7269,12 +6960,9 @@ class SettingsSheet extends StatefulWidget {
 
   final SavedSession? session;
   final bool notificationsEnabled;
-  final String? currentModel;
-  final ClaudeModelPreference selectedModel;
   final double readingFontScale;
   final VoidCallback onReconnect;
   final Future<bool> Function(bool) onNotificationsChanged;
-  final Future<void> Function(ClaudeModelPreference) onModelChanged;
   final Future<void> Function(double scale, {bool persist})
   onReadingFontScaleChanged;
   final VoidCallback onLogout;
@@ -7287,11 +6975,9 @@ class SettingsSheet extends StatefulWidget {
 
 class _SettingsSheetState extends State<SettingsSheet> {
   late bool notificationsEnabled = widget.notificationsEnabled;
-  late ClaudeModelPreference selectedModel = widget.selectedModel;
   late double readingFontScale = widget.readingFontScale;
   late double persistedReadingFontScale = widget.readingFontScale;
   bool changingNotifications = false;
-  bool changingModel = false;
   bool savingReadingFontScale = false;
   bool changingAppearance = false;
   bool _showHostDetails = false;
@@ -7336,28 +7022,6 @@ class _SettingsSheetState extends State<SettingsSheet> {
     }
   }
 
-  Future<void> chooseModel() async {
-    if (changingModel) return;
-    final next = await showClaudeModelPicker(
-      context,
-      selected: selectedModel,
-      currentModel: widget.currentModel,
-    );
-    if (next == null || next == selectedModel || !mounted) return;
-    setState(() => changingModel = true);
-    try {
-      await widget.onModelChanged(next);
-      if (mounted) setState(() => selectedModel = next);
-    } catch (_) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('模型设置保存失败，请重试')));
-    } finally {
-      if (mounted) setState(() => changingModel = false);
-    }
-  }
-
   void previewReadingFontScale(double value) {
     final snapped = snapReadingFontScale(value);
     if ((snapped - readingFontScale).abs() < 0.001) return;
@@ -7396,12 +7060,6 @@ class _SettingsSheetState extends State<SettingsSheet> {
     final expanded = windowWidthClassOf(context) == WindowWidthClass.expanded;
     final appearance = AppearanceScope.maybeOf(context);
     final wallpaper = WallpaperScope.maybeOf(context);
-    final activeModel = widget.currentModel?.trim();
-    final modelValue = selectedModel != ClaudeModelPreference.followComputer
-        ? selectedModel.label
-        : (activeModel != null && activeModel.isNotEmpty
-              ? formatModelName(activeModel)
-              : '跟随电脑');
     final rawDir = widget.session?.workspaceDir?.trim();
     final rawWorkspace = widget.session?.workspaceName.trim();
     final hostSubtitle = (rawDir != null && rawDir.isNotEmpty)
@@ -7633,15 +7291,6 @@ class _SettingsSheetState extends State<SettingsSheet> {
               const SizedBox(height: 8),
               _SettingsGroupCard(
                 children: [
-                  _SettingsNavRow(
-                    key: const ValueKey('model-setting'),
-                    icon: PhosphorIconsRegular.slidersHorizontal,
-                    title: '默认模型',
-                    value: modelValue,
-                    loading: changingModel,
-                    onTap: changingModel ? null : chooseModel,
-                  ),
-                  const _SettingsDivider(),
                   ListTileTheme(
                     data: const ListTileThemeData(
                       minLeadingWidth: 22,
@@ -7697,7 +7346,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                           ),
                         ),
                         subtitle: Text(
-                          'Codex 提问、权限确认及任务完成、失败或停止时提醒',
+                          '星铃提问或任务完成、失败、停止时提醒',
                           style: TextStyle(
                             color: palette.muted,
                             fontSize: 11.5,
@@ -8183,7 +7832,6 @@ class _SettingsNavRow extends StatelessWidget {
     required this.title,
     this.value,
     this.trailingLeading,
-    this.loading = false,
     this.minHeight = 50,
     this.onTap,
   });
@@ -8192,7 +7840,6 @@ class _SettingsNavRow extends StatelessWidget {
   final String title;
   final String? value;
   final Widget? trailingLeading;
-  final bool loading;
   final double minHeight;
   final VoidCallback? onTap;
 
@@ -8235,38 +7882,31 @@ class _SettingsNavRow extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 10),
-                  if (loading)
-                    const SizedBox.square(
-                      dimension: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  else ...[
-                    if (trailingLeading != null) ...[
-                      trailingLeading!,
-                      const SizedBox(width: 6),
-                    ],
-                    if (value != null) ...[
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 148),
-                        child: Text(
-                          value!,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: palette.muted,
-                            fontSize: 13.5,
-                            height: 1.3,
-                          ),
+                  if (trailingLeading != null) ...[
+                    trailingLeading!,
+                    const SizedBox(width: 6),
+                  ],
+                  if (value != null) ...[
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 148),
+                      child: Text(
+                        value!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: palette.muted,
+                          fontSize: 13.5,
+                          height: 1.3,
                         ),
                       ),
-                      const SizedBox(width: 4),
-                    ],
-                    Icon(
-                      PhosphorIconsRegular.caretRight,
-                      size: 15,
-                      color: palette.muted,
                     ),
+                    const SizedBox(width: 4),
                   ],
+                  Icon(
+                    PhosphorIconsRegular.caretRight,
+                    size: 15,
+                    color: palette.muted,
+                  ),
                 ],
               ),
             ),
@@ -8375,36 +8015,6 @@ class _SettingsActionRow extends StatelessWidget {
   }
 }
 
-Future<ClaudeModelPreference?> showClaudeModelPicker(
-  BuildContext context, {
-  required ClaudeModelPreference selected,
-  String? currentModel,
-}) {
-  return showAppOptionPicker<ClaudeModelPreference>(
-    context,
-    lens: true,
-    scrollContent: false,
-    builder: (sheetContext) => ConversationOptionSheet<ClaudeModelPreference>(
-      title: '选择模型',
-      detail: '作用于后续消息',
-      selected: selected,
-      options: [
-        for (final preference in ClaudeModelPreference.values)
-          ConversationPickerOption(
-            value: preference,
-            id: 'model-option-${preference.wireName ?? 'follow'}',
-            title: preference.label,
-            description: modelPreferenceOptionDescription(
-              preference,
-              currentModel: currentModel,
-            ),
-            separate: preference == ClaudeModelPreference.followComputer,
-          ),
-      ],
-    ),
-  );
-}
-
 Future<String?> showCodexModelPicker(
   BuildContext context, {
   required String? selected,
@@ -8425,10 +8035,7 @@ Future<String?> showCodexModelPicker(
   );
 }
 
-Future<AttachmentSource?> showAttachmentSourceSheet(
-  BuildContext context, {
-  bool imagesOnly = false,
-}) {
+Future<AttachmentSource?> showAttachmentSourceSheet(BuildContext context) {
   return showAppOptionPicker<AttachmentSource>(
     context,
     builder: (context) => SafeArea(
@@ -8455,15 +8062,6 @@ Future<AttachmentSource?> showAttachmentSourceSheet(
               description: '从相册选择一张或多张图片',
               onTap: () => Navigator.pop(context, AttachmentSource.photos),
             ),
-            if (!imagesOnly)
-              AppOptionRow(
-                selected: false,
-                boxedLeading: false,
-                leading: const SmartIcon(LucideIcons.folderOpen),
-                title: '选择文件',
-                description: '发送代码、日志、文档或压缩包',
-                onTap: () => Navigator.pop(context, AttachmentSource.files),
-              ),
           ],
         ),
       ),
@@ -8516,8 +8114,7 @@ class TranscriptView extends StatefulWidget {
     this.loading = false,
     this.running = false,
     this.runStartedAt,
-    required this.pendingPermissions,
-    required this.respondingPermissionIds,
+    this.pendingQuestionId,
     required this.connected,
     this.offline = false,
     this.topPadding = 8,
@@ -8527,8 +8124,6 @@ class TranscriptView extends StatefulWidget {
     this.workspaceChangeEcho,
     required this.onFillPrompt,
     required this.onReconnect,
-    required this.onPermissionAllow,
-    required this.onPermissionDeny,
     this.onJumpHandled,
     this.onOpenWorkspaceChanges,
     this.onRetryReply,
@@ -8548,8 +8143,7 @@ class TranscriptView extends StatefulWidget {
   final bool loading;
   final bool running;
   final DateTime? runStartedAt;
-  final List<RemotePermissionRequest> pendingPermissions;
-  final Set<String> respondingPermissionIds;
+  final String? pendingQuestionId;
   final bool connected;
   final bool offline;
   final double topPadding;
@@ -8559,8 +8153,6 @@ class TranscriptView extends StatefulWidget {
   final WorkspaceChangeEcho? workspaceChangeEcho;
   final ValueChanged<String> onFillPrompt;
   final VoidCallback onReconnect;
-  final ValueChanged<RemotePermissionRequest> onPermissionAllow;
-  final ValueChanged<RemotePermissionRequest> onPermissionDeny;
   final ValueChanged<TranscriptJumpRequest>? onJumpHandled;
   final ValueChanged<String?>? onOpenWorkspaceChanges;
   final Future<void> Function(TranscriptMessage)? onRetryReply;
@@ -9675,7 +9267,7 @@ class _TranscriptViewState extends State<TranscriptView>
   Widget build(BuildContext context) {
     scheduleReturnToLatestUpdate(fromBuild: true);
     scheduleTickUpdate(fromBuild: true);
-    if (widget.messages.isEmpty && widget.pendingPermissions.isEmpty) {
+    if (widget.messages.isEmpty) {
       scheduleJump();
       if (!widget.connected || widget.loading) return const SizedBox.expand();
       final workspaceName = widget.session?.workspaceName;
@@ -9776,6 +9368,10 @@ class _TranscriptViewState extends State<TranscriptView>
             : null);
     final displayRows = <Object>[];
     for (final item in groupedRows) {
+      if (widget.pendingQuestionId != null && item is _VisibleTranscriptRow &&
+          item.message.messageId == widget.pendingQuestionId && item.rawIndex != revealRawIndex) {
+        continue;
+      }
       displayRows.add(item);
       if (item is _ProcessGroupRow &&
           usesLazyProcessRows(item, revealRawIndex: revealRawIndex)) {
@@ -9794,10 +9390,7 @@ class _TranscriptViewState extends State<TranscriptView>
         if (liveThought != null) displayRows.add((item, liveThought));
       }
     }
-    final itemCount =
-        displayRows.length +
-        widget.pendingPermissions.length +
-        (echo == null ? 0 : 1);
+    final itemCount = displayRows.length + (echo == null ? 0 : 1);
     final earlierCount = displayRows.takeWhile((item) {
       final index = switch (item) {
         _ProcessGroupRow group => group.rawIndex,
@@ -9809,14 +9402,9 @@ class _TranscriptViewState extends State<TranscriptView>
     }).length;
     Object itemAt(int index) {
       if (index < displayRows.length) return displayRows[index];
-      final permissionIndex = index - displayRows.length;
-      if (permissionIndex < widget.pendingPermissions.length) {
-        return widget.pendingPermissions[permissionIndex];
-      }
       return echo!;
     }
 
-    final workspaceDir = widget.session?.workspaceDir;
     Widget buildRow(BuildContext context, int index) {
       final item = itemAt(index);
       Widget row;
@@ -9955,35 +9543,11 @@ class _TranscriptViewState extends State<TranscriptView>
             child: row,
           );
         }
-      } else if (item is WorkspaceChangeEcho) {
+      } else {
         row = WorkspaceChangeEchoChip(
           key: const ValueKey('workspace-change-echo'),
-          echo: item,
+          echo: item as WorkspaceChangeEcho,
           onTap: widget.onOpenWorkspaceChanges!,
-        );
-      } else {
-        final request = item as RemotePermissionRequest;
-        row = PermissionRequestCard(
-          key: ValueKey('perm-${request.requestId}'),
-          request: request,
-          responding: widget.respondingPermissionIds.contains(
-            request.requestId,
-          ),
-          connected: widget.connected,
-          workspaceDir: workspaceDir,
-          onAllow: () => widget.onPermissionAllow(request),
-          onDeny: () => widget.onPermissionDeny(request),
-        );
-        final fresh = widget.motion?.takePermission(request.requestId) ?? false;
-        row = SignalEntrance(
-          key: ValueKey('permission-entrance-${request.requestId}'),
-          animate:
-              fresh &&
-              followingBottom &&
-              widget.jumpRequest == null &&
-              widget.connected,
-          distance: 4,
-          child: row,
         );
       }
       final process = switch (item) {
@@ -10204,292 +9768,6 @@ class _TranscriptViewState extends State<TranscriptView>
             ),
           ),
       ],
-    );
-  }
-}
-
-class PermissionRequestCard extends StatelessWidget {
-  const PermissionRequestCard({
-    super.key,
-    required this.request,
-    required this.responding,
-    required this.connected,
-    this.workspaceDir,
-    required this.onAllow,
-    required this.onDeny,
-  });
-
-  final RemotePermissionRequest request;
-  final bool responding;
-  final bool connected;
-  final String? workspaceDir;
-  final VoidCallback onAllow;
-  final VoidCallback onDeny;
-
-  String get _headline {
-    final tool = (request.displayName ?? request.toolName).trim();
-    final lower = request.toolName.toLowerCase();
-    if (lower.contains('bash') || lower.contains('shell')) {
-      return '允许 Claude 运行命令？';
-    }
-    if (lower.contains('write') || lower.contains('edit')) {
-      return '允许 Claude 修改文件？';
-    }
-    if (tool.isEmpty) return '允许 Claude 使用工具？';
-    return '允许 Claude 使用 $tool？';
-  }
-
-  String get _impactLabel {
-    final tool = request.toolName.toLowerCase();
-    if (tool.contains('write') || tool.contains('edit')) {
-      return '可能写入或覆盖工作区文件';
-    }
-    if (tool.contains('bash') || tool.contains('shell')) {
-      return '可能在桌面主机执行命令';
-    }
-    if (tool.contains('read') ||
-        tool.contains('glob') ||
-        tool.contains('grep')) {
-      return '可能读取工作区内容';
-    }
-    return '按工具说明执行一次性操作';
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final enabled = connected && !responding;
-    final riskTone = permissionRiskTone(
-      request.toolName,
-      AppPalette.of(context),
-    );
-    final summary = request.detail?.trim().isNotEmpty == true
-        ? request.detail!.trim()
-        : (request.description?.trim().isNotEmpty == true
-              ? request.description!.trim()
-              : (request.displayName ?? request.toolName));
-    final reason = request.decisionReason?.trim();
-    final description = request.description?.trim();
-
-    return Container(
-      key: ValueKey('permission-request-${request.requestId}'),
-      width: double.infinity,
-      decoration: BoxDecoration(
-        color: AppPalette.of(context).surfaceElevated,
-        borderRadius: BorderRadius.circular(AppRadii.surface),
-        border: Border.all(color: AppPalette.of(context).line),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 14),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  width: AppSizes.iconControl,
-                  height: AppSizes.iconControl,
-                  decoration: BoxDecoration(
-                    color: AppPalette.of(context).control,
-                    borderRadius: BorderRadius.circular(AppRadii.control),
-                  ),
-                  alignment: Alignment.center,
-                  child: SmartIcon(
-                    LucideIcons.shield,
-                    size: AppIconSizes.control,
-                    color: riskTone,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    _headline,
-                    style: TextStyle(
-                      fontSize: 18,
-                      height: 1.25,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: -0.28,
-                      color: AppPalette.of(context).ink,
-                    ),
-                  ),
-                ),
-                if (responding)
-                  const SizedBox.square(
-                    dimension: 18,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  ),
-              ],
-            ),
-            const SizedBox(height: 14),
-            _PermissionSectionLabel('命令或工具'),
-            const SizedBox(height: 6),
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: BoxDecoration(
-                color: AppPalette.of(context).control,
-                borderRadius: BorderRadius.circular(AppRadii.compact),
-                border: Border.all(color: AppPalette.of(context).line),
-              ),
-              child: WorkspacePathText(
-                summary,
-                selectable: false,
-                style: TextStyle(
-                  color: AppPalette.of(context).ink,
-                  fontFamily: request.detail == null
-                      ? AppTypography.fontFamily
-                      : AppTypography.codeFontFamily,
-                  fontFamilyFallback: request.detail == null
-                      ? AppTypography.fontFamilyFallback
-                      : AppTypography.codeFontFamilyFallback,
-                  fontSize: request.detail == null ? 14 : 12,
-                  height: 1.45,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-            if (description != null &&
-                description.isNotEmpty &&
-                description != summary) ...[
-              const SizedBox(height: 10),
-              Text(
-                description,
-                style: TextStyle(
-                  color: AppPalette.of(context).muted,
-                  fontSize: 13,
-                  height: 1.45,
-                ),
-              ),
-            ],
-            const SizedBox(height: 14),
-            _PermissionSectionLabel('工作目录'),
-            const SizedBox(height: 6),
-            Text(
-              () {
-                final path = workspaceDir?.trim();
-                if (path != null && path.isNotEmpty) return path;
-                return '以桌面主机当前工作区为准（路径暂不可用）';
-              }(),
-              style: TextStyle(
-                color: workspaceDir?.trim().isNotEmpty == true
-                    ? AppPalette.of(context).ink
-                    : AppPalette.of(context).muted,
-                fontFamily: workspaceDir?.trim().isNotEmpty == true
-                    ? AppTypography.codeFontFamily
-                    : AppTypography.fontFamily,
-                fontFamilyFallback: workspaceDir?.trim().isNotEmpty == true
-                    ? AppTypography.codeFontFamilyFallback
-                    : AppTypography.fontFamilyFallback,
-                fontSize: workspaceDir?.trim().isNotEmpty == true ? 12 : 13,
-                height: 1.45,
-              ),
-            ),
-            const SizedBox(height: 14),
-            _PermissionSectionLabel('权限与影响'),
-            const SizedBox(height: 6),
-            Text(
-              _impactLabel,
-              style: TextStyle(
-                color: riskTone,
-                fontSize: 13,
-                height: 1.45,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            if (reason != null && reason.isNotEmpty) ...[
-              const SizedBox(height: 6),
-              Text(
-                reason,
-                style: TextStyle(
-                  color: AppPalette.of(context).muted,
-                  fontSize: 12,
-                  height: 1.4,
-                ),
-              ),
-            ],
-            const SizedBox(height: 16),
-            SizedBox(
-              height: 52,
-              child: SignalPressEffect(
-                enabled: enabled,
-                scaleOnPress: false,
-                child: FilledButton(
-                  onPressed: enabled ? onAllow : null,
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppPalette.of(context).cta,
-                    foregroundColor: AppPalette.of(context).onCta,
-                    disabledBackgroundColor: AppPalette.of(context).control,
-                    disabledForegroundColor: AppPalette.of(context).inactive,
-                    minimumSize: const Size.fromHeight(52),
-                  ),
-                  child: const Text('仅本次允许'),
-                ),
-              ),
-            ),
-            const SizedBox(height: 8),
-            SizedBox(
-              height: 48,
-              child: SignalPressEffect(
-                enabled: enabled,
-                scaleOnPress: false,
-                child: OutlinedButton(
-                  onPressed: enabled ? onDeny : null,
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: AppPalette.of(context).ink,
-                    backgroundColor: AppPalette.of(context).surface,
-                    side: BorderSide(color: AppPalette.of(context).lineStrong),
-                    minimumSize: const Size.fromHeight(48),
-                  ),
-                  child: const Text('拒绝并返回'),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-/// Shared risk semantics for permission requests. Command execution and
-/// file mutation can change the desktop host, so they carry danger weight;
-/// read-only tools stay calm. Matches the card's impact copy (_impactLabel).
-Color permissionRiskTone(
-  String toolName, [
-  AppPalette colors = AppPalette.light,
-]) {
-  final tool = toolName.toLowerCase();
-  final mutating =
-      tool.contains('write') ||
-      tool.contains('edit') ||
-      tool.contains('bash') ||
-      tool.contains('shell') ||
-      tool.contains('command');
-  if (mutating) return colors.danger;
-  final reading =
-      tool.contains('read') ||
-      tool.contains('glob') ||
-      tool.contains('grep') ||
-      tool.contains('search') ||
-      tool.contains('list');
-  return reading ? colors.warning : colors.accentStrong;
-}
-
-class _PermissionSectionLabel extends StatelessWidget {
-  const _PermissionSectionLabel(this.text);
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    return Text(
-      text,
-      style: TextStyle(
-        color: AppPalette.of(context).muted,
-        fontSize: 12,
-        fontWeight: FontWeight.w600,
-        height: 1.3,
-      ),
     );
   }
 }
@@ -11675,7 +10953,6 @@ class _SystemNotice extends StatelessWidget {
       '未连接，无法发送停止指令' => ('电脑端未连接', LucideIcons.wifiOff, palette.warning),
       '正在连接电脑端，请稍后再试' => ('正在连接电脑端', LucideIcons.refreshCw, palette.muted),
       '发送失败，正在自动重连' => ('消息未发送', LucideIcons.circleAlert, palette.warning),
-      '审批发送失败，正在自动重连' => ('审批未发送', LucideIcons.circleAlert, palette.warning),
       '停止指令发送失败，正在自动重连' => (
         '停止指令未发送',
         LucideIcons.circleAlert,
@@ -11845,7 +11122,7 @@ class MessageBlock extends StatelessWidget {
       final plainText = parts.whereType<String>().join('\n\n');
       return Semantics(
         container: true,
-        label: secondary ? '处理过程' : '助手回复',
+        label: secondary ? '处理过程' : '星铃的回复',
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
@@ -12585,13 +11862,10 @@ Map<String, Object> buildPromptMessage({
   required String promptId,
   required String text,
   required Iterable<String> attachmentIds,
-  required PermissionMode permissionMode,
   required String sessionId,
-  required ClaudeModelPreference model,
   String? codexModel,
   CodexSpeedPreference codexSpeed = CodexSpeedPreference.followComputer,
-  ClaudeEffortPreference effort = ClaudeEffortPreference.automatic,
-  SessionEngine engine = SessionEngine.claude,
+  CodexEffortPreference effort = CodexEffortPreference.automatic,
   CodexSandboxMode codexSandboxMode = CodexSandboxMode.dangerFullAccess,
 }) {
   final attachments = attachmentIds.toList(growable: false);
@@ -12600,18 +11874,11 @@ Map<String, Object> buildPromptMessage({
     'promptId': promptId,
     'text': text,
     if (attachments.isNotEmpty) 'attachmentIds': attachments,
-    'engine': engine.wireName,
-    if (engine == SessionEngine.claude)
-      'permissionMode': permissionMode.wireName,
-    if (engine == SessionEngine.codex) 'sandboxMode': codexSandboxMode.wireName,
+    'engine': 'codex',
+    'sandboxMode': codexSandboxMode.wireName,
     'sessionId': sessionId,
-    if (engine == SessionEngine.claude && model.wireName != null)
-      'model': model.wireName!,
-    if (engine == SessionEngine.codex &&
-        normalizeCodexModel(codexModel) != null)
-      'model': normalizeCodexModel(codexModel)!,
-    if (engine == SessionEngine.codex && codexSpeed.wireName != null)
-      'serviceTier': codexSpeed.wireName!,
+    'model': ?normalizeCodexModel(codexModel),
+    'serviceTier': ?codexSpeed.wireName,
     'effort': effort.wireName,
   };
 }
@@ -13199,21 +12466,16 @@ class PromptBar extends StatelessWidget {
     this.uploading = false,
     required this.connected,
     required this.offline,
-    required this.permissionMode,
-    required this.allowBypassPermissions,
     this.modelName,
     this.contextWindow,
     this.remainingContext,
-    this.engine = SessionEngine.claude,
     this.codexSandboxMode = CodexSandboxMode.dangerFullAccess,
     this.codexSandboxModes = CodexSandboxMode.supportedModes,
-    this.selectedModel = ClaudeModelPreference.followComputer,
     this.selectedCodexModel,
     this.selectedCodexSpeed = CodexSpeedPreference.followComputer,
-    this.selectedEffort = ClaudeEffortPreference.automatic,
+    this.selectedEffort = CodexEffortPreference.automatic,
     this.presentation,
     this.suggestionMaxHeight = 328,
-    required this.onPermissionModeSelected,
     this.onCodexSandboxModeSelected,
     required this.onCommandSelected,
     this.onAddAttachment,
@@ -13240,27 +12502,22 @@ class PromptBar extends StatelessWidget {
   final bool uploading;
   final bool connected;
   final bool offline;
-  final PermissionMode permissionMode;
-  final bool allowBypassPermissions;
   final String? modelName;
   final int? contextWindow;
   final int? remainingContext;
-  final SessionEngine engine;
   final CodexSandboxMode codexSandboxMode;
   final List<CodexSandboxMode> codexSandboxModes;
-  final ClaudeModelPreference selectedModel;
   final String? selectedCodexModel;
   final CodexSpeedPreference selectedCodexSpeed;
-  final ClaudeEffortPreference selectedEffort;
+  final CodexEffortPreference selectedEffort;
   final ConsolePresentation? presentation;
   final double suggestionMaxHeight;
-  final ValueChanged<PermissionMode> onPermissionModeSelected;
   final ValueChanged<CodexSandboxMode>? onCodexSandboxModeSelected;
   final ValueChanged<String> onCommandSelected;
   final VoidCallback? onAddAttachment;
   final ValueChanged<AttachmentDraft>? onRemoveAttachment;
   final ValueChanged<BuildContext>? onModelPressed;
-  final ValueChanged<ClaudeEffortPreference>? onEffortSelected;
+  final ValueChanged<CodexEffortPreference>? onEffortSelected;
   final VoidCallback onReconnect;
   final VoidCallback onSend;
   final VoidCallback onStop;
@@ -13285,7 +12542,6 @@ class PromptBar extends StatelessWidget {
           running: running,
           stopping: stopping,
           uploading: uploading,
-          engine: engine,
         );
     if (console.showsReconnect) {
       return Semantics(
@@ -13392,7 +12648,6 @@ class PromptBar extends StatelessWidget {
                           child: CommandSuggestions(
                             commands: filterCommands(commands, query),
                             commandEntries: commandEntries,
-                            engine: engine,
                             query: query,
                             loading: commandsLoading,
                             failed: commandsFailed,
@@ -13492,7 +12747,6 @@ class PromptBar extends StatelessWidget {
                                 textScale > 1.3;
                             final compactFastModel =
                                 compactFloor &&
-                                engine == SessionEngine.codex &&
                                 selectedCodexSpeed == CodexSpeedPreference.fast;
                             final showContextWhileQueueing =
                                 floorConstraints.maxWidth >= 340 &&
@@ -13532,9 +12786,7 @@ class PromptBar extends StatelessWidget {
                                           ),
                                           Flexible(
                                             child: _ComposerModelButton(
-                                              engine: engine,
                                               modelName: modelName,
-                                              selectedModel: selectedModel,
                                               selectedCodexModel:
                                                   selectedCodexModel,
                                               selectedCodexSpeed:
@@ -13555,44 +12807,31 @@ class PromptBar extends StatelessWidget {
                                                   onSelected: onEffortSelected!,
                                                 ),
                                           ),
-                                          if (engine == SessionEngine.codex)
-                                            _ComposerPermissionButton(
-                                              sandboxMode: codexSandboxMode,
-                                              compact: compactFloor,
-                                              enabled:
-                                                  console.canCompose &&
-                                                  onCodexSandboxModeSelected !=
-                                                      null,
-                                              onPressed: (anchorContext) =>
-                                                  showCodexSandboxModePicker(
-                                                    anchorContext,
-                                                    selected: codexSandboxMode,
-                                                    modes: codexSandboxModes,
-                                                    onSelected:
-                                                        onCodexSandboxModeSelected!,
-                                                  ),
-                                            )
-                                          else
-                                            _ComposerPermissionButton(
-                                              mode: permissionMode,
-                                              compact: compactFloor,
-                                              enabled: console.canCompose,
-                                              onPressed: (anchorContext) =>
-                                                  showPermissionModePicker(
-                                                    anchorContext,
-                                                    selected: permissionMode,
-                                                    allowBypassPermissions:
-                                                        allowBypassPermissions,
-                                                    onSelected:
-                                                        onPermissionModeSelected,
-                                                  ),
-                                            ),
+                                          _ComposerPermissionButton(
+                                            sandboxMode: codexSandboxMode,
+                                            compact: compactFloor,
+                                            enabled:
+                                                console.canCompose &&
+                                                onCodexSandboxModeSelected !=
+                                                    null,
+                                            onPressed: (anchorContext) =>
+                                                showCodexSandboxModePicker(
+                                                  anchorContext,
+                                                  selected: codexSandboxMode,
+                                                  modes: codexSandboxModes,
+                                                  onSelected:
+                                                      onCodexSandboxModeSelected!,
+                                                ),
+                                          ),
                                         ],
                                       ),
                                     ),
                                   ),
                                 ),
-                                _ValueListenableSelector<TextEditingValue, bool>(
+                                _ValueListenableSelector<
+                                  TextEditingValue,
+                                  bool
+                                >(
                                   valueListenable: controller,
                                   selector: (value) =>
                                       value.text.trim().isNotEmpty,
@@ -14020,26 +13259,24 @@ class _ComposerEffortButton extends StatelessWidget {
     required this.onPressed,
   });
 
-  final ClaudeEffortPreference effort;
+  final CodexEffortPreference effort;
   final bool enabled;
   final VoidCallback onPressed;
 
   bool get _elevated =>
-      effort == ClaudeEffortPreference.high ||
-      effort == ClaudeEffortPreference.xhigh ||
-      effort == ClaudeEffortPreference.max;
+      effort == CodexEffortPreference.high ||
+      effort == CodexEffortPreference.xhigh;
 
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final activeTint = enabled && _elevated;
     final icon = switch (effort) {
-      ClaudeEffortPreference.automatic => PhosphorIconsRegular.sparkle,
-      ClaudeEffortPreference.low ||
-      ClaudeEffortPreference.medium => PhosphorIconsDuotone.sparkle,
-      ClaudeEffortPreference.high ||
-      ClaudeEffortPreference.xhigh ||
-      ClaudeEffortPreference.max => PhosphorIconsFill.sparkle,
+      CodexEffortPreference.automatic => PhosphorIconsRegular.sparkle,
+      CodexEffortPreference.low ||
+      CodexEffortPreference.medium => PhosphorIconsDuotone.sparkle,
+      CodexEffortPreference.high ||
+      CodexEffortPreference.xhigh => PhosphorIconsFill.sparkle,
     };
     final ink = !enabled
         ? palette.inactive
@@ -14070,18 +13307,14 @@ class _ComposerEffortButton extends StatelessWidget {
 
 class _ComposerModelButton extends StatelessWidget {
   const _ComposerModelButton({
-    required this.engine,
     required this.modelName,
-    required this.selectedModel,
     this.selectedCodexModel,
     required this.selectedCodexSpeed,
     required this.compact,
     this.onPressed,
   });
 
-  final SessionEngine engine;
   final String? modelName;
-  final ClaudeModelPreference selectedModel;
   final String? selectedCodexModel;
   final CodexSpeedPreference selectedCodexSpeed;
   final bool compact;
@@ -14091,28 +13324,13 @@ class _ComposerModelButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
     final enabled = onPressed != null;
-    final showFast =
-        engine == SessionEngine.codex &&
-        selectedCodexSpeed == CodexSpeedPreference.fast;
+    final showFast = selectedCodexSpeed == CodexSpeedPreference.fast;
     final ink = enabled ? palette.composerControlInk : palette.inactive;
-    final fullLabel = engine == SessionEngine.codex
-        ? selectedCodexModel != null
-              ? formatModelName(selectedCodexModel!)
-              : modelName == null
-              ? 'Codex'
-              : formatModelName(modelName!)
-        : selectedModel == ClaudeModelPreference.followComputer
-        ? modelName == null
-              ? 'Claude'
-              : formatModelName(modelName!)
-        : selectedModel.label;
+    final model = selectedCodexModel ?? modelName;
+    final fullLabel = model == null ? 'Codex' : formatModelName(model);
     final compactLabel = formatComposerModelLabel(
-      engine: engine,
       modelName: modelName,
       selectedCodexModel: selectedCodexModel,
-      selectedClaudeLabel: selectedModel == ClaudeModelPreference.followComputer
-          ? null
-          : selectedModel.label,
     );
     return Builder(
       builder: (buttonContext) => _ComposerWellPillButton(
@@ -14155,15 +13373,13 @@ class _ComposerModelButton extends StatelessWidget {
 
 class _ComposerPermissionButton extends StatelessWidget {
   const _ComposerPermissionButton({
-    this.mode,
-    this.sandboxMode,
+    required this.sandboxMode,
     this.compact = false,
     required this.enabled,
     required this.onPressed,
   });
 
-  final PermissionMode? mode;
-  final CodexSandboxMode? sandboxMode;
+  final CodexSandboxMode sandboxMode;
   final bool compact;
   final bool enabled;
   final ValueChanged<BuildContext> onPressed;
@@ -14171,23 +13387,15 @@ class _ComposerPermissionButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = AppPalette.of(context);
-    final danger =
-        mode == PermissionMode.bypassPermissions ||
-        sandboxMode == CodexSandboxMode.dangerFullAccess;
-    final planOrReadOnly =
-        mode == PermissionMode.plan ||
-        sandboxMode == CodexSandboxMode.readOnly;
-    final icon = sandboxMode?.icon ?? mode?.icon ?? PhosphorIconsRegular.shieldCheck;
+    final danger = sandboxMode == CodexSandboxMode.dangerFullAccess;
+    final planOrReadOnly = sandboxMode == CodexSandboxMode.readOnly;
+    final icon = sandboxMode.icon;
     final shortLabel = switch (sandboxMode) {
       CodexSandboxMode.readOnly => '只读',
       CodexSandboxMode.dangerFullAccess => '完全',
-      CodexSandboxMode.workspaceWrite || null => switch (mode) {
-        PermissionMode.plan => '规划',
-        PermissionMode.bypassPermissions => '跳过',
-        _ => null,
-      },
+      CodexSandboxMode.workspaceWrite => null,
     };
-    final label = sandboxMode?.label ?? mode?.label ?? '权限';
+    final label = sandboxMode.label;
     final ink = !enabled
         ? palette.inactive
         : danger
@@ -14470,92 +13678,12 @@ class PendingAttachmentStrip extends StatelessWidget {
   }
 }
 
-extension PermissionModePresentation on PermissionMode {
-  String get label => switch (this) {
-    PermissionMode.manual => '询问权限',
-    PermissionMode.acceptEdits => '自动编辑',
-    PermissionMode.auto => '自动判断',
-    PermissionMode.dontAsk => '不询问',
-    PermissionMode.plan => '规划模式',
-    PermissionMode.bypassPermissions => '跳过权限',
-  };
-
-  String get description => switch (this) {
-    PermissionMode.manual => '需要授权时在手机上确认',
-    PermissionMode.acceptEdits => '自动允许文件编辑，其他操作仍询问',
-    PermissionMode.auto => '交给 Claude Code 判断权限',
-    PermissionMode.dontAsk => '未预先允许的操作直接拒绝',
-    PermissionMode.plan => '只分析和规划，不执行修改',
-    PermissionMode.bypassPermissions => '当前对话跳过全部权限检查',
-  };
-
-  IconData get icon => switch (this) {
-    PermissionMode.manual => PhosphorIconsRegular.shieldCheck,
-    PermissionMode.acceptEdits => PhosphorIconsRegular.pencilSimpleLine,
-    PermissionMode.auto => PhosphorIconsRegular.shield,
-    PermissionMode.dontAsk => PhosphorIconsRegular.prohibit,
-    PermissionMode.plan => PhosphorIconsRegular.compass,
-    PermissionMode.bypassPermissions => PhosphorIconsFill.shieldWarning,
-  };
-}
-
 extension CodexSandboxModePresentation on CodexSandboxMode {
   IconData get icon => switch (this) {
     CodexSandboxMode.readOnly => PhosphorIconsRegular.eye,
     CodexSandboxMode.workspaceWrite => PhosphorIconsRegular.pencilSimpleLine,
     CodexSandboxMode.dangerFullAccess => PhosphorIconsFill.shieldWarning,
   };
-}
-
-Future<void> showPermissionModePicker(
-  BuildContext context, {
-  required PermissionMode selected,
-  required bool allowBypassPermissions,
-  required ValueChanged<PermissionMode> onSelected,
-}) async {
-  final mode = await showAppOptionPicker<PermissionMode>(
-    context,
-    lens: true,
-    scrollContent: false,
-    builder: (sheetContext) => ConversationOptionSheet<PermissionMode>(
-      title: 'Claude Code 权限模式',
-      detail: '当前对话',
-      selected: selected,
-      options: [
-        for (final item in PermissionMode.values)
-          ConversationPickerOption(
-            value: item,
-            id: 'permission-mode-${item.wireName}',
-            title: item.label,
-            description:
-                item == PermissionMode.bypassPermissions &&
-                    !allowBypassPermissions
-                ? '电脑端尚未允许跳过权限检查'
-                : item.description,
-            separate: item == PermissionMode.bypassPermissions,
-            enabled:
-                item != PermissionMode.bypassPermissions ||
-                allowBypassPermissions,
-            danger: item == PermissionMode.bypassPermissions,
-            plan: item == PermissionMode.plan,
-            icon: item.icon,
-            confirmation: item == PermissionMode.bypassPermissions &&
-                    allowBypassPermissions
-                ? const ConversationPickerConfirmation(
-                    title: '跳过当前对话的全部权限检查',
-                    description:
-                        'Claude Code 将能直接修改文件和执行命令。此设置仅作用于当前对话，切换或新建对话后不会沿用。',
-                    scope: '仅作用于当前对话',
-                    action: '按住开启',
-                  )
-                : null,
-          ),
-      ],
-    ),
-  );
-
-  if (mode == null || !context.mounted) return;
-  onSelected(mode);
 }
 
 Future<void> showCodexSandboxModePicker(
@@ -14689,7 +13817,6 @@ class CommandSuggestions extends StatelessWidget {
     super.key,
     required this.commands,
     this.commandEntries = const {},
-    this.engine = SessionEngine.claude,
     required this.loading,
     this.query = '',
     this.failed = false,
@@ -14700,7 +13827,6 @@ class CommandSuggestions extends StatelessWidget {
 
   final List<String> commands;
   final Map<String, CommandCatalogEntry> commandEntries;
-  final SessionEngine engine;
   final bool loading;
   final String query;
   final bool failed;
@@ -14771,7 +13897,7 @@ class CommandSuggestions extends StatelessWidget {
                       ),
                       const SizedBox(width: 5),
                       Text(
-                        engine == SessionEngine.codex ? 'Codex' : 'Claude',
+                        'Codex',
                         style: TextStyle(color: palette.muted, fontSize: 11.5),
                       ),
                       if (onRefresh != null)
@@ -15671,7 +14797,7 @@ Future<bool?> confirmSessionDelete(
       title: const Text('删除会话？'),
       content: Text(
         '将永久删除 CC Remote 中「$title」的消息记录与附件，无法恢复。电脑上原生客户端的历史记录会保留。'
-        '${lastSession ? '\n\n这是项目中最后一个未归档会话，删除后会自动创建一个同引擎的空白会话。' : ''}',
+        '${lastSession ? '\n\n这是项目中最后一个未归档会话，删除后会自动创建一个空白 Codex 会话。' : ''}',
       ),
       actions: [
         TextButton(
@@ -15856,9 +14982,7 @@ void mergeRemoteActivity(
 ) {
   if (activity.kind == ActivityKind.summary) return;
 
-  final start =
-      messages.lastIndexWhere((message) => message.role == MessageRole.user) +
-      1;
+  final start = messages.lastIndexWhere((message) => message.startsTurn) + 1;
 
   if (activity.kind == ActivityKind.tool &&
       activity.state == ActivityState.running) {
@@ -15899,9 +15023,7 @@ void mergeRemoteActivity(
 }
 
 void removeCurrentTurnActivities(List<TranscriptMessage> messages) {
-  final start =
-      messages.lastIndexWhere((message) => message.role == MessageRole.user) +
-      1;
+  final start = messages.lastIndexWhere((message) => message.startsTurn) + 1;
   finishRunningActivities(messages, ActivityState.done, start: start);
 }
 

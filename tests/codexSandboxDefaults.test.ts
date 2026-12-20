@@ -24,7 +24,7 @@ for (const mode of ['read-only', 'workspace-write', 'danger-full-access'] as Cod
       const path = join(dir, 'transcript.json');
       try {
         const state = await createTranscriptState(path);
-        state.beginPrompt('inspect project', 'manual', [], mode);
+        state.beginPrompt('inspect project', [], mode);
         state.appendText('inspected');
         if (ending === 'done') await state.finishDone();
         if (ending === 'stopped') await state.finishStopped();

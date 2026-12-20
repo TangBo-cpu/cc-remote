@@ -1,5 +1,4 @@
 import 'package:cc_remote/chat_surfaces.dart';
-import 'package:cc_remote/data/permission_mode.dart';
 import 'package:cc_remote/data/remote_models.dart';
 import 'package:cc_remote/main.dart';
 import 'package:cc_remote/signal_console_theme.dart';
@@ -19,6 +18,7 @@ void main() {
     final controller = TextEditingController();
     addTearDown(controller.dispose);
     var sessionOpens = 0;
+    var newConversations = 0;
 
     for (final dark in [false, true]) {
       await tester.pumpWidget(
@@ -51,21 +51,14 @@ void main() {
                   ),
                 ],
                 commands: const [],
-                permissionMode: PermissionMode.manual,
-                allowBypassPermissions: false,
-                pendingPermissions: const [],
-                respondingPermissionIds: const {},
                 promptController: controller,
                 onFillPrompt: (_) {},
                 onReconnect: () {},
                 onOpenSettings: () {},
                 onOpenModelPicker: (_) {},
-                onNewConversation: () {},
+                onNewConversation: () => newConversations++,
                 onOpenSessions: () => sessionOpens++,
                 onOpenWorkspace: () {},
-                onPermissionModeSelected: (_) {},
-                onPermissionAllow: (_) {},
-                onPermissionDeny: (_) {},
                 onSend: () {},
                 onStop: () {},
               ),
@@ -76,6 +69,21 @@ void main() {
       await tester.pumpAndSettle();
 
       final header = find.byType(ConnectionHeader);
+      final avatar = find.image(const AssetImage('assets/agent_avatar.png'));
+      expect(tester.getCenter(avatar).dx, 216);
+      expect(tester.getTopLeft(avatar).dy, 32);
+      if (!dark) {
+        final name = find.descendant(of: header, matching: find.text('星铃'));
+        expect(find.text('给星铃发消息'), findsOneWidget);
+        expect(find.bySemanticsLabel(RegExp('星铃的回复')), findsOneWidget);
+        expect(tester.getCenter(name).dx, 216);
+        expect(
+          tester.getTopLeft(name).dy,
+          greaterThan(tester.getBottomLeft(avatar).dy),
+        );
+        await tester.tap(find.byTooltip('新对话'));
+        expect(newConversations, 1);
+      }
       final topOverlay = find.ancestor(
         of: header,
         matching: find.byType(SizeChangedLayoutNotifier),
@@ -130,7 +138,7 @@ void main() {
       expect(controller.text, 'Keep the draft while scrolling');
       expect(
         find.descendant(of: header, matching: find.byType(ChatGlass)),
-        findsNWidgets(dark ? 3 : 2),
+        findsNWidgets(3),
       );
       expect(
         find.ancestor(of: fade, matching: find.byType(BackdropFilter)),

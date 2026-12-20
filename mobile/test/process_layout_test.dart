@@ -37,13 +37,9 @@ Widget host({
       child: TranscriptView(
         messages: messages,
         activeSessionId: 'layout-session',
-        pendingPermissions: const [],
-        respondingPermissionIds: const {},
         connected: true,
         onFillPrompt: (_) {},
         onReconnect: () {},
-        onPermissionAllow: (_) {},
-        onPermissionDeny: (_) {},
       ),
     ),
   ),

@@ -455,7 +455,7 @@ void main() {
       'promptId': 'prompt-1',
       'sessionId': 'session-1',
       'text': 'keep this prompt',
-      'permissionMode': 'manual',
+      'engine': 'codex', 'sandboxMode': 'read-only',
     };
     final otherPrompt = {...prompt, 'promptId': 'prompt-2', 'sessionId': 'session-2'};
 

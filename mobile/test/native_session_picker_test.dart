@@ -1,23 +1,18 @@
 import 'dart:async';
 
 import 'package:cc_remote/data/native_session_api.dart';
-import 'package:cc_remote/data/remote_models.dart';
 import 'package:cc_remote/native_session_picker.dart';
 import 'package:cc_remote/signal_console_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-NativeDesktopSession session(
-  String id, {
-  String workspace = '/work/app',
-  SessionEngine engine = SessionEngine.codex,
-}) => NativeDesktopSession(
-  sessionId: id,
-  engine: engine,
-  title: id,
-  workspaceDir: workspace,
-  updatedAt: DateTime.fromMillisecondsSinceEpoch(1000),
-);
+NativeDesktopSession session(String id, {String workspace = '/work/app'}) =>
+    NativeDesktopSession(
+      sessionId: id,
+      title: id,
+      workspaceDir: workspace,
+      updatedAt: DateTime.fromMillisecondsSinceEpoch(1000),
+    );
 
 NativeSessionPage page(
   List<NativeDesktopSession> sessions, {
@@ -29,7 +24,7 @@ NativeSessionPage page(
 );
 
 Widget picker({
-  required Future<NativeSessionPage> Function(SessionEngine, String?) onList,
+  required Future<NativeSessionPage> Function(String?) onList,
   Future<void> Function(NativeDesktopSession)? onSync,
   ValueNotifier<bool>? busy,
   double textScale = 1,
@@ -45,7 +40,6 @@ Widget picker({
       child: child!,
     ),
     home: NativeSessionPickerPage(
-      initialEngine: SessionEngine.codex,
       onList: onList,
       onSync: onSync ?? (_) async {},
       busyListenable: busyState,
@@ -64,7 +58,7 @@ void main() {
   ) async {
     await tester.pumpWidget(
       picker(
-        onList: (_, _) async => page([
+        onList: (_) async => page([
           session('first'),
           session('second'),
           session('other', workspace: '/other/app'),
@@ -110,11 +104,11 @@ void main() {
   testWidgets('pagination adds folders and only the chosen folder sessions', (
     tester,
   ) async {
-    final requests = <(SessionEngine, String?)>[];
+    final requests = <String?>[];
     await tester.pumpWidget(
       picker(
-        onList: (engine, cursor) async {
-          requests.add((engine, cursor));
+        onList: (cursor) async {
+          requests.add(cursor);
           return switch (cursor) {
             null => page([], nextCursor: 'folders'),
             'folders' => page([
@@ -155,51 +149,7 @@ void main() {
     expect(workspaceRow('/work/app'), findsOneWidget);
     expect(workspaceRow('/other'), findsOneWidget);
     expect(workspaceRow('/later'), findsOneWidget);
-    expect(requests, [
-      (SessionEngine.codex, null),
-      (SessionEngine.codex, 'folders'),
-      (SessionEngine.codex, 'more'),
-    ]);
-  });
-
-  testWidgets('engine changes clear selections and ignore stale pages', (
-    tester,
-  ) async {
-    final stalePage = Completer<NativeSessionPage>();
-    await tester.pumpWidget(
-      picker(
-        onList: (engine, cursor) async {
-          if (engine == SessionEngine.claude) {
-            return page([
-              session('claude', workspace: '/claude', engine: engine),
-            ]);
-          }
-          if (cursor != null) return stalePage.future;
-          return page([session('codex')], nextCursor: 'more');
-        },
-      ),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(workspaceRow('/work/app'));
-    await tester.pumpAndSettle();
-    await tester.tap(sessionRow('codex'));
-    await tester.pump();
-    await tester.tap(find.text('加载更多'));
-    await tester.pump();
-    await tester.tap(find.text(SessionEngine.claude.displayName));
-    await tester.pumpAndSettle();
-    expect(workspaceRow('/claude'), findsOneWidget);
-    expect(workspaceRow('/work/app'), findsNothing);
-    expect(tester.widget<FilledButton>(syncButton).onPressed, isNull);
-
-    stalePage.complete(page([session('stale', workspace: '/stale')]));
-    await tester.pumpAndSettle();
-    expect(workspaceRow('/stale'), findsNothing);
-    expect(workspaceRow('/claude'), findsOneWidget);
-    await tester.tap(workspaceRow('/claude'));
-    await tester.pumpAndSettle();
-    expect(sessionRow('claude'), findsOneWidget);
-    expect(sessionRow('codex'), findsNothing);
+    expect(requests, [null, 'folders', 'more']);
   });
 
   testWidgets(
@@ -208,7 +158,7 @@ void main() {
       var requests = 0;
       await tester.pumpWidget(
         picker(
-          onList: (_, _) async {
+          onList: (_) async {
             requests++;
             if (requests == 2) {
               throw const NativeSessionException('native_session_list_failed');
@@ -250,7 +200,7 @@ void main() {
     await tester.pumpWidget(
       picker(
         busy: busy,
-        onList: (_, _) async => page([session('target')]),
+        onList: (_) async => page([session('target')]),
         onSync: (target) {
           expect(target.sessionId, 'target');
           syncRequests++;
@@ -313,8 +263,7 @@ void main() {
       await tester.pumpWidget(
         picker(
           textScale: 2,
-          onList: (_, _) async =>
-              page([session('target', workspace: workspace)]),
+          onList: (_) async => page([session('target', workspace: workspace)]),
         ),
       );
       await tester.pumpAndSettle();

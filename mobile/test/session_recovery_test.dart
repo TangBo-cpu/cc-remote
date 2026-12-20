@@ -5,7 +5,6 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:cc_remote/data/remote_models.dart';
-import 'package:cc_remote/data/websocket_client.dart';
 import 'package:cc_remote/main.dart';
 
 void main() {
@@ -87,7 +86,6 @@ void main() {
             'revision': 0,
             'running': false,
             'messages': [],
-            'pendingPermissions': [],
           }),
         );
         await tester.pumpAndSettle();
@@ -104,82 +102,6 @@ void main() {
         await tester.pumpWidget(const SizedBox.shrink());
         await tester.pumpAndSettle();
       }
-    }
-  });
-
-  testWidgets('pending approval becomes actionable after reconnect', (
-    tester,
-  ) async {
-    for (final manualReconnect in [false, true]) {
-      await tester.pumpWidget(
-        const CcRemoteApp(enableCamera: false, demoMode: true),
-      );
-      await tester.pumpAndSettle();
-      final dynamic state = tester.state(find.byType(DemoShell));
-      await state.connectDemoDevice();
-      final request = {
-        'type': 'permission_request',
-        'sessionId': 'demo-session-polish',
-        'requestId': 'approval',
-        'toolName': 'Bash',
-        'detail': 'npm test',
-      };
-      state.respondingPermissionIds.add('approval');
-      state.handleWsMessage(jsonEncode(request));
-      await tester.pump();
-      expect(
-        tester
-            .widget<PermissionRequestCard>(find.byType(PermissionRequestCard))
-            .responding,
-        isTrue,
-      );
-
-      if (manualReconnect) {
-        state.handleWsConnectionState(
-          const RemoteConnectionSnapshot(
-            phase: RemoteConnectionPhase.connecting,
-          ),
-        );
-      } else {
-        state.handleWsClosed('test disconnect');
-      }
-      state.handleWsMessage(
-        jsonEncode({
-          'type': 'status',
-          'sessionId': 'demo-session-polish',
-          'authenticated': true,
-          'running': false,
-        }),
-      );
-      final snapshot = {
-        'type': 'transcript_snapshot',
-        'sessionId': 'demo-session-polish',
-        'version': 1,
-        'revision': 1,
-        'running': false,
-        'messages': [],
-        'pendingPermissions': [request],
-      };
-      state.handleWsMessage(jsonEncode(snapshot));
-      await tester.pump();
-      final card = find.byType(PermissionRequestCard);
-      expect(tester.widget<PermissionRequestCard>(card).responding, isFalse);
-      expect(
-        tester
-            .widget<FilledButton>(
-              find.descendant(of: card, matching: find.byType(FilledButton)),
-            )
-            .onPressed,
-        isNotNull,
-      );
-      state.handleWsMessage(
-        jsonEncode({...snapshot, 'revision': 2, 'pendingPermissions': []}),
-      );
-      await tester.pumpAndSettle();
-      expect(find.byType(PermissionRequestCard), findsNothing);
-      await state.lastTranscriptWrite;
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pumpAndSettle();
     }
   });
 }

@@ -1,7 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:http/http.dart' as http;
 import 'package:http_parser/http_parser.dart';
 import 'package:image_picker/image_picker.dart';
@@ -15,7 +14,7 @@ String formatAttachmentSize(int bytes) {
   return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
 }
 
-enum AttachmentSource { camera, photos, files }
+enum AttachmentSource { camera, photos }
 
 class AttachmentDraft {
   const AttachmentDraft({
@@ -107,25 +106,6 @@ class AttachmentPicker {
       imageQuality: 88,
     );
     return Future.wait(photos.map(draftFromXFile));
-  }
-
-  Future<List<AttachmentDraft>> pickFiles() async {
-    final result = await FilePicker.pickFiles(
-      allowMultiple: true,
-      withData: false,
-    );
-    if (result == null) return const [];
-    return result.files
-        .where((file) => file.path != null)
-        .map(
-          (file) => AttachmentDraft(
-            path: file.path!,
-            name: file.name,
-            size: file.size,
-            mimeType: mimeTypeForName(file.name),
-          ),
-        )
-        .toList();
   }
 
   Future<AttachmentDraft> draftFromXFile(XFile file) async {

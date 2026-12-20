@@ -20,7 +20,6 @@ void main() {
       ('电脑端离线，请先重连', '电脑端未连接', LucideIcons.wifiOff),
       ('未连接，无法发送停止指令', '电脑端未连接', LucideIcons.wifiOff),
       ('发送失败，正在自动重连', '消息未发送', LucideIcons.circleAlert),
-      ('审批发送失败，正在自动重连', '审批未发送', LucideIcons.circleAlert),
       ('停止指令发送失败，正在自动重连', '停止指令未发送', LucideIcons.circleAlert),
       ('本轮没有返回文本，请重试', '未收到回复', LucideIcons.circleAlert),
       ('开启新对话失败，请重试', '操作未完成', LucideIcons.circleAlert),

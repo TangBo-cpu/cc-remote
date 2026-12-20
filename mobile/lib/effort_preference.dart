@@ -1,19 +1,18 @@
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
-enum ClaudeEffortPreference {
+enum CodexEffortPreference {
   automatic('auto', '自动'),
   low('low', '低'),
   medium('medium', '中'),
   high('high', '高'),
-  xhigh('xhigh', '超高'),
-  max('max', '最大');
+  xhigh('xhigh', '超高');
 
-  const ClaudeEffortPreference(this.wireName, this.label);
+  const CodexEffortPreference(this.wireName, this.label);
 
   final String wireName;
   final String label;
 
-  static ClaudeEffortPreference fromWireName(String? value) {
+  static CodexEffortPreference fromWireName(String? value) {
     return values.firstWhere(
       (preference) => preference.wireName == value,
       orElse: () => automatic,
@@ -21,40 +20,35 @@ enum ClaudeEffortPreference {
   }
 }
 
-class ClaudeEffortPreferenceStore {
-  ClaudeEffortPreferenceStore({FlutterSecureStorage? storage})
+class CodexEffortPreferenceStore {
+  CodexEffortPreferenceStore({FlutterSecureStorage? storage})
     : storage = storage ?? const FlutterSecureStorage();
 
   static const key = 'cc_remote_effort_preference';
   final FlutterSecureStorage storage;
 
-  Future<ClaudeEffortPreference> load() async {
+  Future<CodexEffortPreference> load() async {
     try {
-      return ClaudeEffortPreference.fromWireName(await storage.read(key: key));
+      return CodexEffortPreference.fromWireName(await storage.read(key: key));
     } catch (_) {
-      return ClaudeEffortPreference.automatic;
+      return CodexEffortPreference.automatic;
     }
   }
 
-  Future<void> save(ClaudeEffortPreference preference) {
-    if (preference == ClaudeEffortPreference.automatic ||
-        preference == ClaudeEffortPreference.max) {
+  Future<void> save(CodexEffortPreference preference) {
+    if (preference == CodexEffortPreference.automatic) {
       return storage.delete(key: key);
     }
     return storage.write(key: key, value: preference.wireName);
   }
 }
 
-String effortPreferenceDescription(
-  ClaudeEffortPreference preference, {
-  String engineLabel = 'Claude Code',
-}) {
+String effortPreferenceDescription(CodexEffortPreference preference) {
   return switch (preference) {
-    ClaudeEffortPreference.automatic => '使用当前模型与 $engineLabel 的默认强度',
-    ClaudeEffortPreference.low => '适合短小、明确、重视响应速度的任务',
-    ClaudeEffortPreference.medium => '降低耗时与用量，适合日常轻量任务',
-    ClaudeEffortPreference.high => '能力与速度均衡，也是多数模型的默认档',
-    ClaudeEffortPreference.xhigh => '更深入推理，适合复杂编码与高自主任务',
-    ClaudeEffortPreference.max => '最深推理，仅当前会话使用，可能过度思考',
+    CodexEffortPreference.automatic => '使用当前模型与 Codex 的默认强度',
+    CodexEffortPreference.low => '适合短小、明确、重视响应速度的任务',
+    CodexEffortPreference.medium => '降低耗时与用量，适合日常轻量任务',
+    CodexEffortPreference.high => '能力与速度均衡，也是多数模型的默认档',
+    CodexEffortPreference.xhigh => '更深入推理，适合复杂编码与高自主任务',
   };
 }

@@ -5,22 +5,18 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import 'data/native_session_api.dart';
-import 'data/remote_models.dart';
 import 'noto_icon.dart';
 import 'signal_console_theme.dart';
 
 class NativeSessionPickerPage extends StatefulWidget {
   const NativeSessionPickerPage({
     super.key,
-    required this.initialEngine,
     required this.onList,
     required this.onSync,
     required this.busyListenable,
   });
 
-  final SessionEngine initialEngine;
-  final Future<NativeSessionPage> Function(SessionEngine engine, String? cursor)
-  onList;
+  final Future<NativeSessionPage> Function(String? cursor) onList;
   final Future<void> Function(NativeDesktopSession session) onSync;
   final ValueListenable<bool> busyListenable;
 
@@ -30,7 +26,6 @@ class NativeSessionPickerPage extends StatefulWidget {
 }
 
 class _NativeSessionPickerPageState extends State<NativeSessionPickerPage> {
-  late SessionEngine engine = widget.initialEngine;
   final sessions = <NativeDesktopSession>[];
   String? workspaceDir;
   NativeDesktopSession? selected;
@@ -60,7 +55,7 @@ class _NativeSessionPickerPageState extends State<NativeSessionPickerPage> {
       }
     });
     try {
-      final page = await widget.onList(engine, more ? nextCursor : null);
+      final page = await widget.onList(more ? nextCursor : null);
       if (!mounted || request != generation) return;
       setState(() {
         final ids = sessions.map((item) => item.sessionId).toSet();
@@ -162,23 +157,6 @@ class _NativeSessionPickerPageState extends State<NativeSessionPickerPage> {
                         ? '过长或无法读取的会话会自动过滤。'
                         : '超过 ${maxSessionBytes! ~/ (1024 * 1024)} MB 或无法读取的会话已过滤。',
                     style: TextStyle(color: palette.muted),
-                  ),
-                  const SizedBox(height: 16),
-                  SegmentedButton<SessionEngine>(
-                    segments: [
-                      for (final option in SessionEngine.values)
-                        ButtonSegment(
-                          value: option,
-                          label: Text(option.displayName),
-                        ),
-                    ],
-                    selected: {engine},
-                    onSelectionChanged: syncing
-                        ? null
-                        : (values) {
-                            setState(() => engine = values.single);
-                            unawaited(load());
-                          },
                   ),
                 ],
               ),

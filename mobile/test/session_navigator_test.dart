@@ -8,7 +8,6 @@ import 'package:cc_remote/activity_disclosure.dart';
 import 'package:cc_remote/chat_surfaces.dart';
 import 'package:cc_remote/data/remote_models.dart';
 import 'package:cc_remote/main.dart';
-import 'package:cc_remote/segmented_pill_control.dart';
 import 'package:cc_remote/session_overflow_menu.dart';
 import 'package:flutter/gestures.dart';
 import 'package:cc_remote/signal_console_theme.dart';
@@ -42,13 +41,11 @@ RemoteSessionSummary item(
   bool pinned = false,
   bool running = false,
   bool attention = false,
-  SessionEngine engine = SessionEngine.claude,
   int? updatedAt,
 }) => RemoteSessionSummary(
   id: id,
   projectId: project,
   title: title ?? id,
-  engine: engine,
   updatedAt: updatedAt ?? DateTime.now().millisecondsSinceEpoch,
   running: running,
   messageCount: 3,
@@ -79,8 +76,8 @@ Widget page({
   bool running = false,
   ValueChanged<String>? select,
   ValueChanged<RemoteSessionSearchResult>? selectSearch,
-  FutureOr<void> Function(String, SessionEngine)? create,
-  ValueChanged<SessionEngine>? openDirectory,
+  FutureOr<void> Function(String)? create,
+  VoidCallback? openDirectory,
   Future<void> Function(String, bool)? pin,
   Future<void> Function(String)? restore,
   SessionSearch? search,
@@ -127,14 +124,14 @@ Widget page({
         onSyncDesktop: () {},
         onSelect: select ?? (_) {},
         onSearchResult: selectSearch ?? (_) {},
-        onCreate: create ?? (_, _) {},
+        onCreate: create ?? (_) {},
         onOpenDirectory: openDirectory,
         onRename: (_, _) async {},
         onArchive: (_) async {},
         onDelete: (_) async {},
         onRestore: restore ?? (_) async {},
         onPin: pin ?? (_, _) async {},
-        onSearch: search ?? (_, {projectId, engine, archived}) async => [],
+        onSearch: search ?? (_, {projectId, archived}) async => [],
       ),
     ),
   );
@@ -182,16 +179,6 @@ Future<void> chooseProject(WidgetTester tester, String id) async {
   await tester.tap(find.byKey(const ValueKey('open-project-browser')));
   await tester.pumpAndSettle();
   await tester.tap(find.byKey(ValueKey('project-$id')));
-  await tester.pumpAndSettle();
-}
-
-Future<void> chooseEngine(WidgetTester tester, String engine) async {
-  if (find.byKey(const ValueKey('session-engine-filter')).evaluate().isEmpty) {
-    await openOptions(tester);
-  }
-  await tester.tap(find.byKey(const ValueKey('session-engine-filter')));
-  await tester.pumpAndSettle();
-  await tester.tap(find.byKey(ValueKey('session-filter-$engine')));
   await tester.pumpAndSettle();
 }
 
@@ -280,30 +267,29 @@ void main() {
     }
   });
 
-  test(
-    'parses optional session center fields while retaining old catalogs',
-    () {
-      final legacy = RemoteSessionSummary.tryParse({
-        'id': 'a',
-        'projectId': 'p1',
-        'title': 'legacy',
-      })!;
-      expect(legacy.pinned, isFalse);
-      expect(legacy.needsAttention, isFalse);
-      expect(legacy.preview, isNull);
-      final current = RemoteSessionSummary.tryParse({
-        'id': 'a',
-        'projectId': 'p1',
-        'title': 'new',
-        'pinned': true,
-        'needsAttention': true,
-        'preview': 'answer',
-      })!;
-      expect(current.pinned, isTrue);
-      expect(current.needsAttention, isTrue);
-      expect(current.preview, 'answer');
-    },
-  );
+  test('parses optional session center fields on Codex sessions', () {
+    final legacy = RemoteSessionSummary.tryParse({
+      'engine': 'codex',
+      'id': 'a',
+      'projectId': 'p1',
+      'title': 'legacy',
+    })!;
+    expect(legacy.pinned, isFalse);
+    expect(legacy.needsAttention, isFalse);
+    expect(legacy.preview, isNull);
+    final current = RemoteSessionSummary.tryParse({
+      'engine': 'codex',
+      'id': 'a',
+      'projectId': 'p1',
+      'title': 'new',
+      'pinned': true,
+      'needsAttention': true,
+      'preview': 'answer',
+    })!;
+    expect(current.pinned, isTrue);
+    expect(current.needsAttention, isTrue);
+    expect(current.preview, 'answer');
+  });
 
   testWidgets('cross-project tasks precede scoped pinned and recent sessions', (
     tester,
@@ -352,7 +338,7 @@ void main() {
     );
     final waiting = find.byKey(const ValueKey('session-waiting'));
     expect(find.text('elsewhere'), findsNothing);
-    expect(find.text('移动端应用 · Claude'), findsOneWidget);
+    expect(find.text('移动端应用'), findsWidgets);
     expect(
       tester.getTopLeft(waiting).dy,
       lessThan(tester.getTopLeft(find.text('置顶')).dy),
@@ -369,7 +355,7 @@ void main() {
     expect(
       find.descendant(
         of: find.byKey(const ValueKey('session-waiting')),
-        matching: find.text('待授权'),
+        matching: find.text('待回答'),
       ),
       findsOneWidget,
     );
@@ -396,9 +382,7 @@ void main() {
       ];
       final current = find.byKey(const ValueKey('session-current'));
       final second = find.byKey(const ValueKey('session-second'));
-      final list = find.byKey(
-        const PageStorageKey('session-list-false-p1-null'),
-      );
+      final list = find.byKey(const PageStorageKey('session-list-false-p1'));
       await tester.pumpWidget(
         page(
           sessions: [
@@ -432,7 +416,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('session-tasks-all')), findsNothing);
       expect(find.bySemanticsLabel('0 条运行中会话'), findsOneWidget);
-      expect(find.bySemanticsLabel('0 条待授权会话'), findsOneWidget);
+      expect(find.bySemanticsLabel('0 条待回答会话'), findsOneWidget);
       expect(
         tester.getTopLeft(current).dy,
         greaterThan(tester.getTopLeft(find.text('置顶')).dy),
@@ -481,18 +465,8 @@ void main() {
   ) async {
     final semantics = tester.ensureSemantics();
     final current = item('current');
-    final waiting = item(
-      'waiting',
-      engine: SessionEngine.codex,
-      attention: true,
-      running: true,
-    );
-    final other = item(
-      'other',
-      project: 'p2',
-      engine: SessionEngine.codex,
-      attention: true,
-    );
+    final waiting = item('waiting', attention: true, running: true);
+    final other = item('other', project: 'p2', attention: true);
     final archive = item('archive', archived: true, running: true);
     final attention = find.byKey(const ValueKey('session-signal-attention'));
     final running = find.byKey(const ValueKey('session-signal-running'));
@@ -507,7 +481,7 @@ void main() {
         ],
       ),
     );
-    expect(find.bySemanticsLabel('2 条待授权会话'), findsOneWidget);
+    expect(find.bySemanticsLabel('2 条待回答会话'), findsOneWidget);
     expect(find.bySemanticsLabel('1 条运行中会话'), findsOneWidget);
     expect(
       tester.widget<ThinkingOrbIcon>(find.byType(ThinkingOrbIcon)).size,
@@ -535,11 +509,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('current'), findsOneWidget);
 
-    await tester.tap(attention);
-    await tester.pumpAndSettle();
-    await chooseEngine(tester, 'claude');
-    expect(tester.widget<FilledButton>(attention).onPressed, isNull);
-    expect(find.text('current'), findsOneWidget);
     await tester.tap(running);
     await tester.pumpAndSettle();
     await tester.pumpWidget(
@@ -551,9 +520,7 @@ void main() {
     expect(find.text('current'), findsOneWidget);
 
     await chooseProject(tester, 'p2');
-    expect(find.text('other'), findsNothing);
-    await chooseEngine(tester, 'all');
-    expect(find.bySemanticsLabel('2 条待授权会话'), findsOneWidget);
+    expect(find.bySemanticsLabel('2 条待回答会话'), findsOneWidget);
     expect(find.text('other'), findsOneWidget);
     await openOptions(tester);
     await tester.tap(find.byKey(const ValueKey('session-archive-toggle')));
@@ -631,7 +598,7 @@ void main() {
     final now = DateTime.now();
     final twoHoursAgo = now.subtract(const Duration(hours: 2));
     final cases = [
-      (item('current', pinned: true, engine: SessionEngine.codex), '刚刚'),
+      (item('current', pinned: true), '刚刚'),
       (
         item(
           'minutes',
@@ -735,7 +702,7 @@ void main() {
         tester.getTopLeft(navigatorMenu).dy,
         tester.getBottomLeft(options).dy + 8,
       );
-      expect(find.text('全部'), findsOneWidget);
+      expect(find.text('已归档会话'), findsOneWidget);
       await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
       expect(navigatorMenu, findsNothing);
@@ -759,90 +726,84 @@ void main() {
     },
   );
 
-  testWidgets(
-    'project and engine filters combine without selecting an active session',
-    (tester) async {
-      var selected = false;
-      await tester.pumpWidget(
-        page(
-          sessions: [
-            item('current'),
-            item('codex', project: 'p2', engine: SessionEngine.codex),
-          ],
-          select: (_) => selected = true,
-        ),
-      );
-      await tester.tap(find.byKey(const ValueKey('open-project-browser')));
-      await tester.pumpAndSettle();
-      expect(find.text('/work/mobile'), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('project-p2')));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const ValueKey('session-current')), findsNothing);
-      expect(find.byKey(const ValueKey('session-codex')), findsOneWidget);
-      await chooseEngine(tester, 'claude');
-      await tester.pump();
-      expect(find.text('没有符合条件的会话'), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('session-filter-clear')));
-      await tester.pump();
-      expect(find.byKey(const ValueKey('session-current')), findsOneWidget);
-      expect(selected, isFalse);
-    },
-  );
-
-  testWidgets('create sheet switches projects inline and forwards the engine', (
+  testWidgets('project filters work without selecting an active session', (
     tester,
   ) async {
-    SessionEngine? directoryEngine;
+    var selected = false;
     await tester.pumpWidget(
-      page(openDirectory: (engine) => directoryEngine = engine),
-    );
-    await tester.tap(find.byKey(const ValueKey('create-session')));
-    await tester.pumpAndSettle();
-    final picker = find.byKey(const ValueKey('create-project-picker'));
-    final option = find.byKey(const ValueKey('project-p2'));
-    final confirm = find.byKey(const ValueKey('create-session-confirm'));
-    final route = ModalRoute.of(tester.element(picker));
-    expect(option, findsNothing);
-    final footer = tester.getRect(confirm);
-    await tester.tap(picker);
-    await tester.pump();
-    expect(ModalRoute.of(tester.element(option)), same(route));
-    expect(route!.isCurrent, isTrue);
-    expect(tester.getRect(confirm), footer);
-    expect(
-      find.ancestor(of: option, matching: find.byType(AnimatedSize)),
-      findsNothing,
-    );
-    expect(
-      find.ancestor(
-        of: find.byKey(const ValueKey('project-p1')),
-        matching: find.byWidgetPredicate(
-          (widget) => widget is Semantics && widget.properties.selected == true,
-        ),
+      page(
+        sessions: [
+          item('current'),
+          item('codex', project: 'p2'),
+        ],
+        select: (_) => selected = true,
       ),
-      findsOneWidget,
     );
-    await tester.tap(option);
+    await tester.tap(find.byKey(const ValueKey('open-project-browser')));
     await tester.pumpAndSettle();
-    expect(option, findsNothing);
-    expect(
-      find.descendant(of: picker, matching: find.text('移动端应用')),
-      findsOneWidget,
-    );
-    final path = tester.widget<Text>(
-      find.descendant(of: picker, matching: find.text('/work/mobile')),
-    );
-    expect(path.style!.fontFamily, AppTypography.codeFontFamily);
-    expect(
-      path.style!.fontFamilyFallback,
-      AppTypography.codeFontFamilyFallback,
-    );
-    await tester.tap(find.byKey(const ValueKey('session-engine-codex')));
-    await tester.tap(find.byKey(const ValueKey('open-computer-directory')));
+    expect(find.text('/work/mobile'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('project-p2')));
     await tester.pumpAndSettle();
-    expect(directoryEngine, SessionEngine.codex);
-    expect(confirm, findsNothing);
+    expect(find.byKey(const ValueKey('session-current')), findsNothing);
+    expect(find.byKey(const ValueKey('session-codex')), findsOneWidget);
+    await chooseProject(tester, 'all');
+    expect(find.byKey(const ValueKey('session-current')), findsOneWidget);
+    expect(selected, isFalse);
   });
+
+  testWidgets(
+    'create sheet switches projects inline and opens the directory browser',
+    (tester) async {
+      var opened = false;
+      await tester.pumpWidget(page(openDirectory: () => opened = true));
+      await tester.tap(find.byKey(const ValueKey('create-session')));
+      await tester.pumpAndSettle();
+      final picker = find.byKey(const ValueKey('create-project-picker'));
+      final option = find.byKey(const ValueKey('project-p2'));
+      final confirm = find.byKey(const ValueKey('create-session-confirm'));
+      final route = ModalRoute.of(tester.element(picker));
+      expect(option, findsNothing);
+      final footer = tester.getRect(confirm);
+      await tester.tap(picker);
+      await tester.pump();
+      expect(ModalRoute.of(tester.element(option)), same(route));
+      expect(route!.isCurrent, isTrue);
+      expect(tester.getRect(confirm), footer);
+      expect(
+        find.ancestor(of: option, matching: find.byType(AnimatedSize)),
+        findsNothing,
+      );
+      expect(
+        find.ancestor(
+          of: find.byKey(const ValueKey('project-p1')),
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is Semantics && widget.properties.selected == true,
+          ),
+        ),
+        findsOneWidget,
+      );
+      await tester.tap(option);
+      await tester.pumpAndSettle();
+      expect(option, findsNothing);
+      expect(
+        find.descendant(of: picker, matching: find.text('移动端应用')),
+        findsOneWidget,
+      );
+      final path = tester.widget<Text>(
+        find.descendant(of: picker, matching: find.text('/work/mobile')),
+      );
+      expect(path.style!.fontFamily, AppTypography.codeFontFamily);
+      expect(
+        path.style!.fontFamilyFallback,
+        AppTypography.codeFontFamilyFallback,
+      );
+      await tester.tap(find.byKey(const ValueKey('open-computer-directory')));
+      await tester.pumpAndSettle();
+      expect(opened, isTrue);
+      expect(confirm, findsNothing);
+    },
+  );
 
   testWidgets('create sheet scrolls long project lists above a fixed footer', (
     tester,
@@ -897,16 +858,6 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(lastProject.hitTestable(), findsOneWidget);
-    final codex = find.byKey(const ValueKey('session-engine-codex'));
-    await tester.ensureVisible(codex);
-    await tester.pumpAndSettle();
-    expect(codex.hitTestable(), findsOneWidget);
-    await tester.tap(codex);
-    await tester.pumpAndSettle();
-    final selected = tester.widget<Semantics>(
-      find.ancestor(of: codex, matching: find.byType(Semantics)).first,
-    );
-    expect(selected.properties.selected, isTrue);
     expect(tester.getRect(close), header);
     expect(tester.getRect(confirm), footer);
     expect(confirm.hitTestable(), findsOneWidget);
@@ -914,7 +865,7 @@ void main() {
   });
 
   testWidgets(
-    'create sheet keeps project and engine after failure and blocks duplicate submission',
+    'create sheet keeps project after failure and blocks duplicate submission',
     (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(390, 844);
@@ -923,9 +874,8 @@ void main() {
       final pending = Completer<void>();
       await tester.pumpWidget(
         page(
-          create: (project, engine) {
+          create: (project) {
             expect(project, 'p2');
-            expect(engine, SessionEngine.codex);
             calls++;
             if (calls == 1) return Future<void>.error(StateError('offline'));
             return pending.future;
@@ -938,11 +888,10 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('project-p2')));
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('session-engine-codex')));
       final confirm = find.byKey(const ValueKey('create-session-confirm'));
       await tester.tap(confirm);
       await tester.pumpAndSettle();
-      final error = find.text('新建失败，请重试。所选项目与引擎已保留。');
+      final error = find.text('新建失败，请重试。已保留所选项目。');
       expect(error, findsOneWidget);
       expect(
         find.ancestor(
@@ -955,17 +904,6 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('/work/mobile'), findsOneWidget);
-      final segment = find.byKey(const ValueKey('session-engine-codex'));
-      expect(
-        find.ancestor(
-          of: segment,
-          matching: find.byWidgetPredicate(
-            (widget) =>
-                widget is Semantics && widget.properties.selected == true,
-          ),
-        ),
-        findsOneWidget,
-      );
       final retry = tester.widget<FilledButton>(confirm).onPressed!;
       await tester.tap(confirm);
       retry();
@@ -1005,10 +943,8 @@ void main() {
       await tester.pumpWidget(
         page(
           selectSearch: (value) => selected = value,
-          search: (query, {projectId, engine, archived}) async {
-            requests.add(
-              '$query:${projectId ?? 'all'}:${engine?.wireName ?? 'all'}',
-            );
+          search: (query, {projectId, archived}) async {
+            requests.add('$query:${projectId ?? 'all'}');
             return requests.length == 1
                 ? first.future
                 : [result('new', archived: true)];
@@ -1044,16 +980,16 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const ValueKey('project-p2')));
       await tester.pumpAndSettle();
-      await chooseEngine(tester, 'codex');
+      await tester.pump(const Duration(milliseconds: 300));
       await tester.pumpAndSettle();
-      expect(requests.last, 'reconnect:p2:codex');
+      expect(requests.last, 'reconnect:p2');
       await tester.tap(find.byKey(const ValueKey('session-search-clear')));
       await tester.pumpAndSettle();
       expect(
         find.byKey(const ValueKey('session-search-results')),
         findsNothing,
       );
-      expect(find.text('没有符合条件的会话'), findsOneWidget);
+      expect(find.byKey(const ValueKey('session-other')), findsOneWidget);
     },
   );
 
@@ -1144,7 +1080,7 @@ void main() {
       );
       await tester.tap(find.text('删除'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('自动创建一个同引擎的空白会话'), findsOneWidget);
+      expect(find.textContaining('自动创建一个空白 Codex 会话'), findsOneWidget);
       expect(find.textContaining('原生客户端的历史记录会保留'), findsOneWidget);
       await tester.tap(find.text('取消'));
       await tester.pumpAndSettle();
@@ -1164,7 +1100,7 @@ void main() {
         ),
       ),
     );
-    final list = find.byKey(const PageStorageKey('session-list-false-p1-null'));
+    final list = find.byKey(const PageStorageKey('session-list-false-p1'));
     await tester.scrollUntilVisible(
       find.byKey(const ValueKey('session-session-14')),
       180,
@@ -1212,9 +1148,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      final list = find.byKey(
-        const PageStorageKey('session-list-false-p1-null'),
-      );
+      final list = find.byKey(const PageStorageKey('session-list-false-p1'));
       await tester.scrollUntilVisible(
         find.byKey(const ValueKey('session-current')),
         180,
@@ -1290,13 +1224,13 @@ void main() {
                   catalogListenable: catalog,
                   onSelect: (_) {},
                   onSearchResult: (_) {},
-                  onCreate: (_, _) {},
+                  onCreate: (_) {},
                   onRename: (_, _) async {},
                   onArchive: (_) async {},
                   onRestore: (_) async {},
                   onPin: (_, _) async {},
                   onDelete: (_) async {},
-                  onSearch: (_, {projectId, engine, archived}) async => [],
+                  onSearch: (_, {projectId, archived}) async => [],
                 ),
                 child: const Text('open'),
               ),
@@ -1318,7 +1252,7 @@ void main() {
       );
       await tester.pump();
       expect(find.bySemanticsLabel('1 条运行中会话'), findsOneWidget);
-      expect(find.text('移动端应用 · Claude'), findsOneWidget);
+      expect(find.text('移动端应用'), findsWidgets);
       catalog.value = RemoteProjectCatalog(
         activeProjectId: 'p1',
         activeSessionId: 'current',
@@ -1391,13 +1325,13 @@ void main() {
                 busyListenable: busy,
                 onSelect: (_) {},
                 onSearchResult: (_) {},
-                onCreate: (_, _) {},
+                onCreate: (_) {},
                 onRename: (_, _) async {},
                 onArchive: (_) async {},
                 onRestore: (_) async {},
                 onPin: (_, _) async {},
                 onDelete: (_) async {},
-                onSearch: (_, {projectId, engine, archived}) async => [],
+                onSearch: (_, {projectId, archived}) async => [],
               ),
               child: const Text('open'),
             ),
@@ -1498,12 +1432,7 @@ void main() {
                   context,
                   projects: projects,
                   sessions: [
-                    item(
-                      'current',
-                      title: '会话列表重新设计',
-                      pinned: true,
-                      engine: SessionEngine.codex,
-                    ),
+                    item('current', title: '会话列表重新设计', pinned: true),
                     item(
                       'running',
                       title: '修复 Android 键盘遮挡',
@@ -1516,7 +1445,6 @@ void main() {
                       'waiting',
                       title: '检查文件上传权限',
                       attention: true,
-                      engine: SessionEngine.codex,
                       updatedAt: now
                           .subtract(const Duration(minutes: 28))
                           .millisecondsSinceEpoch,
@@ -1534,7 +1462,6 @@ void main() {
                     item(
                       'docs',
                       title: '整理项目文档',
-                      engine: SessionEngine.codex,
                       updatedAt: DateTime(
                         now.year,
                         now.month,
@@ -1549,13 +1476,13 @@ void main() {
                   onSyncDesktop: () {},
                   onSelect: (_) {},
                   onSearchResult: (_) {},
-                  onCreate: (_, _) {},
+                  onCreate: (_) {},
                   onRename: (_, _) async {},
                   onArchive: (_) async {},
                   onRestore: (_) async {},
                   onPin: (_, _) async {},
                   onDelete: (_) async {},
-                  onSearch: (_, {projectId, engine, archived}) async => [],
+                  onSearch: (_, {projectId, archived}) async => [],
                 ),
               ),
             ),
@@ -1600,7 +1527,7 @@ void main() {
     expect(find.byKey(const ValueKey('create-session')), findsNothing);
     expect(
       tester
-          .getBottomLeft(find.byKey(const ValueKey('session-engine-filter')))
+          .getBottomLeft(find.byKey(const ValueKey('open-project-browser')))
           .dy,
       lessThan(360),
     );
@@ -1669,23 +1596,17 @@ void main() {
             page(
               brightness: brightness,
               scale: large ? 2 : 1,
-              openDirectory: large ? null : (_) {},
+              openDirectory: large ? null : () {},
               sessions: [
                 item('current', title: '修复会话切换后消息同步与草稿恢复', pinned: true),
                 item(
                   'waiting',
                   title: '检查发布流程中的权限请求',
                   project: 'p2',
-                  engine: SessionEngine.codex,
                   attention: true,
                   running: true,
                 ),
-                item(
-                  'today',
-                  title: '会话管理页面的信息结构优化',
-                  engine: SessionEngine.codex,
-                  running: true,
-                ),
+                item('today', title: '会话管理页面的信息结构优化', running: true),
                 item(
                   'old',
                   title: '整理 Android 客户端的历史记录',
@@ -1724,69 +1645,12 @@ void main() {
           }
           await tester.tap(find.byKey(const ValueKey('create-session')));
           await tester.pumpAndSettle();
-          for (final (engine, asset) in [
-            ('claude', 'assets/brands/claude-mark.png'),
-            ('codex', 'assets/brands/openai-mark.png'),
-          ]) {
-            final option = find.byKey(ValueKey('session-engine-$engine'));
-            final mark = find.descendant(
-              of: option,
-              matching: find.byType(Image),
-            );
-            final image = tester.widget<Image>(mark);
-            expect((image.image as AssetImage).assetName, asset);
-            expect(image.color, isNull);
-            expect(image.colorBlendMode, isNull);
-            expect(image.excludeFromSemantics, isTrue);
-            expect(image.filterQuality, FilterQuality.high);
-            if (const bool.fromEnvironment('CAPTURE_SESSION_CENTER')) {
-              await tester.runAsync(
-                () => precacheImage(image.image, tester.element(mark)),
-              );
-            }
-          }
-          final claude = find.byKey(const ValueKey('session-engine-claude'));
-          final selected = tester.widget<Semantics>(
-            find.ancestor(of: claude, matching: find.byType(Semantics)).first,
-          );
-          expect(selected.properties.selected, isTrue);
-          final palette = AppPalette.of(tester.element(claude));
-          final control = find.byType(SegmentedPillControl<SessionEngine>);
-          final clip = tester.widget<ClipRRect>(
-            find.descendant(of: control, matching: find.byType(ClipRRect)),
-          );
-          expect((clip.child! as ColoredBox).color, palette.cta);
-          expect(
-            find.byWidgetPredicate(
-              (widget) =>
-                  widget is Semantics &&
-                  widget.properties.header == true &&
-                  widget.child is Text &&
-                  (widget.child! as Text).data == '新建会话',
-            ),
-            findsOneWidget,
-          );
-          expect(find.byType(ChoiceChip), findsNothing);
-          final labelStyle = DefaultTextStyle.of(
-            tester.element(find.text('会话引擎')),
-          ).style;
-          expect(labelStyle.decoration, isNot(TextDecoration.underline));
-          expect(
-            find.byKey(const ValueKey('create-session-confirm')).hitTestable(),
-            findsOneWidget,
-          );
-          await tester.pumpAndSettle();
-          expect(tester.takeException(), isNull);
+          expect(find.text('会话引擎'), findsNothing);
           await capture(
             tester,
             '${brightness.name}-create${large ? '-large' : ''}',
           );
-          if (large) {
-            await tester.ensureVisible(claude);
-            await tester.pumpAndSettle();
-            expect(claude.hitTestable(), findsOneWidget);
-            await capture(tester, '${brightness.name}-create-engines-large');
-          } else if (const bool.fromEnvironment('CAPTURE_SESSION_CENTER')) {
+          if (!large && const bool.fromEnvironment('CAPTURE_SESSION_CENTER')) {
             await tester.tap(
               find.byKey(const ValueKey('create-project-picker')),
             );
@@ -1873,7 +1737,6 @@ class CountedSession extends RemoteSessionSummary {
         id: id,
         projectId: 'p1',
         title: id,
-        engine: SessionEngine.claude,
         updatedAt: updatedAt,
         running: false,
         messageCount: 1,

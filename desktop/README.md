@@ -1,10 +1,10 @@
 # Windows 桌面启动器
 
-启动器使用 Rust + Win32 原生控件。它负责启动本机服务与隧道、显示手机配对二维码，并提供系统托盘入口。Node.js、cloudflared、Claude Code 和 Codex CLI 使用电脑上已有的安装与凭据。
+启动器使用 Rust + Win32 原生控件。它负责启动本机服务与隧道、显示手机配对二维码，并提供系统托盘入口。Node.js、cloudflared、Codex CLI 使用电脑上已有的安装与凭据。
 
 ## 构建
 
-电脑需要 Node.js 20+、Rust MSVC 工具链、Windows SDK / C++ build tools。使用公网隧道时，`cloudflared` 也需要在 PATH 中。Claude Code 或 Codex CLI 应已在本机完成登录。
+电脑需要 Node.js 20+、Rust MSVC 工具链、Windows SDK / C++ build tools。使用公网隧道时，`cloudflared` 也需要在 PATH 中。Codex CLI 应已在本机完成登录。
 
 在仓库根目录运行：
 
@@ -19,7 +19,7 @@ npm run build:desktop
 
 ## 日常使用
 
-1. 双击 `cc-remote-desktop.exe`，选择要交给 Claude 或 Codex 的项目文件夹。
+1. 双击 `cc-remote-desktop.exe`，选择要交给 Codex 的项目文件夹。
 2. 服务地址通常留空。点击「启动服务」，等待隧道与本机服务就绪。
 3. 打开手机 App，扫描窗口中的二维码并确认配对。
 4. 关闭窗口后，服务继续运行。通过托盘图标打开窗口、停止服务或退出。
@@ -85,6 +85,6 @@ pwsh -NoProfile -File desktop/smoke-test.ps1
 
 原生窗口检查需要已构建的 daemon 与启动器。脚本使用隔离测试目录和独立端口，检查启动、配对、重复打开、托盘、状态恢复及退出，在 `.run/` 保存截图，并输出资源占用结果。可用 `-Executable` 指定其他已构建的 EXE。
 
-这些检查不覆盖真实公网隧道、手机实机扫码、真实 Claude / Codex 任务、多显示器混合缩放、高对比度实机效果或屏幕阅读器。
+这些检查不覆盖真实公网隧道、手机实机扫码、真实 Codex 任务、多显示器混合缩放、高对比度实机效果或屏幕阅读器。
 
 本轮隧道恢复改动尚未更新现有桌面二进制，也未进行电脑休眠唤醒或长时间公网连接验证。

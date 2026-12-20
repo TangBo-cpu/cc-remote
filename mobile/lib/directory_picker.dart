@@ -7,7 +7,6 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'data/directory_api.dart';
 import 'data/remote_models.dart';
 import 'noto_icon.dart';
-import 'segmented_pill_control.dart';
 import 'signal_console_theme.dart';
 
 class DirectoryPickerPage extends StatefulWidget {
@@ -18,15 +17,13 @@ class DirectoryPickerPage extends StatefulWidget {
     required this.busyListenable,
     this.recentProjects = const [],
     this.currentPath,
-    this.initialEngine = SessionEngine.claude,
   });
 
   final Future<RemoteDirectoryListing> Function(String? path) onBrowse;
-  final Future<void> Function(String path, SessionEngine engine) onCreate;
+  final Future<void> Function(String path) onCreate;
   final ValueListenable<bool> busyListenable;
   final List<RemoteProjectSummary> recentProjects;
   final String? currentPath;
-  final SessionEngine initialEngine;
 
   @override
   State<DirectoryPickerPage> createState() => _DirectoryPickerPageState();
@@ -41,7 +38,6 @@ class _DirectoryPickerPageState extends State<DirectoryPickerPage> {
   bool loading = true;
   bool creating = false;
   int browseGeneration = 0;
-  late SessionEngine engine = widget.initialEngine;
 
   @override
   void initState() {
@@ -113,7 +109,7 @@ class _DirectoryPickerPageState extends State<DirectoryPickerPage> {
       error = null;
     });
     try {
-      await widget.onCreate(listing!.path!, engine);
+      await widget.onCreate(listing!.path!);
       if (!mounted) return;
       creating = false;
       Navigator.of(context).pop();
@@ -346,23 +342,6 @@ class _DirectoryPickerPageState extends State<DirectoryPickerPage> {
                               ? '当前任务或附件操作尚未结束，可以先浏览目录'
                               : '新对话使用所选目录，已有对话保留原目录',
                           style: TextStyle(color: palette.muted, fontSize: 12),
-                        ),
-                        const SizedBox(height: 8),
-                        SegmentedPillControl<SessionEngine>(
-                          value: engine,
-                          onChanged: creating
-                              ? null
-                              : (option) => setState(() => engine = option),
-                          options: [
-                            for (final option in SessionEngine.values)
-                              SegmentedPillOption(
-                                key: ValueKey(
-                                  'directory-engine-${option.wireName}',
-                                ),
-                                value: option,
-                                label: option.displayName,
-                              ),
-                          ],
                         ),
                         const SizedBox(height: 8),
                         FilledButton(

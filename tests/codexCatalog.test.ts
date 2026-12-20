@@ -20,7 +20,7 @@ for (const catalogError of [false, true]) {
     try {
       const catalogs = Promise.all([bridge.listModels(), bridge.listSkills()]);
       const run = bridge.run({
-        prompt: 'hello', permissionMode: 'manual', model: 'gpt-test-codex',
+        prompt: 'hello', model: 'gpt-test-codex',
         onEvent: () => {}, onText: () => {}, onSessionId: () => {},
       });
       if (catalogError) {
@@ -70,7 +70,7 @@ test('Codex catalog preserves provider-qualified model IDs through selection', a
     ]);
     const model = models.at(-1)!.model;
     const result = await bridge.run({
-      prompt: 'hello', permissionMode: 'manual', model,
+      prompt: 'hello', model,
       onEvent: () => {}, onText: () => {}, onSessionId: () => {},
     });
     assert.equal(result.exitCode, 0);
@@ -92,7 +92,7 @@ test('Codex slash skill uses native skill input and preserves its arguments', as
     workspaceDir: dir,
   });
   try {
-    const callbacks = { permissionMode: 'manual' as const, onEvent: () => {}, onText: () => {}, onSessionId: () => {} };
+    const callbacks = { onEvent: () => {}, onText: () => {}, onSessionId: () => {} };
     const result = await bridge.run({ prompt: '/inspect src/main.ts\ncheck tests', ...callbacks });
     assert.equal(result.exitCode, 0);
     const unknown = await bridge.run({ prompt: '/disabled do work', ...callbacks });
@@ -121,7 +121,7 @@ for (const mode of ['normal', 'compact-failed', 'compact-rpc-error', 'compact-ha
     });
     const text: string[] = [];
     const events: any[] = [];
-    const callbacks = { permissionMode: 'manual' as const, onEvent: (event: unknown) => events.push(event),
+    const callbacks = { onEvent: (event: unknown) => events.push(event),
       onText: (value: string) => text.push(value), onSessionId: () => {} };
     let releaseStarted!: () => void;
     const started = new Promise<void>(resolve => { releaseStarted = resolve; });
@@ -176,7 +176,7 @@ test('Codex command catalog includes native commands and native review targets',
   const bridge = new CodexBridge({
     codexBin: process.execPath, codexArgs: [fixture, `--fake-log=${logPath}`], workspaceDir: dir,
   });
-  const callbacks = { permissionMode: 'manual' as const, onEvent: () => {}, onText: () => {}, onSessionId: () => {} };
+  const callbacks = { onEvent: () => {}, onText: () => {}, onSessionId: () => {} };
   try {
     assert.deepEqual(await bridge.listCommands(), ['compact', 'review', 'inspect']);
     assert.match((await bridge.run({ prompt: '/compact', ...callbacks })).stderr, /还没有 Codex 上下文/);

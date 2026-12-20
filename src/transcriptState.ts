@@ -1,12 +1,7 @@
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
-import type {
-  ClaudeActivity,
-  ClaudePermissionMode,
-  ClaudePermissionRequest,
-  ClaudeSessionInfo,
-} from './claudeBridge.js';
+import type { EngineActivity, EngineSessionInfo } from './engineBridge.js';
 import { assistantPhase, type AssistantPhase, type CodexSandboxMode, type EngineTextMetadata } from './engineBridge.js';
 import type { AttachmentDescriptor } from './attachmentStore.js';
 import { mergeNativeMessagesWithDiff, type NativeBinding, type NativeHistory } from './nativeHistory.js';
@@ -25,10 +20,11 @@ export type TranscriptMessage = {
   native?: NativeBinding;
   nativePrompt?: string;
   nativeLocalOnly?: boolean;
+  steer?: boolean;
   attachments?: AttachmentDescriptor[];
   activityId?: string;
-  activityKind?: ClaudeActivity['kind'];
-  activityState?: ClaudeActivity['state'] | 'stopped';
+  activityKind?: EngineActivity['kind'];
+  activityState?: EngineActivity['state'] | 'stopped';
   activityTool?: string;
   activityDetail?: string;
   activityDurationMs?: number;
@@ -41,10 +37,8 @@ export type TranscriptSnapshot = {
   updatedAt: number;
   engineSessionId?: string;
   nativeHistoryStart?: number;
-  permissionMode: ClaudePermissionMode;
   sandboxMode?: CodexSandboxMode;
-  pendingPermissions: TranscriptPermissionRequest[];
-  sessionInfo: ClaudeSessionInfo;
+  sessionInfo: EngineSessionInfo;
   messages: TranscriptMessage[];
   history?: {
     start: number;
@@ -54,7 +48,6 @@ export type TranscriptSnapshot = {
   };
 };
 
-export type TranscriptPermissionRequest = Omit<ClaudePermissionRequest, 'input'>;
 
 export type TranscriptSummary = {
   engineSessionId?: string;
@@ -64,7 +57,6 @@ export type TranscriptSummary = {
   model?: string;
   remainingTokens?: number;
   preview?: string;
-  needsAttention: boolean;
 };
 
 export type TranscriptMeta = {
@@ -72,7 +64,7 @@ export type TranscriptMeta = {
   running: boolean;
   updatedAt: number;
   engineSessionId?: string;
-  sessionInfo: ClaudeSessionInfo;
+  sessionInfo: EngineSessionInfo;
 };
 
 export type TranscriptState = {
@@ -82,20 +74,18 @@ export type TranscriptState = {
   summary(): TranscriptSummary;
   beginPrompt(
     prompt: string,
-    permissionMode: ClaudePermissionMode,
     attachments?: AttachmentDescriptor[],
     sandboxMode?: CodexSandboxMode,
     nativePrompt?: string,
     nativeLocalOnly?: boolean,
   ): void;
   appendText(text: string, metadata?: EngineTextMetadata): void;
+  appendSteer(text: string): void;
   setAssistantAttachments(index: number, attachments: AttachmentDescriptor[]): boolean;
-  mergeActivity(activity: ClaudeActivity): void;
-  setSessionInfo(info: ClaudeSessionInfo): boolean;
+  mergeActivity(activity: EngineActivity): void;
+  setSessionInfo(info: EngineSessionInfo): boolean;
   setEngineSessionId(sessionId: string | undefined): void;
   setNativePrompt(prompt: string): void;
-  addPermission(request: ClaudePermissionRequest): void;
-  removePermission(requestId: string): void;
   finishDone(): Promise<void>;
   finishStopped(): Promise<void>;
   finishError(message: string): Promise<void>;
@@ -236,7 +226,6 @@ export async function createTranscriptState(
 
   if (state.running) {
     state.running = false;
-    state.pendingPermissions = [];
     finishActivities(state.messages, 'stopped');
     state.messages.push({ role: 'system', text: INTERRUPTED_MESSAGE });
     state.revision += 1;
@@ -314,7 +303,6 @@ export async function createTranscriptState(
         model: state.sessionInfo.model,
         remainingTokens: state.sessionInfo.remainingTokens,
         preview,
-        needsAttention: state.pendingPermissions.length > 0,
       };
       cachedSummary = { revision: state.revision, value };
       return { ...value };
@@ -322,7 +310,6 @@ export async function createTranscriptState(
 
     beginPrompt(
       prompt: string,
-      permissionMode: ClaudePermissionMode,
       attachments: AttachmentDescriptor[] = [],
       sandboxMode?: CodexSandboxMode,
       nativePrompt?: string,
@@ -331,9 +318,7 @@ export async function createTranscriptState(
       clearPendingAssistantPrefix(pending);
       mutate(() => {
         state.running = true;
-        state.permissionMode = permissionMode;
         state.sandboxMode = sandboxMode;
-        state.pendingPermissions = [];
         state.messages.push({
           role: 'user',
           text: prompt,
@@ -342,6 +327,10 @@ export async function createTranscriptState(
           attachments: attachments.length ? structuredClone(attachments) : undefined,
         });
       });
+    },
+
+    appendSteer(text): void {
+      if (state.running) mutate(() => state.messages.push({ role: 'user', text, steer: true }));
     },
 
     appendText(text: string, metadata: EngineTextMetadata = {}): void {
@@ -400,7 +389,7 @@ export async function createTranscriptState(
       return true;
     },
 
-    mergeActivity(activity: ClaudeActivity): void {
+    mergeActivity(activity: EngineActivity): void {
       if (!state.running || activity.kind === 'summary') return;
       mutate(() => {
         if (activity.kind === 'tool' && activity.state === 'running') {
@@ -421,8 +410,8 @@ export async function createTranscriptState(
       });
     },
 
-    setSessionInfo(info: ClaudeSessionInfo): boolean {
-      const merged: ClaudeSessionInfo = { ...state.sessionInfo, ...info };
+    setSessionInfo(info: EngineSessionInfo): boolean {
+      const merged: EngineSessionInfo = { ...state.sessionInfo, ...info };
       if (sameSessionInfo(state.sessionInfo, merged)) return false;
       mutate(() => {
         state.sessionInfo = merged;
@@ -460,29 +449,11 @@ export async function createTranscriptState(
       mutate(() => { user.nativePrompt = prompt; });
     },
 
-    addPermission(request: ClaudePermissionRequest): void {
-      mutate(() => {
-        const { input: _input, ...displayRequest } = request;
-        const index = state.pendingPermissions.findIndex(item => item.requestId === request.requestId);
-        if (index >= 0) state.pendingPermissions[index] = displayRequest;
-        else state.pendingPermissions.push(displayRequest);
-      });
-    },
-
-    removePermission(requestId: string): void {
-      const index = state.pendingPermissions.findIndex(item => item.requestId === requestId);
-      if (index < 0) return;
-      mutate(() => {
-        state.pendingPermissions.splice(index, 1);
-      });
-    },
-
     async finishDone(): Promise<void> {
       if (!state.running) return flush();
       clearPendingAssistantPrefix(pending);
       mutate(() => {
         state.running = false;
-        state.pendingPermissions = [];
         finishActivities(state.messages, 'done');
         if (!hasAssistantReplyAfterLastUser(state.messages)) {
           state.messages.push({ role: 'system', text: '本轮没有返回文本，请重试' });
@@ -496,7 +467,6 @@ export async function createTranscriptState(
       clearPendingAssistantPrefix(pending);
       mutate(() => {
         state.running = false;
-        state.pendingPermissions = [];
         finishActivities(state.messages, 'stopped');
         state.messages.push({ role: 'system', text: '已停止' });
       });
@@ -508,7 +478,6 @@ export async function createTranscriptState(
       clearPendingAssistantPrefix(pending);
       mutate(() => {
         state.running = false;
-        state.pendingPermissions = [];
         finishActivities(state.messages, 'error');
         state.messages.push({ role: 'system', text: `错误：${message}` });
       });
@@ -521,9 +490,7 @@ export async function createTranscriptState(
         state.running = false;
         state.engineSessionId = undefined;
         state.nativeHistoryStart = undefined;
-        state.permissionMode = 'auto';
         state.sandboxMode = undefined;
-        state.pendingPermissions = [];
         state.sessionInfo = {};
         state.messages = [];
       });
@@ -571,7 +538,7 @@ export async function createTranscriptState(
     },
 
     async recordRejectedPrompt(prompt, error, attachments = []): Promise<void> {
-      if (state.running) throw new Error('claude_is_busy');
+      if (state.running) throw new Error('session_busy');
       await flush();
       await commitSnapshot({
         ...state,
@@ -594,8 +561,6 @@ function emptySnapshot(): TranscriptSnapshot {
     revision: 0,
     running: false,
     updatedAt: Date.now(),
-    permissionMode: 'auto',
-    pendingPermissions: [],
     sessionInfo: {},
     messages: [],
   };
@@ -603,8 +568,7 @@ function emptySnapshot(): TranscriptSnapshot {
 
 async function loadState(statePath: string): Promise<TranscriptSnapshot> {
   try {
-    const parsed = JSON.parse(await readFile(statePath, 'utf8')) as
-      Partial<TranscriptSnapshot> & { claudeSessionId?: unknown };
+    const parsed = JSON.parse(await readFile(statePath, 'utf8')) as Partial<TranscriptSnapshot>;
     if (!isRecord(parsed) || parsed.version !== SCHEMA_VERSION
       || !Array.isArray(parsed.messages) || !parsed.messages.every(isTranscriptMessage)) {
       throw new Error(`Invalid transcript state: ${statePath}`);
@@ -616,20 +580,14 @@ async function loadState(statePath: string): Promise<TranscriptSnapshot> {
       updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
       engineSessionId: typeof parsed.engineSessionId === 'string'
         ? parsed.engineSessionId
-        : typeof parsed.claudeSessionId === 'string'
-          ? parsed.claudeSessionId
-          : undefined,
+        : undefined,
       ...(Number.isSafeInteger(parsed.nativeHistoryStart)
         && parsed.nativeHistoryStart! >= 0 && parsed.nativeHistoryStart! <= parsed.messages.length
         ? { nativeHistoryStart: parsed.nativeHistoryStart } : {}),
       sandboxMode: isCodexSandboxMode(parsed.sandboxMode)
         ? parsed.sandboxMode
         : undefined,
-      permissionMode: isPermissionMode(parsed.permissionMode) ? parsed.permissionMode : 'auto',
-      pendingPermissions: Array.isArray(parsed.pendingPermissions)
-        ? parsed.pendingPermissions.filter(isTranscriptPermissionRequest)
-        : [],
-      sessionInfo: isRecord(parsed.sessionInfo) ? parsed.sessionInfo as ClaudeSessionInfo : {},
+      sessionInfo: isRecord(parsed.sessionInfo) ? parsed.sessionInfo as EngineSessionInfo : {},
       messages: parsed.messages.map(message => {
         const { native, nativePrompt, nativeLocalOnly, messageId, phase, ...rest } = message;
         const validBinding = message.role === 'user' && isRecord(native)
@@ -652,7 +610,7 @@ async function loadState(statePath: string): Promise<TranscriptSnapshot> {
   }
 }
 
-function activityMessage(activity: ClaudeActivity, previous?: TranscriptMessage): TranscriptMessage {
+function activityMessage(activity: EngineActivity, previous?: TranscriptMessage): TranscriptMessage {
   return {
     role: 'activity',
     text: activityLabel(activity),
@@ -665,7 +623,7 @@ function activityMessage(activity: ClaudeActivity, previous?: TranscriptMessage)
   };
 }
 
-function activityLabel(activity: ClaudeActivity): string {
+function activityLabel(activity: EngineActivity): string {
   if (activity.kind === 'thinking') return activity.state === 'running' ? '正在思考' : '思考完成';
   const action = activity.toolName ? `调用 ${activity.toolName}` : '调用工具';
   if (activity.state === 'running') return `正在${action}`;
@@ -675,7 +633,7 @@ function activityLabel(activity: ClaudeActivity): string {
 
 function currentTurnStart(messages: TranscriptMessage[]): number {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
-    if (messages[index].role === 'user') return index + 1;
+    if (messages[index].role === 'user' && !messages[index].steer) return index + 1;
   }
   return 0;
 }
@@ -683,7 +641,7 @@ function currentTurnStart(messages: TranscriptMessage[]): number {
 function finishActivities(
   messages: TranscriptMessage[],
   status: 'done' | 'error' | 'stopped',
-  kind?: ClaudeActivity['kind'],
+  kind?: EngineActivity['kind'],
 ): void {
   for (let index = currentTurnStart(messages); index < messages.length; index += 1) {
     const message = messages[index];
@@ -743,9 +701,9 @@ function extractPreview(text: string, maxChars: number): string | undefined {
   return out.length > 0 ? out.slice(0, maxChars).trimEnd() : undefined;
 }
 
-function sameSessionInfo(a: ClaudeSessionInfo, b: ClaudeSessionInfo): boolean {
-  const keysA = Object.keys(a) as (keyof ClaudeSessionInfo)[];
-  const keysB = Object.keys(b) as (keyof ClaudeSessionInfo)[];
+function sameSessionInfo(a: EngineSessionInfo, b: EngineSessionInfo): boolean {
+  const keysA = Object.keys(a) as (keyof EngineSessionInfo)[];
+  const keysB = Object.keys(b) as (keyof EngineSessionInfo)[];
   if (keysA.length !== keysB.length) return false;
   for (const key of keysA) {
     if (a[key] !== b[key]) return false;
@@ -856,19 +814,6 @@ function isAttachmentDescriptor(value: unknown): value is AttachmentDescriptor {
     && typeof value.mimeType === 'string'
     && typeof value.size === 'number'
     && (value.source === undefined || typeof value.source === 'string');
-}
-
-function isTranscriptPermissionRequest(value: unknown): value is TranscriptPermissionRequest {
-  return isRecord(value) && typeof value.requestId === 'string' && typeof value.toolName === 'string';
-}
-
-function isPermissionMode(value: unknown): value is ClaudePermissionMode {
-  return value === 'manual'
-    || value === 'acceptEdits'
-    || value === 'auto'
-    || value === 'dontAsk'
-    || value === 'plan'
-    || value === 'bypassPermissions';
 }
 
 function isCodexSandboxMode(value: unknown): value is CodexSandboxMode {

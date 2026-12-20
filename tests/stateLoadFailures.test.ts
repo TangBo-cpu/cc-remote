@@ -17,7 +17,7 @@ for (const kind of ['transcript', 'catalog'] as const) {
     try {
       if (kind === 'transcript') {
         const state = await createTranscriptState(path);
-        state.beginPrompt('existing question', 'manual');
+        state.beginPrompt('existing question');
         state.appendText('existing answer');
         await state.finishDone();
       } else {

@@ -141,7 +141,7 @@ try {
   Set-Content -LiteralPath (Join-Path $fixture 'package.json') -Value '{"name":"cc-remote","type":"module"}' -Encoding utf8
   Set-Content -LiteralPath (Join-Path $fixture 'src\daemon.ts') -Value '// Isolated launcher fixture.' -Encoding utf8
   $daemonUri = ([uri](Join-Path $repo 'dist\src\daemon.js')).AbsoluteUri | ConvertTo-Json -Compress
-  $daemonWrapper = 'process.env.CLAUDE_BIN = "cc-remote-test-missing"; process.env.CODEX_BIN = "cc-remote-test-missing"; await import(' + $daemonUri + ');'
+  $daemonWrapper = 'process.env.CODEX_BIN = "cc-remote-test-missing"; await import(' + $daemonUri + ');'
   Set-Content -LiteralPath (Join-Path $fixture 'dist\src\daemon.js') -Value $daemonWrapper -Encoding utf8
   $fixtureExe = Join-Path $fixture 'cc-remote-desktop.exe'
   Copy-Item -LiteralPath $Executable -Destination $fixtureExe

@@ -43,14 +43,10 @@ void main() {
                     TranscriptMessage.assistant('部分输出'),
                     TranscriptMessage.system('错误：连接超时'),
                   ],
-                  pendingPermissions: const [],
-                  respondingPermissionIds: const {},
                   connected: connected,
                   running: running,
                   onFillPrompt: (_) {},
                   onReconnect: () {},
-                  onPermissionAllow: (_) {},
-                  onPermissionDeny: (_) {},
                   onRetryReply: (_) {
                     attempts++;
                     return pending.future;
@@ -405,7 +401,6 @@ void main() {
         'revision': 1,
         'running': false,
         'messages': messages.map((message) => message.toJson()).toList(),
-        'pendingPermissions': [],
       });
       await tester.pumpAndSettle();
       expect(find.text('任务执行失败'), findsNothing);
@@ -472,7 +467,6 @@ void main() {
         'messages': (state.messages as List<TranscriptMessage>)
             .map((message) => message.toJson())
             .toList(),
-        'pendingPermissions': [],
       }),
     );
     await tester.pumpAndSettle();

@@ -3,9 +3,7 @@ param(
   [string]$WorkspaceDir = "",
   [string]$DeviceName = "My PC",
   [int]$Port = 8787,
-  [switch]$NoTunnel,
-  [switch]$AllowBypassPermissions,
-  [switch]$DisableBypassPermissions
+  [switch]$NoTunnel
 )
 
 $ErrorActionPreference = "Stop"
@@ -100,7 +98,7 @@ try {
   }
 } catch {
   if ($_.Exception.Response -and $_.Exception.Response.StatusCode.value__ -eq 409) {
-    throw "Claude is running. Stop the current task before switching projects."
+    throw "Codex is running. Stop the current task before switching projects."
   }
   if ($daemonDetected) { throw }
 }
@@ -155,12 +153,10 @@ try {
   $env:WORKSPACE_DIR = $WorkspaceDir
   $env:DEVICE_NAME = $DeviceName
   $env:PORT = "$Port"
-  $env:ALLOW_BYPASS_PERMISSIONS = if ($DisableBypassPermissions) { "0" } else { "1" }
 
   Write-Host "PUBLIC_ORIGIN=$env:PUBLIC_ORIGIN"
   Write-Host "WORKSPACE_DIR=$env:WORKSPACE_DIR"
   Write-Host "DEVICE_NAME=$env:DEVICE_NAME"
-  Write-Host "ALLOW_BYPASS_PERMISSIONS=$env:ALLOW_BYPASS_PERMISSIONS"
   Write-Host "Starting daemon. Press Ctrl+C to stop daemon and tunnel."
 
   Push-Location $root

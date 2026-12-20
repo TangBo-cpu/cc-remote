@@ -12,7 +12,7 @@ test('pages ten messages without truncating stored history and rejects stale cur
   try {
     const state = await createTranscriptState(join(dir, 'transcript.json'));
     for (let i = 0; i < 13; i++) {
-      state.beginPrompt('question ' + i, 'manual');
+      state.beginPrompt('question ' + i);
       state.appendText('answer ' + i);
       await state.finishDone();
     }
@@ -28,7 +28,7 @@ test('pages ten messages without truncating stored history and rejects stale cur
     assert.equal(first.history?.before, null);
     tail.messages[0].text = 'client mutation';
     assert.deepEqual(state.snapshot(), full);
-    state.beginPrompt('new question', 'manual');
+    state.beginPrompt('new question');
     assert.deepEqual(state.snapshot({ before: middle.history!.before! }).messages, first.messages);
     assert.throws(() => state.snapshot({ before: 'not-a-cursor' }), /invalid_transcript_cursor/);
     await state.clear();
@@ -44,7 +44,7 @@ for (const typed of [false, true]) {
     try {
       const state = await createTranscriptState(join(dir, 'transcript.json'));
       for (let turn = 0; turn < 7; turn++) {
-        state.beginPrompt('question ' + turn, 'manual');
+        state.beginPrompt('question ' + turn);
         state.appendText('checking ' + turn, typed ? { phase: 'commentary' } : undefined);
         for (let tool = 0; tool < 6; tool++) {
           state.mergeActivity({
@@ -73,7 +73,7 @@ test('very long process history stays bounded and pages without losing records',
   const dir = await mkdtemp(join(tmpdir(), 'cc-remote-transcript-long-pages-'));
   try {
     const state = await createTranscriptState(join(dir, 'transcript.json'));
-    state.beginPrompt('question', 'manual');
+    state.beginPrompt('question');
     for (let tool = 0; tool < 450; tool++) {
       state.mergeActivity({ id: `tool-${tool}`, kind: 'tool', state: 'done', toolName: 'Read' });
     }
@@ -111,7 +111,7 @@ test('background save failure stays recoverable and flush retries unsaved histor
           console.warn = (...args) => { warn(...args); resolve(); };
         });
         const timeout = setTimeout(() => { throw new Error('save_failure_timeout'); }, 3000);
-        state.beginPrompt('keep this question', 'manual');
+        state.beginPrompt('keep this question');
         state.appendText('keep this answer');
         await failed;
         await assert.rejects(state.flush());
@@ -138,10 +138,9 @@ test('persists the authoritative transcript and restores it after restart', asyn
   const path = join(dir, 'transcript.json');
   try {
     const state = await createTranscriptState(path);
-    assert.equal(state.snapshot().permissionMode, 'auto');
-    state.beginPrompt('检查项目', 'manual');
+    state.beginPrompt('检查项目');
     state.appendText('已经检查完成');
-    state.setSessionInfo({ model: 'claude-opus-4-8', contextWindow: 200000, remainingTokens: 175000 });
+    state.setSessionInfo({ model: 'gpt-test-codex', contextWindow: 200000, remainingTokens: 175000 });
     state.setEngineSessionId('session-1');
     await state.finishDone();
 
@@ -153,10 +152,8 @@ test('persists the authoritative transcript and restores it after restart', asyn
       updatedAt: restored.snapshot().updatedAt,
       engineSessionId: 'session-1',
       sandboxMode: undefined,
-      permissionMode: 'manual',
-      pendingPermissions: [],
       sessionInfo: {
-        model: 'claude-opus-4-8',
+        model: 'gpt-test-codex',
         contextWindow: 200000,
         remainingTokens: 175000,
       },
@@ -175,7 +172,7 @@ test('keeps leading whitespace stream fragments until visible text arrives', asy
   const path = join(dir, 'transcript.json');
   try {
     const state = await createTranscriptState(path);
-    state.beginPrompt('写代码', 'manual');
+    state.beginPrompt('写代码');
     state.appendText('    ');
     assert.equal(
       state.snapshot().messages.some((message) => message.role === 'assistant'),
@@ -204,7 +201,7 @@ test('discards whitespace-only prefix when the turn ends without visible text', 
   const path = join(dir, 'transcript.json');
   try {
     const state = await createTranscriptState(path);
-    state.beginPrompt('空回复', 'manual');
+    state.beginPrompt('空回复');
     state.appendText('  \n');
     await state.finishDone();
     assert.equal(state.snapshot().messages.length, 2);
@@ -261,7 +258,7 @@ test('keeps safe activity metadata and clears the conversation atomically', asyn
   const path = join(dir, 'transcript.json');
   try {
     const state = await createTranscriptState(path);
-    state.beginPrompt('读取文件', 'manual');
+    state.beginPrompt('读取文件');
     state.mergeActivity({
       id: 'tool-1',
       kind: 'tool',
@@ -291,47 +288,12 @@ test('keeps safe activity metadata and clears the conversation atomically', asyn
   }
 });
 
-test('persists bypass mode for the whole conversation', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'cc-remote-transcript-'));
-  const path = join(dir, 'transcript.json');
-  try {
-    const state = await createTranscriptState(path);
-    state.beginPrompt('执行命令', 'bypassPermissions');
-    state.addPermission({
-      requestId: 'permission-1',
-      toolName: 'Bash',
-      input: { command: 'npm test' },
-      detail: 'npm test',
-      description: 'Run tests',
-    });
-    await state.flush();
-
-    assert.equal(state.snapshot().permissionMode, 'bypassPermissions');
-    assert.deepEqual(state.snapshot().pendingPermissions, [{
-      requestId: 'permission-1',
-      toolName: 'Bash',
-      detail: 'npm test',
-      description: 'Run tests',
-    }]);
-
-    state.removePermission('permission-1');
-    await state.finishStopped();
-    assert.equal(state.snapshot().permissionMode, 'bypassPermissions');
-    assert.deepEqual(state.snapshot().pendingPermissions, []);
-
-    const restored = await createTranscriptState(path);
-    assert.equal(restored.snapshot().permissionMode, 'bypassPermissions');
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
 test('persists attachment metadata without exposing local file paths', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'cc-remote-transcript-attachments-'));
   const path = join(dir, 'transcript.json');
   try {
     const state = await createTranscriptState(path);
-    state.beginPrompt('分析截图', 'manual', [{
+    state.beginPrompt('分析截图', [{
       id: 'attachment-1',
       name: 'screen.png',
       mimeType: 'image/png',
@@ -357,13 +319,13 @@ test('process history survives completion, repeated IDs and restart', async () =
   const path = join(dir, 'transcript.json');
   try {
     const state = await createTranscriptState(path);
-    state.beginPrompt('first', 'auto');
+    state.beginPrompt('first');
     state.mergeActivity({ id: 'thinking', kind: 'thinking', state: 'running', detail: 'First thought.' });
     state.mergeActivity({ id: 'thinking', kind: 'thinking', state: 'done', durationMs: 3200 });
     state.mergeActivity({ id: 'summary', kind: 'summary', state: 'done', durationMs: 90000 });
     state.appendText('First answer.');
     await state.finishDone();
-    state.beginPrompt('second', 'auto');
+    state.beginPrompt('second');
     state.mergeActivity({ id: 'thinking', kind: 'thinking', state: 'running', detail: 'Second thought.' });
     await state.finishStopped();
     const restored = await createTranscriptState(path);
@@ -383,14 +345,14 @@ test('tool progress and text close thinking, error preserves tool evidence', asy
   const dir = await mkdtemp(join(tmpdir(), 'cc-remote-process-'));
   try {
     const state = await createTranscriptState(join(dir, 'transcript.json'));
-    state.beginPrompt('check', 'auto');
+    state.beginPrompt('check');
     state.mergeActivity({ id: 'thinking', kind: 'thinking', state: 'running', detail: 'Check files.' });
     state.mergeActivity({ id: 'read', kind: 'tool', state: 'running', toolName: 'Read', detail: 'README.md' });
     assert.equal(state.snapshot().messages[1].activityState, 'done');
     await state.finishError('failed');
     assert.equal(state.snapshot().messages[2].activityState, 'error');
     assert.equal(state.snapshot().messages[2].activityDetail, 'README.md');
-    state.beginPrompt('reply', 'auto');
+    state.beginPrompt('reply');
     state.mergeActivity({ id: 'thinking', kind: 'thinking', state: 'running' });
     state.appendText('answer');
     assert.equal(state.snapshot().messages.at(-2)?.activityState, 'done');

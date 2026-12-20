@@ -18,28 +18,14 @@ import { browseDirectories, DirectoryError } from './directoryService.js';
 import {
   AttachmentStore,
   attachmentDescriptor,
-  promptWithAttachments,
   type StoredAttachment,
 } from './attachmentStore.js';
 import { readAttachments } from './attachmentUpload.js';
 import { collectReplyFiles, resolveReplyFileRoots, type ReplyFileRoots } from './replyFiles.js';
 import type { TranscriptMessage } from './transcriptState.js';
 import {
-  ClaudeBridge,
-  discoverClaudeCommands,
-  extractClaudeActivities,
-  extractClaudeCommandCatalog,
-  extractClaudeSessionInfo,
-  isMissingConversationError,
-  mergeClaudeSessionInfo,
-  restoreClaudeSessionInfo,
-  type ClaudeActivity,
-  type ClaudePermissionMode,
-  type ClaudePermissionRequest,
-  type ClaudeSessionInfo,
-} from './claudeBridge.js';
-import {
   CodexBridge,
+  type CodexQuestion,
   extractCodexActivities,
   extractCodexQuestion,
   extractCodexSessionInfo,
@@ -53,12 +39,11 @@ import {
   type AgentEngine,
   type CodexSandboxMode,
   type CodexServiceTier,
-  type EngineBridge,
+  type EngineActivity,
   type EngineCommandOption,
   type EngineTextMetadata,
 } from './engineBridge.js';
 import { createRunFlight } from './runFlight.js';
-import { ClaudeHistoryReader, syncClaudeSessionHistory } from './claudeSessionHistory.js';
 import { MAX_NATIVE_SESSION_BYTES, type NativeHistory } from './nativeHistory.js';
 import { PeerTransport, peerIceServers, readPeerSettings } from './peerTransport.js';
 
@@ -66,11 +51,6 @@ const HOST = process.env.HOST || '127.0.0.1';
 const PORT = Number(process.env.PORT || 8787);
 const PUBLIC_ORIGIN = (process.env.PUBLIC_ORIGIN || `http://${HOST}:${PORT}`).replace(/\/+$/, '');
 const WORKSPACE_DIR = process.env.WORKSPACE_DIR || process.cwd();
-const CLAUDE_BIN = process.env.CLAUDE_BIN || 'claude';
-// ponytail: test/fixture only — pipe-separated argv before Claude flags
-const CLAUDE_ARGS = process.env.CLAUDE_ARGS
-  ? process.env.CLAUDE_ARGS.split('|').filter(Boolean)
-  : undefined;
 const DEFAULT_CODEX = defaultCodexCommand();
 const CODEX_BIN = process.env.CODEX_BIN || DEFAULT_CODEX.bin;
 const CODEX_ARGS = [
@@ -80,7 +60,6 @@ const CODEX_ARGS = [
     : []),
 ];
 const DEVICE_NAME = process.env.DEVICE_NAME || hostname();
-const ALLOW_BYPASS_PERMISSIONS = process.env.ALLOW_BYPASS_PERMISSIONS !== '0';
 
 function readBoundedIntEnv(
   name: string,
@@ -156,19 +135,16 @@ const auth = await createAuthState(undefined, MAX_PAIRED_DEVICES);
 const localControl = await createLocalControlState();
 const peerSettings = await readPeerSettings();
 const peerTransports = new WeakMap<WebSocket, PeerTransport>();
-const projectSessions = await createProjectSessionState({ initialWorkspace: WORKSPACE_DIR });
+const runs = new Map<string, SessionRun>();
+const projectSessions = await createProjectSessionState({
+  initialWorkspace: WORKSPACE_DIR,
+  needsAttention: id => {
+    const run = runs.get(id);
+    return !!run && [...run.questions.values()].some(question => question.questions?.length && !question.closed);
+  },
+});
 // Align cold start with "cc-remote already running" register path: activate WORKSPACE_DIR.
 await projectSessions.registerProject(WORKSPACE_DIR);
-{
-  const startupSessions = projectSessions.catalog().sessions;
-  const STARTUP_SYNC_CONCURRENCY = 12;
-  for (let i = 0; i < startupSessions.length; i += STARTUP_SYNC_CONCURRENCY) {
-    await Promise.all(startupSessions.slice(i, i + STARTUP_SYNC_CONCURRENCY).map(session => {
-      const context = projectSessions.getSession(session.id);
-      return context ? syncNativeClaudeHistory(context) : Promise.resolve();
-    }));
-  }
-}
 const attachments = new AttachmentStore();
 let activeContext = projectSessions.active();
 const workspaceServices = new Map<string, WorkspaceService>();
@@ -181,26 +157,24 @@ function getWorkspaceService(projectPath: string): WorkspaceService {
   return service;
 }
 let workspace = getWorkspaceService(activeContext.project.path);
-let bridge = createBridge(activeContext.project.path, activeContext.session.engine);
-const claudeHistoryReader = new ClaudeHistoryReader();
+let bridge = createBridge(activeContext.project.path);
 let historyBridge: CodexBridge | undefined;
 const historyErrors = new Map<string, string>();
 const replyFileRevisions = new WeakMap<SessionContext['transcript'], number>();
 const scannedReplyMessageText = new WeakMap<TranscriptMessage, string>();
 const nativeHistoryRefreshes = new Map<string, Promise<void>>();
 let nativeHistoryCommit: Promise<boolean> | undefined;
-const runFlight = createRunFlight(() => activeContext.session.engine === 'claude' && bridge.isRunning());
+const runFlight = createRunFlight();
 const MAX_CODEX_RUNS = 2;
 type SessionRun = {
   id: string;
   context: SessionContext;
-  bridge?: EngineBridge;
+  bridge?: CodexBridge;
   startedAt?: number;
   stopRequested: boolean;
-  latestQuestion?: Record<string, unknown>;
+  questions: Map<string, CodexQuestion & { sending?: boolean; closed?: boolean }>;
   textBatch?: { text: string; metadata?: EngineTextMetadata; timer: NodeJS.Timeout };
 };
-const runs = new Map<string, SessionRun>();
 const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_BODY_BYTES });
 const openSockets = new Set<WebSocket>();
 const authedSockets = new Map<WebSocket, string>();
@@ -233,10 +207,6 @@ const commandDiscoveries = new Map<string, Promise<EngineCommandOption[]>>();
 const promptReceipts = new Map<string, PromptReceipt>();
 const MAX_PROMPT_RECEIPTS = 256;
 let nextRunId = 0;
-await applyRestoredClaudeSessionInfo(
-  activeContext,
-  activeContext.transcript.meta().engineSessionId,
-);
 
 const server = createServer(async (req, res) => {
   try {
@@ -252,7 +222,8 @@ const server = createServer(async (req, res) => {
     if (req.method !== 'GET') return sendJson(res, 405, { error: 'method_not_allowed' });
     await serveStatic(res, url.pathname);
   } catch (err) {
-    sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+    const error = err instanceof Error ? err.message : String(err);
+    sendJson(res, error === 'invalid_engine' ? 400 : 500, { error });
   }
 });
 
@@ -387,12 +358,14 @@ wss.on('connection', ws => {
         send(ws, { type: 'catalog', ...projectSessions.catalog() });
         // A brief disconnect can span a question while Codex keeps working.
         for (const run of runs.values()) {
-          if (run.latestQuestion && !run.stopRequested) send(ws, run.latestQuestion);
+          if (run.stopRequested) continue;
+          for (const question of run.questions.values()) {
+            if (!question.closed) send(ws, codexQuestionMessage(run, question));
+          }
         }
         const cacheEntry = commandCaches.get(commandCacheKey(activeContext));
         const commands = cacheEntry?.commands || [];
         send(ws, sessionMessage({ type: 'commands', ...commandPayload(commands), loaded: Boolean(cacheEntry) }));
-        if (activeContext.session.engine === 'claude') void refreshCommands(false).catch(() => {});
         const sessionInfo = activeContext.transcript.meta().sessionInfo;
         if (Object.keys(sessionInfo).length) {
           send(ws, sessionMessage({ type: 'session_info', ...sessionInfo }));
@@ -407,7 +380,7 @@ wss.on('connection', ws => {
           ...(unchanged ? { messages: [], unchanged: true } : {}),
           ...taskStatus(activeContext),
         }, activeContext));
-        send(ws, sessionMessage(permissionCapabilities(activeContext)));
+        send(ws, sessionMessage(permissionCapabilities()));
         void refreshNativeHistory(activeContext);
         return true;
       },
@@ -478,7 +451,6 @@ server.listen(PORT, HOST, () => {
   console.log(`Public origin: ${PUBLIC_ORIGIN}`);
   console.log(`Device name: ${DEVICE_NAME}`);
   refreshPairing();
-  if (activeContext.session.engine === 'claude') void refreshCommands(false).catch(() => {});
 });
 
 async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
@@ -533,7 +505,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
   if (req.method === 'POST' && url.pathname === '/api/local/shutdown') {
     const body = await readJson<{ force?: boolean }>(req);
     if ((runFlight.isBusy() || runs.size > 0) && body.force !== true) {
-      sendJson(res, 409, { error: 'claude_is_busy' });
+      sendJson(res, 409, { error: 'session_busy' });
       return;
     }
     shuttingDown = true;
@@ -560,8 +532,8 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
   }
 
   if (req.method === 'POST' && url.pathname === '/api/local/projects/register') {
-    if (!runFlight.tryBegin('mutate')) {
-      sendJson(res, 409, { error: 'claude_is_busy' });
+    if (!runFlight.tryBegin()) {
+      sendJson(res, 409, { error: 'session_busy' });
       return;
     }
     try {
@@ -656,11 +628,13 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
   }
 
   if (req.method === 'POST' && url.pathname === '/api/projects/open-directory') {
-    if (!runFlight.tryBegin('mutate')) return sendJson(res, 409, { error: 'claude_is_busy' });
+    if (!runFlight.tryBegin()) return sendJson(res, 409, { error: 'session_busy' });
     try {
       const body = await readJson<{ path?: unknown; engine?: unknown }>(req);
-      if (!body || !isAgentEngine(body.engine)) return sendJson(res, 400, { error: 'invalid_engine' });
-      const context = await projectSessions.createSessionAtDirectory(body.path, body.engine);
+      if (!body || (body.engine !== undefined && !isAgentEngine(body.engine))) {
+        return sendJson(res, 400, { error: 'invalid_engine' });
+      }
+      const context = await projectSessions.createSessionAtDirectory(body.path, body.engine ?? 'codex');
       await selectActiveSession(context);
       const catalog = projectSessions.catalog();
       broadcastActiveSession(catalog);
@@ -683,15 +657,13 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
   }
 
   if (req.method === 'GET' && url.pathname === '/api/native-sessions') {
-    const engine = url.searchParams.get('engine');
+    const engine = url.searchParams.get('engine') ?? 'codex';
     const cursor = url.searchParams.get('cursor') ?? undefined;
     if (!isAgentEngine(engine) || (cursor !== undefined && (!cursor || cursor.length > 2048))) {
       return sendJson(res, 400, { error: 'invalid_session_selection' });
     }
     try {
-      const page = engine === 'claude'
-        ? await claudeHistoryReader.listSessions(cursor)
-        : await getHistoryBridge().listSessions(cursor);
+      const page = await getHistoryBridge().listSessions(cursor);
       sendJson(res, 200, { ...page, maxSessionBytes: MAX_NATIVE_SESSION_BYTES });
     } catch (error) {
       if (error instanceof Error && error.message === 'invalid_cursor') {
@@ -704,20 +676,16 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
   }
 
   if (req.method === 'POST' && url.pathname === '/api/native-sessions/sync') {
-    if (runs.size > 0 || !runFlight.tryBegin('mutate')) return sendJson(res, 409, { error: 'claude_is_busy' });
+    if (runs.size > 0 || !runFlight.tryBegin()) return sendJson(res, 409, { error: 'session_busy' });
     try {
       const body = await readJson<{ engine?: unknown; sessionId?: unknown }>(req);
       if (!body || !isAgentEngine(body.engine) || typeof body.sessionId !== 'string'
           || !/^[a-zA-Z0-9_-]{1,200}$/.test(body.sessionId)) {
         return sendJson(res, 400, { error: 'invalid_session_selection' });
       }
-      const native = body.engine === 'claude'
-        ? await claudeHistoryReader.getSessionInfo(body.sessionId)
-        : await getHistoryBridge().getSessionInfo(body.sessionId);
+      const native = await getHistoryBridge().getSessionInfo(body.sessionId);
       if (!native) return sendJson(res, 404, { error: 'native_session_not_found' });
-      const history = body.engine === 'claude'
-        ? await claudeHistoryReader.read(body.sessionId, MAX_NATIVE_SESSION_BYTES)
-        : await getHistoryBridge().readHistory(body.sessionId, MAX_NATIVE_SESSION_BYTES);
+      const history = await getHistoryBridge().readHistory(body.sessionId, MAX_NATIVE_SESSION_BYTES);
       if (!history) return sendJson(res, 404, { error: 'native_session_not_found' });
       const context = await projectSessions.importNativeSession(native, history);
       await selectActiveSession(context);
@@ -754,10 +722,6 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     const currentBridge = bridge;
     try {
       if (url.pathname === '/api/models') {
-        if (!(currentBridge instanceof CodexBridge)) {
-          sendJson(res, 400, { error: 'model_catalog_not_supported' });
-          return;
-        }
         const models = await currentBridge.listModels();
         sendJson(res, 200, sessionMessage({ models }, context));
       } else {
@@ -805,7 +769,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     ? url.pathname.match(/^\/api\/projects\/([^/]+)\/sessions$/)
     : null;
   if (createSessionMatch) {
-    if (!runFlight.tryBegin('mutate')) return sendJson(res, 409, { error: 'claude_is_busy' });
+    if (!runFlight.tryBegin()) return sendJson(res, 409, { error: 'session_busy' });
     try {
       const body = await readJson<{ engine?: unknown }>(req);
       const context = await projectSessions.createSession(
@@ -832,7 +796,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     ? url.pathname.match(/^\/api\/sessions\/([^/]+)\/select$/)
     : null;
   if (selectSessionMatch) {
-    if (!runFlight.tryBegin('mutate')) return sendJson(res, 409, { error: 'claude_is_busy' });
+    if (!runFlight.tryBegin()) return sendJson(res, 409, { error: 'session_busy' });
     try {
       const context = await projectSessions.selectSession(decodeURIComponent(selectSessionMatch[1]));
       await selectActiveSession(context);
@@ -858,14 +822,13 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     ? url.pathname.match(/^\/api\/sessions\/([^/]+)\/title$/)
     : null;
   if (renameSessionMatch) {
-    if (!runFlight.tryBegin('mutate')) return sendJson(res, 409, { error: 'claude_is_busy' });
+    if (!runFlight.tryBegin()) return sendJson(res, 409, { error: 'session_busy' });
     try {
       const body = await readJson<{ title?: string }>(req);
       const context = await projectSessions.setSessionTitle(
         decodeURIComponent(renameSessionMatch[1]),
         body.title || '',
       );
-      await syncNativeClaudeHistory(context);
       const catalog = projectSessions.catalog();
       broadcastCatalog(catalog);
       sendJson(res, 200, { ok: true, ...catalog });
@@ -885,7 +848,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     ? url.pathname.match(/^\/api\/sessions\/([^/]+)\/(pin|restore)$/)
     : null;
   if (sessionMetadataMatch) {
-    if (!runFlight.tryBegin('mutate')) return sendJson(res, 409, { error: 'claude_is_busy' });
+    if (!runFlight.tryBegin()) return sendJson(res, 409, { error: 'session_busy' });
     try {
       const sessionId = decodeURIComponent(sessionMetadataMatch[1]);
       if (sessionMetadataMatch[2] === 'restore') {
@@ -912,10 +875,10 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     ? url.pathname.match(/^\/api\/sessions\/([^/]+)\/archive$/)
     : null;
   if (archiveSessionMatch) {
-    if (!runFlight.tryBegin('mutate')) return sendJson(res, 409, { error: 'claude_is_busy' });
+    if (!runFlight.tryBegin()) return sendJson(res, 409, { error: 'session_busy' });
     try {
       const sessionId = decodeURIComponent(archiveSessionMatch[1]);
-      if (runs.has(sessionId)) return sendJson(res, 409, { error: 'claude_is_busy' });
+      if (runs.has(sessionId)) return sendJson(res, 409, { error: 'session_busy' });
       const next = await projectSessions.archiveSession(sessionId);
       const catalog = projectSessions.catalog();
       if (next.session.id !== activeContext.session.id) {
@@ -929,7 +892,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const status = message === 'session_not_found' ? 404
-        : message === 'claude_is_busy' ? 409
+        : message === 'session_busy' ? 409
         : message === 'last_session' ? 400
         : 400;
       sendJson(res, status, { error: message });
@@ -943,14 +906,13 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     ? url.pathname.match(/^\/api\/sessions\/([^/]+)$/)
     : null;
   if (deleteSessionMatch) {
-    if (!runFlight.tryBegin('mutate')) return sendJson(res, 409, { error: 'claude_is_busy' });
+    if (!runFlight.tryBegin()) return sendJson(res, 409, { error: 'session_busy' });
     try {
       const sessionId = decodeURIComponent(deleteSessionMatch[1]);
-      if (runs.has(sessionId)) return sendJson(res, 409, { error: 'claude_is_busy' });
+      if (runs.has(sessionId)) return sendJson(res, 409, { error: 'session_busy' });
       const existing = projectSessions.getSession(sessionId);
       if (!existing) return sendJson(res, 404, { error: 'session_not_found' });
       const result = await projectSessions.deleteSession(sessionId);
-      claudeHistoryReader.forget(existing.transcript.meta().engineSessionId || '');
       historyErrors.delete(sessionId);
       await attachments.removeSessionDirectory(existing.project.id, sessionId);
       const next = projectSessions.active();
@@ -965,7 +927,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const status = message === 'session_not_found' ? 404
-        : message === 'claude_is_busy' ? 409
+        : message === 'session_busy' ? 409
         : 400;
       sendJson(res, status, { error: message });
     } finally {
@@ -1095,7 +1057,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
   }
 
   if (req.method === 'POST' && url.pathname === '/api/new-conversation') {
-    if (!runFlight.tryBegin('mutate')) return sendJson(res, 409, { error: 'claude_is_busy' });
+    if (!runFlight.tryBegin()) return sendJson(res, 409, { error: 'session_busy' });
     try {
       const body = await readJson<{ engine?: unknown }>(req);
       const context = await projectSessions.createSession(
@@ -1103,7 +1065,6 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
         undefined,
         normalizeAgentEngine(body.engine),
       );
-      await auth.setClaudeSessionId(undefined);
       await selectActiveSession(context);
       broadcastActiveSession();
       sendJson(res, 200, { ok: true, sessionId: context.session.id });
@@ -1141,10 +1102,9 @@ async function handleWsMessage(
     type?: string;
     text?: string;
     token?: string;
-    permissionMode?: string;
     sandboxMode?: unknown;
-    requestId?: string;
-    decision?: string;
+    questionId?: string;
+    answers?: unknown;
     sessionId?: string;
     runId?: string;
     promptId?: unknown;
@@ -1192,7 +1152,7 @@ async function handleWsMessage(
   if (msg.type === 'select_session') {
     if (!msg.sessionId) throw new Error('session_required');
     if (nativeHistoryCommit) await nativeHistoryCommit;
-    if (!runFlight.tryBegin('mutate')) throw new Error('claude_is_busy');
+    if (!runFlight.tryBegin()) throw new Error('session_busy');
     try {
       const context = await projectSessions.selectSession(msg.sessionId);
       await selectActiveSession(context);
@@ -1203,16 +1163,37 @@ async function handleWsMessage(
     return;
   }
 
-  if (msg.type === 'permission_response') {
-    if (typeof msg.requestId !== 'string' || (msg.decision !== 'allow' && msg.decision !== 'deny')) {
-      throw new Error('invalid_permission_response');
+  if (msg.type === 'codex_answer') {
+    const { sessionId, runId, questionId, answers } = msg;
+    if (typeof sessionId !== 'string' || typeof runId !== 'string' || typeof questionId !== 'string') return;
+    const run = runs.get(sessionId);
+    const question = run?.questions.get(questionId);
+    const result = { type: 'codex_question_result', sessionId, runId, questionId };
+    if (!run || run.id !== runId || run.stopRequested || !run.bridge
+        || !question?.questions || question.closed) {
+      send(ws, { ...result, status: 'expired' });
+      return;
     }
-    const context = projectSessions.getSession(msg.sessionId ?? activeContext.session.id);
-    if (!context) throw new Error('session_not_found');
-    const run = runs.get(context.session.id);
-    if (!run || (msg.runId !== undefined && msg.runId !== run.id)
-      || !run.bridge?.respondToPermission(msg.requestId, msg.decision)) {
-      send(ws, sessionMessage({ type: 'permission_expired', requestId: msg.requestId }, context, msg.runId));
+    if (question.sending) return;
+    if (!Array.isArray(answers) || answers.length !== question.questions.length
+        || !answers.every(answer => typeof answer === 'string' && answer.trim())) {
+      send(ws, { ...result, status: 'failed' });
+      return;
+    }
+    question.sending = true;
+    try {
+      const text = await run.bridge.answerQuestion(question, answers);
+      question.closed = true;
+      if (text && runs.get(sessionId) === run && run.context.transcript.meta().running) {
+        flushTextDeltaBatch(run);
+        run.context.transcript.appendSteer(text);
+        broadcastNativeTranscript(run.context, run.id);
+      }
+      broadcast({ ...result, status: 'answered' });
+      broadcastCatalog();
+    } catch {
+      question.sending = false;
+      broadcast({ ...result, status: 'failed' });
     }
     return;
   }
@@ -1230,17 +1211,13 @@ async function handleWsMessage(
   if (nativeHistoryCommit) await nativeHistoryCommit;
   if (shuttingDown) throw new Error('shutting_down');
   const promptId = parsePromptId(msg.promptId);
-  const promptContext = msg.sessionId
-    ? projectSessions.getSession(msg.sessionId)
-    : activeContext;
+  if (typeof msg.sessionId !== 'string' || !msg.sessionId) throw new Error('session_required');
+  const promptContext = projectSessions.getSession(msg.sessionId);
   if (!promptContext) throw new Error('session_not_found');
   if (promptContext.session.archivedAt) throw new Error('session_archived');
-  const engine = normalizeAgentEngine(msg.engine, promptContext.session.engine);
-  if (engine !== promptContext.session.engine) throw new Error('engine_mismatch');
-  const sandboxMode = engine === 'codex'
-    ? normalizeCodexSandboxMode(msg.sandboxMode)
-    : undefined;
-  const serviceTier = engine === 'codex' ? msg.serviceTier : undefined;
+  const engine = normalizeAgentEngine(msg.engine);
+  const sandboxMode = normalizeCodexSandboxMode(msg.sandboxMode);
+  const serviceTier = msg.serviceTier;
   if (serviceTier !== undefined && serviceTier !== 'default' && serviceTier !== 'priority') {
     throw new Error('invalid_codex_service_tier');
   }
@@ -1271,12 +1248,10 @@ async function handleWsMessage(
       return;
     }
   }
-  const busy = runs.has(promptContext.session.id) || (engine === 'claude'
-    ? runs.size > 0 || !runFlight.tryBegin('prompt')
-    : runFlight.isBusy());
-  const atCodexLimit = engine === 'codex' && runs.size >= MAX_CODEX_RUNS;
+  const busy = runs.has(promptContext.session.id) || runFlight.isBusy();
+  const atCodexLimit = runs.size >= MAX_CODEX_RUNS;
   if (busy || atCodexLimit) {
-    const message = busy ? 'claude_is_busy' : 'codex_concurrency_limit';
+    const message = busy ? 'session_busy' : 'codex_concurrency_limit';
     if (promptId) {
       send(ws, sessionMessage({
         type: 'error',
@@ -1287,7 +1262,9 @@ async function handleWsMessage(
     }
     throw new Error(message);
   }
-  const run: SessionRun = { id: `run-${++nextRunId}`, context: promptContext, stopRequested: false };
+  const run: SessionRun = {
+    id: `run-${++nextRunId}`, context: promptContext, stopRequested: false, questions: new Map(),
+  };
   const runId = run.id;
   runs.set(promptContext.session.id, run);
   if (promptId) {
@@ -1302,7 +1279,7 @@ async function handleWsMessage(
     sendPromptAccepted(ws, promptId, receipt);
   }
   try {
-    await runPromptFlight(run, msg, prompt, attachmentIds, engine, sandboxMode, serviceTier);
+    await runPromptFlight(run, msg, prompt, attachmentIds, sandboxMode, serviceTier);
   } catch (error) {
     if (run.stopRequested && run.startedAt === undefined) return;
     if (run.startedAt !== undefined) {
@@ -1332,43 +1309,23 @@ async function handleWsMessage(
     }
     if (run.bridge !== bridge) run.bridge?.close();
     runs.delete(promptContext.session.id);
-    if (engine === 'claude') runFlight.end();
   }
 }
 
 async function runPromptFlight(
   run: SessionRun,
   msg: {
-    permissionMode?: string;
     model?: unknown;
     effort?: unknown;
-    engine?: unknown;
-    sandboxMode?: unknown;
   },
   prompt: string,
   attachmentIds: string[],
-  engine: AgentEngine,
-  sandboxMode: CodexSandboxMode | undefined,
+  sandboxMode: CodexSandboxMode,
   serviceTier: CodexServiceTier | undefined,
 ): Promise<void> {
-  const permissionMode = parsePermissionMode(msg.permissionMode);
-  const model = engine === 'codex' && msg.engine === undefined
-    ? undefined
-    : normalizeEngineModel(msg.model);
+  const model = normalizeEngineModel(msg.model);
   const effort = normalizeEngineEffort(msg.effort);
-  if (engine === 'claude'
-    && permissionMode === 'bypassPermissions'
-    && !ALLOW_BYPASS_PERMISSIONS) {
-    throw new Error('bypass_permissions_disabled');
-  }
   const { context: runContext, id: runId } = run;
-  if (engine === 'claude' && runContext.session.id !== activeContext.session.id) {
-    const context = await projectSessions.selectSession(runContext.session.id);
-    // Abort if stop arrived while we were switching sessions.
-    if (run.stopRequested) return;
-    await selectActiveSession(context);
-    broadcastActiveSession();
-  }
 
   if (run.stopRequested) return;
   const promptAttachments = await attachments.resolveMany(
@@ -1376,22 +1333,13 @@ async function runPromptFlight(
     runContext.session.id,
     attachmentIds,
   );
-  if (engine === 'codex'
-    && promptAttachments.some(attachment => !attachment.mimeType.startsWith('image/'))) {
+  if (promptAttachments.some(attachment => !attachment.mimeType.startsWith('image/'))) {
     throw new Error('codex_only_supports_image_attachments');
   }
-  const uploadDirectory = engine === 'claude'
-    ? await attachments.ensureSessionDirectory(
-        runContext.project.id,
-        runContext.session.id,
-      )
-    : undefined;
   if (run.stopRequested) return;
 
   const displayPrompt = prompt;
-  const enginePrompt = engine === 'claude'
-    ? promptWithAttachments(prompt, promptAttachments)
-    : prompt || '请查看附件并根据内容处理。';
+  const enginePrompt = prompt || '请查看附件并根据内容处理。';
   let historyChanged: boolean;
   try {
     historyChanged = await syncNativeMessages(runContext, true);
@@ -1409,11 +1357,10 @@ async function runPromptFlight(
   run.startedAt = Date.now();
   runContext.transcript.beginPrompt(
     displayPrompt,
-    permissionMode,
     promptAttachments.map(attachmentDescriptor),
     sandboxMode,
     enginePrompt,
-    /^\/compact(?:\s|$)/.test(prompt) || engine === 'codex' && /^\/review(?:\s|$)/.test(prompt),
+    /^\/(?:compact|review)(?:\s|$)/.test(prompt),
   );
   if (historyChanged) broadcastNativeTranscript(runContext, runId);
   await projectSessions.setSessionTitleFromPrompt(
@@ -1441,51 +1388,44 @@ async function runPromptFlight(
   }, runContext, runId));
 
   const runBridge = run.bridge = runContext.session.id === activeContext.session.id
-    ? bridge : createBridge(runContext.project.path, engine);
-  const runEngine = (sessionId: string | undefined) => runBridge.run({
+    ? bridge : createBridge(runContext.project.path);
+  const result = await runBridge.run({
     prompt: enginePrompt,
-    sessionId,
+    sessionId: runContext.transcript.meta().engineSessionId,
     onPrompt: prompt => runContext.transcript.setNativePrompt(prompt),
-    additionalDirectories: uploadDirectory ? [uploadDirectory] : undefined,
-    imagePaths: engine === 'codex'
-      ? promptAttachments.map(attachment => attachment.path)
-      : undefined,
-    permissionMode,
+    imagePaths: promptAttachments.map(attachment => attachment.path),
     sandboxMode,
     model,
     effort,
     serviceTier,
     onEvent: event => {
-      if (engine === 'codex' && !run.stopRequested) {
+      if (!run.stopRequested) {
         const question = extractCodexQuestion(event);
-        if (question && question.questionId !== run.latestQuestion?.questionId) {
-          run.latestQuestion = sessionMessage({ type: 'codex_question', ...question }, runContext, runId);
-          broadcast(run.latestQuestion);
+        if (question && !run.questions.has(question.questionId)) {
+          run.questions.set(question.questionId, question);
+          broadcast(codexQuestionMessage(run, question));
+          if (question.questions?.length) broadcastCatalog();
+        }
+        if (event && typeof event === 'object' && 'type' in event && event.type === 'serverRequest.resolved'
+            && 'requestId' in event) {
+          for (const pending of run.questions.values()) {
+            if (!pending.request || pending.request.id !== event.requestId || pending.closed || pending.sending) continue;
+            pending.closed = true;
+            broadcast(sessionMessage({
+              type: 'codex_question_result', questionId: pending.questionId, status: 'expired',
+            }, runContext, runId));
+            broadcastCatalog();
+          }
         }
       }
-      const commands = engine === 'claude' ? extractClaudeCommandCatalog(event) : [];
-      const cacheKey = commandCacheKey(runContext);
-      const cachedCommands = commandCaches.get(cacheKey)?.commands || [];
-      if (commands.length && JSON.stringify(commands) !== JSON.stringify(cachedCommands)) {
-        commandCaches.set(cacheKey, { commands, updatedAt: Date.now() });
-        broadcast(sessionMessage({ type: 'commands', ...commandPayload(commands) }, runContext, runId));
-      }
-      const nextSessionInfo = engine === 'claude'
-        ? extractClaudeSessionInfo(event)
-        : extractCodexSessionInfo(event);
+      const nextSessionInfo = extractCodexSessionInfo(event);
       if (nextSessionInfo && runContext.transcript.setSessionInfo(nextSessionInfo)) {
         broadcast(sessionMessage({ type: 'session_info', ...runContext.transcript.meta().sessionInfo }, runContext, runId));
       }
-      const activities = engine === 'claude'
-        ? extractClaudeActivities(event)
-        : extractCodexActivities(event);
+      const activities = extractCodexActivities(event);
       if (activities.length) flushTextDeltaBatch(run);
       for (const activity of activities) {
-        const publicActivity = redactAttachmentPaths(
-          activity,
-          promptAttachments,
-          uploadDirectory,
-        );
+        const publicActivity = redactAttachmentPaths(activity, promptAttachments);
         runContext.transcript.mergeActivity(publicActivity);
         broadcast(sessionMessage({ type: 'activity', ...publicActivity }, runContext, runId));
       }
@@ -1495,53 +1435,14 @@ async function runPromptFlight(
     },
     onSessionId: sessionId => {
       runContext.transcript.setEngineSessionId(sessionId);
-      if (engine === 'claude') {
-        void auth.setClaudeSessionId(sessionId).catch(error => {
-          console.warn('[auth] Could not save Claude session:', error);
-        });
-      }
-    },
-    onPermissionRequest: request => {
-      runContext.transcript.addPermission(request);
-      broadcastCatalog();
-      broadcast(sessionMessage(permissionRequestMessage(request), runContext, runId));
-    },
-    onPermissionClosed: requestId => {
-      runContext.transcript.removePermission(requestId);
-      broadcastCatalog();
-      broadcast(sessionMessage({ type: 'permission_resolved', requestId }, runContext, runId));
     },
   });
-
-  const previousSessionId = runContext.transcript.meta().engineSessionId;
-  let result = await runEngine(previousSessionId);
-  if (engine === 'claude'
-    && previousSessionId
-    && result.exitCode !== 0
-    && isMissingConversationError(result.stderr)) {
-    await auth.setClaudeSessionId(undefined);
-    runContext.transcript.setEngineSessionId(undefined);
-    result = run.stopRequested
-      ? { ...result, stopped: true }
-      : await runEngine(undefined);
-  }
 
   // Flush coalesced stream text before terminal events so clients never miss a tail.
   flushTextDeltaBatch(run);
 
   if (result.sessionId) {
     runContext.transcript.setEngineSessionId(result.sessionId);
-    if (engine === 'claude') await auth.setClaudeSessionId(result.sessionId);
-  }
-  if (engine === 'claude') {
-    await syncNativeClaudeHistory(runContext);
-    const restored = await applyRestoredClaudeSessionInfo(
-      runContext,
-      result.sessionId || runContext.transcript.meta().engineSessionId,
-    );
-    if (restored) {
-      broadcast(sessionMessage({ type: 'session_info', ...runContext.transcript.meta().sessionInfo }, runContext, runId));
-    }
   }
   const replyFilesChanged = await syncReplyFiles(runContext);
   if (result.stopped) {
@@ -1558,7 +1459,6 @@ async function runPromptFlight(
       type: 'done',
       exitCode: result.exitCode,
       engineSessionId: result.sessionId,
-      ...(engine === 'claude' ? { claudeSessionId: result.sessionId } : {}),
     }, runContext, runId));
   }
   if (replyFilesChanged) broadcastNativeTranscript(runContext, runId);
@@ -1572,16 +1472,14 @@ async function runPromptFlight(
 }
 
 function redactAttachmentPaths(
-  activity: ClaudeActivity,
+  activity: EngineActivity,
   promptAttachments: StoredAttachment[],
-  uploadDirectory: string | undefined,
-): ClaudeActivity {
+): EngineActivity {
   if (!activity.detail) return activity;
   let detail = activity.detail;
   for (const attachment of promptAttachments) {
     detail = detail.split(attachment.path).join(`附件/${attachment.name}`);
   }
-  if (uploadDirectory) detail = detail.split(uploadDirectory).join('附件');
   return detail === activity.detail ? activity : { ...activity, detail };
 }
 
@@ -1672,7 +1570,6 @@ function commandPayload(commandEntries: EngineCommandOption[]) {
 }
 
 function refreshCommands(force = false): Promise<EngineCommandOption[]> {
-  const project = activeContext.project;
   const context = activeContext;
   const cacheKey = commandCacheKey(context);
   if (!force) {
@@ -1684,9 +1581,7 @@ function refreshCommands(force = false): Promise<EngineCommandOption[]> {
   const existing = commandDiscoveries.get(cacheKey);
   if (existing) return existing;
   const currentBridge = bridge;
-  const discovery = (currentBridge instanceof CodexBridge
-    ? currentBridge.listCommandCatalog()
-    : discoverClaudeCommands({ claudeBin: CLAUDE_BIN, workspaceDir: project.path }))
+  const discovery = currentBridge.listCommandCatalog()
   .then(commands => {
     commandCaches.set(cacheKey, { commands, updatedAt: Date.now() });
     if (bridge === currentBridge) {
@@ -1708,55 +1603,22 @@ function refreshCommands(force = false): Promise<EngineCommandOption[]> {
   return discovery;
 }
 
-function createBridge(workspaceDir: string, engine: AgentEngine): EngineBridge {
-  if (engine === 'codex') {
-    return new CodexBridge({
-      codexBin: CODEX_BIN,
-      codexArgs: CODEX_ARGS,
-      workspaceDir,
-    });
-  }
-  return new ClaudeBridge({
-    claudeBin: CLAUDE_BIN,
-    claudeArgs: CLAUDE_ARGS,
-    workspaceDir,
-    allowBypassPermissions: ALLOW_BYPASS_PERMISSIONS,
-  });
-}
-
-async function syncNativeClaudeHistory(context: SessionContext): Promise<void> {
-  const sessionId = context.transcript.meta().engineSessionId;
-  if (context.session.engine !== 'claude' || !sessionId) return;
-  try {
-    const title = projectSessions.getSession(context.session.id)?.session.title ?? context.session.title;
-    await syncClaudeSessionHistory({ sessionId, title });
-  } catch (error) {
-    console.warn('[claude-history] Could not sync the desktop session list:', error);
-  }
+function createBridge(workspaceDir: string): CodexBridge {
+  return new CodexBridge({ codexBin: CODEX_BIN, codexArgs: CODEX_ARGS, workspaceDir });
 }
 
 function getHistoryBridge(): CodexBridge {
-  return historyBridge ??= new CodexBridge({
-    codexBin: CODEX_BIN, codexArgs: CODEX_ARGS, workspaceDir: WORKSPACE_DIR,
-  });
+  return historyBridge ??= createBridge(WORKSPACE_DIR);
 }
 
 async function syncNativeMessages(context: SessionContext, required = false): Promise<boolean> {
   const meta = context.transcript.meta();
   if (meta.running || (!required && runs.has(context.session.id))) return false;
   let history: NativeHistory | null | undefined;
-  let restoredInfo: ClaudeSessionInfo | null = null;
   let historyError: unknown;
   try {
     if (meta.engineSessionId) {
-      if (context.session.engine === 'claude') {
-        [history, restoredInfo] = await Promise.all([
-          claudeHistoryReader.read(meta.engineSessionId),
-          required ? Promise.resolve(null) : restoreClaudeSessionInfo({ sessionId: meta.engineSessionId }),
-        ]);
-      } else {
-        history = await getHistoryBridge().readHistory(meta.engineSessionId);
-      }
+      history = await getHistoryBridge().readHistory(meta.engineSessionId);
     }
   } catch (error) {
     historyError = error;
@@ -1765,14 +1627,10 @@ async function syncNativeMessages(context: SessionContext, required = false): Pr
   if (!required && (!projectSessions.getSession(context.session.id)
     || runs.has(context.session.id)
     || context.transcript.meta().revision !== meta.revision
-    || !runFlight.tryBegin('mutate'))) return false;
+    || !runFlight.tryBegin())) return false;
   const apply = async (): Promise<boolean> => {
     try {
       if (historyError) throw historyError;
-      if (restoredInfo) {
-        const info = mergeClaudeSessionInfo(meta.sessionInfo, restoredInfo);
-        context.transcript.setSessionInfo(info);
-      }
       const result = history ? await context.transcript.importNativeHistory(history)
         : { changed: false, external: false };
       const filesChanged = await syncReplyFiles(context);
@@ -1809,7 +1667,7 @@ async function syncReplyFiles(context: SessionContext): Promise<boolean> {
   const meta = context.transcript.meta();
   if (replyFileRevisions.get(context.transcript) === meta.revision) return false;
   const messages = context.transcript.messagesView();
-  const codexSessionId = context.session.engine === 'codex' ? meta.engineSessionId : undefined;
+  const codexSessionId = meta.engineSessionId;
   let resolvedRoots: ReplyFileRoots | undefined;
   let changed = false;
   for (let index = 0; index < messages.length; index += 1) {
@@ -1879,36 +1737,19 @@ async function selectActiveSession(context: SessionContext): Promise<void> {
   const previousSessionId = previousContext.session.id;
   if (previousSessionId !== context.session.id) {
     const runningTargetBridge = runs.get(context.session.id)?.bridge;
-    if (bridge instanceof CodexBridge
-      && !runningTargetBridge
+    if (!runningTargetBridge
       && !runs.has(previousSessionId)
       && !bridge.isRunning()
-      && context.session.engine === 'codex'
       && previousContext.project.path === context.project.path) {
       bridge.clearThread();
     } else {
       if (runs.get(previousSessionId)?.bridge !== bridge) bridge.close();
-      bridge = runningTargetBridge ?? createBridge(context.project.path, context.session.engine);
+      bridge = runningTargetBridge ?? createBridge(context.project.path);
     }
   }
   activeContext = context;
   workspace = getWorkspaceService(context.project.path);
   setImmediate(() => { void refreshNativeHistory(context); });
-  if (context.session.engine === 'claude') void refreshCommands(false).catch(() => {});
-}
-
-async function applyRestoredClaudeSessionInfo(
-  context: SessionContext,
-  sessionId: string | undefined,
-): Promise<boolean> {
-  if (context.session.engine !== 'claude' || !sessionId) return false;
-  const restored = await restoreClaudeSessionInfo({ sessionId });
-  if (!restored) return false;
-  const updated = context.transcript.setSessionInfo(
-    mergeClaudeSessionInfo(context.transcript.meta().sessionInfo, restored),
-  );
-  if (updated) await context.transcript.flush();
-  return updated;
 }
 
 function broadcastCatalog(catalog: ProjectSessionCatalog = projectSessions.catalog()): void {
@@ -1934,10 +1775,14 @@ function broadcastActiveSession(
     ...activeContext.transcript.snapshot({}),
     ...taskStatus(activeContext),
   }, activeContext));
-  broadcast(sessionMessage(permissionCapabilities(activeContext)));
+  broadcast(sessionMessage(permissionCapabilities()));
   const cacheEntry = commandCaches.get(commandCacheKey(activeContext));
   const commands = cacheEntry?.commands || [];
   broadcast(sessionMessage({ type: 'commands', ...commandPayload(commands), loaded: Boolean(cacheEntry) }));
+}
+
+function codexQuestionMessage(run: SessionRun, { questionId, question, questions }: CodexQuestion) {
+  return sessionMessage({ type: 'codex_question', questionId, question, questions }, run.context, run.id);
 }
 
 function sessionMessage(
@@ -1973,7 +1818,6 @@ function parsePromptId(value: unknown): string | undefined {
 function promptSignature(
   msg: {
     sessionId?: string;
-    permissionMode?: string;
     model?: unknown;
     effort?: unknown;
     engine?: unknown;
@@ -1989,7 +1833,6 @@ function promptSignature(
     sessionId: msg.sessionId ?? activeContext.session.id,
     prompt,
     attachmentIds,
-    permissionMode: msg.permissionMode ?? 'auto',
     model: msg.model ?? null,
     effort: msg.effort ?? null,
     engine,
@@ -2044,7 +1887,6 @@ function engineSessionStatus(context: SessionContext): Record<string, unknown> {
   const hasEngineSessionId = Boolean(context.transcript.meta().engineSessionId);
   return {
     hasEngineSessionId,
-    hasClaudeSessionId: context.session.engine === 'claude' && hasEngineSessionId,
   };
 }
 
@@ -2052,14 +1894,10 @@ function commandCacheKey(context: SessionContext): string {
   return `${context.session.engine}:${context.project.id}`;
 }
 
-function permissionCapabilities(context: SessionContext): Record<string, unknown> {
+function permissionCapabilities(): Record<string, unknown> {
   return {
     type: 'permission_capabilities',
-    allowBypassPermissions:
-      context.session.engine === 'claude' && ALLOW_BYPASS_PERMISSIONS,
-    codexSandboxModes: context.session.engine === 'codex'
-      ? ['read-only', 'workspace-write', 'danger-full-access']
-      : [],
+    codexSandboxModes: ['read-only', 'workspace-write', 'danger-full-access'],
   };
 }
 
@@ -2202,30 +2040,6 @@ function sendPayload(ws: WebSocket, payload: string, payloadBytes = Buffer.byteL
 function headerValue(req: IncomingMessage, name: string): string | undefined {
   const value = req.headers[name];
   return Array.isArray(value) ? value[0] : value;
-}
-
-function parsePermissionMode(value: string | undefined): ClaudePermissionMode {
-  if (value === 'acceptEdits'
-    || value === 'auto'
-    || value === 'dontAsk'
-    || value === 'plan'
-    || value === 'bypassPermissions') {
-    return value;
-  }
-  return 'auto';
-}
-
-function permissionRequestMessage(request: ClaudePermissionRequest): Record<string, unknown> {
-  return {
-    type: 'permission_request',
-    requestId: request.requestId,
-    toolName: request.toolName,
-    detail: request.detail,
-    title: request.title,
-    displayName: request.displayName,
-    description: request.description,
-    decisionReason: request.decisionReason,
-  };
 }
 
 function isAllowedHost(req: IncomingMessage): boolean {

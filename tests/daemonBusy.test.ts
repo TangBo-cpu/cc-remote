@@ -41,7 +41,6 @@ test('running task recovers across reconnect and stops after the process exits',
       promptId,
       sessionId,
       text: 'hang please',
-      permissionMode: 'manual',
     }));
     const accepted = await inbox.next(message =>
       message.type === 'prompt_accepted' && message.promptId === promptId, 'accepted');
@@ -55,37 +54,11 @@ test('running task recovers across reconnect and stops after the process exits',
       type: 'prompt',
       sessionId,
       text: 'should be busy',
-      permissionMode: 'manual',
     }));
     const busy = await inbox.next(message =>
-      message.type === 'error' && String(message.message || '').includes('claude_is_busy'), 'busy');
+      message.type === 'error' && String(message.message || '').includes('session_busy'), 'busy');
     assert.equal(busy.type, 'error');
 
-    const createResponse = await fetch(
-      `${daemon.baseUrl}/api/projects/${encodeURIComponent((await statusBody(token)).activeProjectId)}/sessions`,
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Origin: daemon.baseUrl,
-        },
-      },
-    );
-    assert.equal(createResponse.status, 409);
-    assert.deepEqual(await createResponse.json(), { error: 'claude_is_busy' });
-
-    const directoryHeaders = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
-    const browseResponse = await fetch(`${daemon.baseUrl}/api/directories?${new URLSearchParams({ path: daemon.root })}`, {
-      headers: directoryHeaders,
-    });
-    assert.equal(browseResponse.status, 200);
-    const openDirectory = await fetch(`${daemon.baseUrl}/api/projects/open-directory`, {
-      method: 'POST', headers: directoryHeaders,
-      body: JSON.stringify({ path: daemon.root, engine: 'codex' }),
-    });
-    assert.equal(openDirectory.status, 409);
-    assert.deepEqual(await openDirectory.json(), { error: 'claude_is_busy' });
-    assert.equal((await statusBody(token)).activeSessionId, sessionId);
 
     const localControl = JSON.parse(await readFile(join(daemon.root, '.data', 'local-control.json'), 'utf8')) as { token: string };
     const shutdownResponse = await fetch(`${daemon.baseUrl}/api/local/shutdown`, {
@@ -93,7 +66,7 @@ test('running task recovers across reconnect and stops after the process exits',
       headers: { 'x-cc-remote-local-token': localControl.token },
     });
     assert.equal(shutdownResponse.status, 409);
-    assert.deepEqual(await shutdownResponse.json(), { error: 'claude_is_busy' });
+    assert.deepEqual(await shutdownResponse.json(), { error: 'session_busy' });
 
     activeSocket.close();
     await once(activeSocket, 'close');
@@ -119,7 +92,6 @@ test('running task recovers across reconnect and stops after the process exits',
       promptId,
       sessionId,
       text: 'hang please',
-      permissionMode: 'manual',
     }));
     const duplicateAccepted = await reconnected.inbox.next(message =>
       message.type === 'prompt_accepted' && message.promptId === promptId, 'duplicateAccepted');
@@ -158,7 +130,7 @@ test('running task recovers across reconnect and stops after the process exits',
 
 test('two Codex sessions stream independently and can be selected, resumed and stopped', async () => {
   const { token, socket, inbox } = await pairAndConnect();
-  const { activeProjectId, activeSessionId: claude } = await statusBody(token);
+  const { activeProjectId } = await statusBody(token);
   const headers = { Authorization: `Bearer ${token}`, Origin: daemon.baseUrl, 'Content-Type': 'application/json' };
   let reconnected: Awaited<ReturnType<typeof connectWithToken>> | undefined;
   const request = (path: string, options?: RequestInit) => fetch(`${daemon.baseUrl}${path}`, { headers, ...options });
@@ -181,15 +153,19 @@ test('two Codex sessions stream independently and can be selected, resumed and s
     prompt(b, 'B');
     const startedB = await event(b, 'text', message => message.text === 'B started');
     const question = await event(b, 'codex_question');
+    const needsAnswer = async () => {
+      const catalog = await (await request('/api/projects')).json() as { sessions: { id: string; needsAttention: boolean }[] };
+      return catalog.sessions.find(session => session.id === b)?.needsAttention;
+    };
+    assert.equal(await needsAnswer(), true);
     assert.deepEqual(question, {
       type: 'codex_question', sessionId: b, projectId: activeProjectId, engine: 'codex',
       runId: startedB.runId, questionId: 'question-b', question: '选择哪个方案？',
+      questions: [{ title: '选择哪个方案？', options: [{ label: '一' }, { label: '二' }] }],
     });
     assert.notEqual(startedA.runId, startedB.runId);
     prompt(a, 'repeated-A');
-    assert.equal((await event(a, 'error')).message, 'claude_is_busy');
-    send({ type: 'prompt', engine: 'claude', sessionId: claude, text: 'exclusive' });
-    assert.equal((await event(claude, 'error')).message, 'claude_is_busy');
+    assert.equal((await event(a, 'error')).message, 'session_busy');
 
     const c = await create();
     prompt(c, 'C');
@@ -220,6 +196,40 @@ test('two Codex sessions stream independently and can be selected, resumed and s
     assert.match(JSON.stringify(snapshotB.messages), /选择哪个方案/);
     assert.doesNotMatch(JSON.stringify(snapshotB.messages), /A started/);
 
+    const answer = { type: 'codex_answer', sessionId: b, runId: startedB.runId,
+      questionId: question.questionId, answers: ['用第三个方案'] };
+    send({ ...answer, runId: startedA.runId });
+    assert.equal((await event(b, 'codex_question_result')).status, 'expired');
+    send({ ...answer, answers: ['拒绝'] });
+    assert.equal((await event(b, 'codex_question_result')).status, 'failed');
+    send(answer);
+    assert.equal((await event(b, 'codex_question_result')).status, 'answered');
+    send(answer);
+    assert.equal((await event(b, 'codex_question_result')).status, 'expired');
+    const followup = await event(b, 'codex_question');
+    assert.equal(followup.questionId, 'tool-b');
+    assert.doesNotMatch(JSON.stringify(followup), /private question|requestId/);
+    send({ ...answer, questionId: 'tool-b' });
+    assert.equal((await event(b, 'codex_question_result')).status, 'failed');
+    send({ ...answer, questionId: 'tool-b', answers: ['蓝色', 'private answer'] });
+    assert.equal((await event(b, 'codex_question_result')).status, 'answered');
+    await event(b, 'text', message => message.text === '已收到两项回答');
+    send({ type: 'get_transcript', sessionId: b });
+    const answered = await event(b, 'transcript_snapshot', m => JSON.stringify(m.messages).includes('已收到两项回答'));
+    assert.match(JSON.stringify(answered.messages), /用第三个方案/);
+    assert.doesNotMatch(JSON.stringify(answered.messages), /private answer/);
+    assert.equal(answered.running, true);
+    assert.equal((await event(b, 'codex_question')).questionId, 'auto-b');
+    assert.equal((await event(b, 'codex_question_result', m => m.questionId === 'auto-b')).status, 'expired');
+    assert.equal(await needsAnswer(), false);
+    const observer = await connectWithToken(token);
+    try {
+      const first = await observer.inbox.next(m => m.type === 'codex_question' || m.type === 'commands', 'question replay');
+      assert.equal(first.type, 'commands');
+    } finally {
+      observer.socket.close();
+    }
+
     const staleStop = await request(`/api/stop?sessionId=${a}&runId=${startedB.runId}`, { method: 'POST' });
     assert.deepEqual(await staleStop.json(), { stopped: false });
     send({ type: 'select_session', sessionId: b });
@@ -229,6 +239,9 @@ test('two Codex sessions stream independently and can be selected, resumed and s
     await writeFile(join(daemon.root, 'B.finish'), '', 'utf8');
     assert.equal((await event(b, 'text', message => message.text === ' B finished')).runId, startedB.runId);
     assert.equal((await event(b, 'done')).exitCode, 0);
+    send({ type: 'get_transcript', sessionId: b });
+    const completed = await event(b, 'transcript_snapshot', m => !m.running);
+    assert.match(JSON.stringify(completed.messages), /B started B finished/);
     const catalog = await (await request('/api/projects')).json() as { sessions: Array<{ id: string; title: string; running: boolean }> };
     assert.equal(catalog.sessions.find(session => session.id === a)?.title, 'A');
     assert.equal(catalog.sessions.find(session => session.id === b)?.title, 'B');
@@ -300,7 +313,6 @@ async function startBusyDaemon(): Promise<RunningDaemon> {
   const port = await findFreePort();
   const baseUrl = `http://127.0.0.1:${port}`;
   const daemonPath = resolve('src/daemon.ts');
-  const fixture = resolve('tests/fixtures/fakeClaude.mjs');
   const codexFixture = resolve('tests/fixtures/fakeCodex.mjs');
   const tsxImport = import.meta.resolve('tsx');
   const child = spawn(process.execPath, ['--import', tsxImport, daemonPath], {
@@ -311,8 +323,6 @@ async function startBusyDaemon(): Promise<RunningDaemon> {
       PORT: String(port),
       PUBLIC_ORIGIN: baseUrl,
       WORKSPACE_DIR: root,
-      CLAUDE_BIN: process.execPath,
-      CLAUDE_ARGS: `${fixture}|--fake-mode=hang-tree`,
       CODEX_BIN: process.execPath,
       CODEX_ARGS: `${codexFixture}|--fake-mode=parallel`,
       DEVICE_NAME: 'busy-host',

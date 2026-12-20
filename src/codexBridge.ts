@@ -35,6 +35,17 @@ export type CodexSkillOption = {
   path: string;
 };
 
+export type CodexQuestion = {
+  questionId: string;
+  question?: string;
+  questions?: Array<{
+    title: string;
+    options: Array<{ label: string; description?: string }>;
+    isSecret?: boolean;
+  }>;
+  request?: { id: string | number; keys: string[] };
+};
+
 const nativeCommands = ['compact', 'review'] as const;
 type NativeCommand = typeof nativeCommands[number];
 
@@ -91,8 +102,25 @@ export class CodexBridge implements EngineBridge {
     this.process.threadKey = undefined;
   }
 
-  respondToPermission(_requestId: string, _decision: 'allow' | 'deny'): boolean {
-    return false;
+  async answerQuestion(question: CodexQuestion, answers: string[]): Promise<string | undefined> {
+    const run = this.current;
+    const state = run?.process;
+    if (!run?.sessionId || !run.turnId || run.stopped || run.settled || !state
+        || state.closed || !state.child.stdin.writable) throw new Error('codex_question_expired');
+    if (question.request) {
+      const { id, keys } = question.request;
+      const result = { answers: Object.fromEntries(keys.map((key, i) => [key, { answers: [answers[i]] }])) };
+      await new Promise<void>((resolve, reject) => {
+        state.child.stdin.write(JSON.stringify({ id, result }) + '\n', err => err ? reject(err) : resolve());
+      });
+      return;
+    }
+    const text = answers.length === 1 ? answers[0] : answers.map((answer, i) => `${i + 1}. ${answer}`).join('\n');
+    const result = await this.request(state, 'turn/steer', {
+      threadId: run.sessionId, expectedTurnId: run.turnId, input: [{ type: 'text', text }],
+    }, 15_000);
+    if (!isRecord(result) || result.turnId !== run.turnId) throw new Error('codex_steer_failed');
+    return text;
   }
 
   async listSessions(cursor?: string): Promise<{ sessions: NativeSessionSummary[]; nextCursor: string | null }> {
@@ -645,6 +673,7 @@ export class CodexBridge implements EngineBridge {
       type: message.method.replaceAll('/', '.'),
       ...params,
     };
+    if (message.method === 'item/tool/requestUserInput') event.requestId = message.id;
     const run = this.current;
     if (!run || run.process !== state || run.settled) return;
     const foundSessionId = extractCodexThreadId(event);
@@ -749,7 +778,7 @@ export class CodexBridge implements EngineBridge {
   }
 }
 
-export function extractCodexQuestion(event: unknown): { questionId: string; question?: string } | null {
+export function extractCodexQuestion(event: unknown): CodexQuestion | null {
   if (!isRecord(event)) return null;
   const request = event.type === 'item.tool.requestUserInput';
   const item = request ? event : event.item;
@@ -759,9 +788,43 @@ export function extractCodexQuestion(event: unknown): { questionId: string; ques
   const questionId = stringValue(request ? item.itemId : item.id);
   const first = item.questions[0];
   if (!questionId || !isRecord(first)) return null;
-  if (first.isSecret === true) return { questionId };
-  const question = stringValue(request ? first.question : first.title);
-  return question ? { questionId, question: truncate(question, 180) } : null;
+  const requestId = event.requestId;
+  const rpcId = typeof requestId === 'string' || typeof requestId === 'number' ? requestId : undefined;
+  // Older notifications can carry a preview without a reply channel.
+  if (request && rpcId === undefined) {
+    if (first.isSecret === true) return { questionId };
+    const question = stringValue(first.question);
+    return question ? { questionId, question: truncate(question, 180) } : null;
+  }
+  const keys: string[] = [];
+  const questions: CodexQuestion['questions'] = [];
+  for (const entry of item.questions) {
+    if (!isRecord(entry)) return null;
+    if (request) {
+      const key = stringValue(entry.id);
+      if (!key || keys.includes(key)) return null;
+      keys.push(key);
+    }
+    if (entry.isSecret === true) {
+      if (!request) return null;
+      questions.push({ title: '请输入保密回答', isSecret: true, options: [] });
+      continue;
+    }
+    const title = stringValue(request ? entry.question : entry.title);
+    if (!title) return null;
+    const options = [];
+    for (const option of Array.isArray(entry.options) ? entry.options : []) {
+      const label = stringValue(isRecord(option) ? option.label : option);
+      const description = isRecord(option) ? stringValue(option.description) : undefined;
+      if (label) options.push({ label, ...(description ? { description } : {}) });
+    }
+    questions.push({ title, options });
+  }
+  return {
+    questionId, questions,
+    ...(!questions[0].isSecret ? { question: truncate(questions[0].title, 180) } : {}),
+    ...(request && rpcId !== undefined ? { request: { id: rpcId, keys } } : {}),
+  };
 }
 
 export function extractCodexActivities(event: unknown): EngineActivity[] {

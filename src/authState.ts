@@ -36,7 +36,6 @@ type StoredState = {
   // Legacy mirror of devices[0].tokenHash: a daemon downgraded to the
   // single-token build still accepts the first paired device.
   tokenHash?: string;
-  claudeSessionId?: string;
   authGeneration: number;
 };
 
@@ -64,7 +63,6 @@ export type PairFailure = { error: 'invalid_pairing_code' | 'pairing_code_locked
 export type AuthStatus = {
   paired: boolean;
   deviceCount: number;
-  hasClaudeSessionId: boolean;
 };
 
 export type AuthState = {
@@ -79,8 +77,6 @@ export type AuthState = {
   isDeviceActive(deviceId: string | null): boolean;
   status(): AuthStatus;
   getAuthGeneration(): number;
-  getClaudeSessionId(): string | undefined;
-  setClaudeSessionId(sessionId: string | undefined): Promise<void>;
 };
 
 export async function createAuthState(
@@ -243,27 +239,11 @@ export async function createAuthState(
       return {
         paired: state.devices.length > 0,
         deviceCount: state.devices.length,
-        hasClaudeSessionId: Boolean(state.claudeSessionId),
       };
     },
 
     getAuthGeneration(): number {
       return state.authGeneration;
-    },
-
-    getClaudeSessionId(): string | undefined {
-      return state.claudeSessionId;
-    },
-
-    async setClaudeSessionId(sessionId: string | undefined): Promise<void> {
-      const normalized = sessionId || undefined;
-      if (state.claudeSessionId === normalized) {
-        if (activeWrite) await activeWrite.catch(() => undefined);
-        if (!dirty) return;
-      } else {
-        state.claudeSessionId = normalized;
-      }
-      await save();
     },
   };
 }
@@ -283,7 +263,6 @@ async function loadOrCreateState(statePath: string): Promise<StoredState> {
           ? parsed.devices.filter(isStoredDevice)
           : migrateLegacyToken(parsed.tokenHash),
         tokenHash: typeof parsed.tokenHash === 'string' ? parsed.tokenHash : undefined,
-        claudeSessionId: typeof parsed.claudeSessionId === 'string' ? parsed.claudeSessionId : undefined,
         authGeneration: typeof parsed.authGeneration === 'number' ? parsed.authGeneration : 0,
       };
     }

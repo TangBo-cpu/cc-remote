@@ -37,13 +37,9 @@ Widget turn() => TranscriptView(
     TranscriptMessage.assistant('检查完成。'),
   ],
   activeSessionId: 'session',
-  pendingPermissions: const [],
-  respondingPermissionIds: const {},
   connected: true,
   onFillPrompt: (_) {},
   onReconnect: () {},
-  onPermissionAllow: (_) {},
-  onPermissionDeny: (_) {},
 );
 
 const thinkingToggle = ValueKey('thinking-history-toggle');

@@ -53,7 +53,7 @@ void main() {
             title: const Text('删除会话？'),
             content: const Text(
               '将永久删除 CC Remote 中「一个非常长的会话标题用于测试溢出」的消息记录与附件，无法恢复。'
-              '电脑上原生客户端的历史记录会保留。这是项目中最后一个未归档会话，删除后会自动创建一个同引擎的空白会话。',
+              '电脑上原生客户端的历史记录会保留。这是项目中最后一个未归档会话，删除后会自动创建一个空白 Codex 会话。',
             ),
             actions: [
               TextButton(onPressed: () {}, child: const Text('取消')),

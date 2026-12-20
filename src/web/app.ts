@@ -1,11 +1,10 @@
 type ServerMessage = { sessionId?: string; runId?: string } & (
-  | { type: 'status'; running: boolean; hasClaudeSessionId: boolean; hasEngineSessionId?: boolean; engine?: string; selection?: boolean }
+  | { type: 'status'; running: boolean; hasEngineSessionId?: boolean; selection?: boolean }
   | { type: 'transcript_snapshot'; messages: Array<{ role: 'user' | 'assistant' | 'system' | 'activity'; text: string; messageId?: string }> }
   | { type: 'text'; text: string; messageId?: string; replace?: boolean }
-  | { type: 'done'; exitCode: number | null; claudeSessionId?: string }
+  | { type: 'done'; exitCode: number | null; engineSessionId?: string }
   | { type: 'stopped' }
-  | { type: 'error'; message: string }
-  | { type: 'claude_event'; event: unknown });
+  | { type: 'error'; message: string });
 
 const statusEl = mustGet('status');
 const transcriptEl = mustGet('transcript');
@@ -35,7 +34,7 @@ form.addEventListener('submit', event => {
   promptEl.value = '';
   assistantBubble = undefined;
   assistantMessages.clear();
-  ws.send(JSON.stringify({ type: 'prompt', text, sessionId }));
+  ws.send(JSON.stringify({ type: 'prompt', engine: 'codex', text, sessionId }));
 });
 
 stopButton.addEventListener('click', () => {
@@ -128,11 +127,10 @@ async function refreshStatus(): Promise<boolean> {
   }
   const data = await res.json() as {
     activeSessionId: string; runId?: string; running: boolean; hasEngineSessionId?: boolean;
-    hasClaudeSessionId: boolean; engine?: string;
   };
   sessionId = data.activeSessionId;
   runId = data.runId;
-  applyStatus(data.running, data.hasEngineSessionId ?? data.hasClaudeSessionId, data.engine);
+  applyStatus(data.running, data.hasEngineSessionId === true);
   return true;
 }
 
@@ -171,7 +169,7 @@ function handleServerMessage(message: ServerMessage): void {
     if (message.selection || !sessionId) sessionId = message.sessionId;
     if (message.sessionId !== sessionId) return;
     runId = message.running ? message.runId : undefined;
-    applyStatus(message.running, message.hasEngineSessionId ?? message.hasClaudeSessionId, message.engine);
+    applyStatus(message.running, message.hasEngineSessionId === true);
     return;
   }
   if (message.sessionId !== sessionId) return;
@@ -220,9 +218,9 @@ function handleServerMessage(message: ServerMessage): void {
   }
 }
 
-function applyStatus(isRunning: boolean, hasSession: boolean, engine?: string): void {
+function applyStatus(isRunning: boolean, hasSession: boolean): void {
   running = isRunning;
-  setStatus(`${isRunning ? `${engine === 'codex' ? 'Codex' : 'Claude'} 正在运行` : '已连接'} · ${hasSession ? '已续接会话' : '新会话'}`);
+  setStatus(`${isRunning ? 'Codex 正在运行' : '已连接'} · ${hasSession ? '已续接会话' : '新会话'}`);
   setControls(true);
 }
 

@@ -136,7 +136,7 @@ void main() {
       final Future<void> first = state.sendPrompt(retryReply: reply);
       final Future<void> second = state.sendPrompt(retryReply: reply);
       state.promptController.text = '更新后的草稿';
-      store.loaded.complete(ClaudeModelPreference.followComputer);
+      store.loaded.complete(null);
       await tester.pump();
       await Future.wait([first, second]);
       final users = (state.messages as List<TranscriptMessage>)
@@ -168,7 +168,7 @@ void main() {
     final Future<void> sending = state.sendPrompt(retryReply: reply);
     state.changeActiveSession('other-session');
     state.promptController.text = '另一会话草稿';
-    store.loaded.complete(ClaudeModelPreference.followComputer);
+    store.loaded.complete(null);
     await tester.pump();
     await sending;
     expect(
@@ -204,7 +204,7 @@ void main() {
       state.running = false;
       final Future<void> first = state.sendPrompt(retryReply: failure);
       final Future<void> second = state.sendPrompt(retryReply: failure);
-      store.loaded.complete(ClaudeModelPreference.followComputer);
+      store.loaded.complete(null);
       await tester.pump();
       await Future.wait([first, second]);
       final users = (state.messages as List<TranscriptMessage>)
@@ -235,13 +235,9 @@ void main() {
                 TranscriptMessage.user('当前问题'),
                 last,
               ],
-              pendingPermissions: const [],
-              respondingPermissionIds: const {},
               connected: connected,
               onFillPrompt: (_) {},
               onReconnect: () {},
-              onPermissionAllow: (_) {},
-              onPermissionDeny: (_) {},
               onRetryReply: (reply) async {
                 retried = reply;
               },
@@ -266,8 +262,8 @@ void main() {
   );
 }
 
-class _DelayedModelStore extends ClaudeModelPreferenceStore {
-  final loaded = Completer<ClaudeModelPreference>();
+class _DelayedModelStore extends CodexModelPreferenceStore {
+  final loaded = Completer<String?>();
   @override
-  Future<ClaudeModelPreference> load() => loaded.future;
+  Future<String?> load() => loaded.future;
 }

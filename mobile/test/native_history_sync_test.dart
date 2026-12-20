@@ -21,7 +21,6 @@ Map<String, Object?> snapshot({
   'revision': revision,
   'running': running,
   if (running) 'runId': 'next-run',
-  'pendingPermissions': [],
   'messages': [
     {
       'role': 'user',

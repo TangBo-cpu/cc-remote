@@ -32,7 +32,7 @@ class LocalBackgroundNotificationService
 
   static const channelId = 'cc_remote_tasks';
   static const channelName = 'CC Remote 任务';
-  static const channelDescription = 'Codex 提问、权限确认和任务结果通知';
+  static const channelDescription = '星铃提问和任务结果通知';
 
   final FlutterLocalNotificationsPlugin plugin;
 
