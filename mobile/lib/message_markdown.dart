@@ -7,6 +7,75 @@ import 'package:flutter/material.dart';
 import 'package:flutter_markdown_plus/flutter_markdown_plus.dart';
 import 'package:markdown/markdown.dart' as md;
 
+const _maxCachedMarkdownDocs = 64;
+const _maxCachedMarkdownChars = 131072;
+final _parsedMarkdownCache = <String, List<md.Node>>{};
+final _refLinkDefPattern = RegExp(
+  r'^[ ]{0,3}\[[^\]\r\n]+\]:',
+  multiLine: true,
+);
+final _fenceMarkerPattern = RegExp(r'^[ ]{0,3}(`{3,}|~{3,})(.*)$');
+
+/// Parses GFM Markdown into AST nodes with a bounded cross-mount LRU cache so
+/// scrolling messages back into view or extracting links avoids duplicate parses.
+List<md.Node> parseMarkdownNodes(String data) {
+  final cached = _parsedMarkdownCache.remove(data);
+  if (cached != null) {
+    _parsedMarkdownCache[data] = cached;
+    return cached;
+  }
+  final nodes = md.Document(
+    extensionSet: md.ExtensionSet.gitHubFlavored,
+    encodeHtml: false,
+  ).parseLines(const LineSplitter().convert(data));
+  if (data.length <= _maxCachedMarkdownChars) {
+    _parsedMarkdownCache[data] = nodes;
+    while (_parsedMarkdownCache.length > _maxCachedMarkdownDocs) {
+      _parsedMarkdownCache.remove(_parsedMarkdownCache.keys.first);
+    }
+  }
+  return nodes;
+}
+
+/// Finds the latest safe blank-line boundary outside fenced code blocks where
+/// completed prefix blocks cannot be altered by later appended text (unless a
+/// reference link definition is later added, which triggers a full re-parse).
+int _findSafeStreamingSplit(String data) {
+  final len = data.length;
+  if (len < 128) return 0;
+  var fenceChar = 0;
+  var fenceLen = 0;
+  var lastBlankEnd = 0;
+  var pos = 0;
+  while (pos < len) {
+    var end = data.indexOf('\n', pos);
+    final nextPos = end < 0 ? len : end + 1;
+    if (end < 0) end = len;
+    final lineEnd = end > pos && data.codeUnitAt(end - 1) == 13 ? end - 1 : end;
+    final line = data.substring(pos, lineEnd);
+    final fence = _fenceMarkerPattern.firstMatch(line);
+    if (fenceLen > 0) {
+      if (fence != null) {
+        final marker = fence.group(1)!;
+        if (marker.codeUnitAt(0) == fenceChar &&
+            marker.length >= fenceLen &&
+            fence.group(2)!.trim().isEmpty) {
+          fenceChar = 0;
+          fenceLen = 0;
+        }
+      }
+    } else if (fence != null) {
+      final marker = fence.group(1)!;
+      fenceChar = marker.codeUnitAt(0);
+      fenceLen = marker.length;
+    } else if (line.trim().isEmpty && pos > 0 && nextPos < len) {
+      lastBlankEnd = nextPos;
+    }
+    pos = nextPos;
+  }
+  return lastBlankEnd;
+}
+
 /// Adjusts block and list spacing without rebuilding parsed inline spans.
 class MessageMarkdownBody extends MarkdownBody {
   const MessageMarkdownBody({
@@ -44,6 +113,9 @@ class _MessageMarkdownBodyState extends State<MessageMarkdownBody> {
   TextScaler? _styleScaler;
   MarkdownStyleSheet? _widgetStyleSheet;
   MarkdownStyleSheet? _resolvedStyleSheet;
+  String? _lastData;
+  int _stablePrefixEnd = 0;
+  List<md.Node> _stablePrefixNodes = const [];
 
   MarkdownStyleSheet _resolveStyleSheet() {
     final theme = Theme.of(context);
@@ -83,11 +155,73 @@ class _MessageMarkdownBodyState extends State<MessageMarkdownBody> {
   }
 
   void _parse({required bool reuseBlocks}) {
-    // A definition appended at the end can change a link in an earlier block.
-    final nodes = md.Document(
-      extensionSet: md.ExtensionSet.gitHubFlavored,
-      encodeHtml: false,
-    ).parseLines(const LineSplitter().convert(widget.data));
+    final data = widget.data;
+    final lastData = _lastData;
+    List<md.Node> nodes;
+    final canIncremental =
+        reuseBlocks &&
+        lastData != null &&
+        _stablePrefixEnd > 0 &&
+        _stablePrefixEnd <= lastData.length &&
+        data.length > lastData.length &&
+        data.startsWith(lastData) &&
+        !_refLinkDefPattern.hasMatch(data.substring(lastData.length));
+
+    if (canIncremental) {
+      final tail = data.substring(_stablePrefixEnd);
+      final tailNodes = md.Document(
+        extensionSet: md.ExtensionSet.gitHubFlavored,
+        encodeHtml: false,
+      ).parseLines(const LineSplitter().convert(tail));
+      if (tailNodes.every(_isIndependentBlock)) {
+        nodes = [..._stablePrefixNodes, ...tailNodes];
+        final tailSplit = _findSafeStreamingSplit(tail);
+        if (tailSplit > 0) {
+          final tailPrefix = tail.substring(0, tailSplit);
+          if (!_refLinkDefPattern.hasMatch(tailPrefix)) {
+            final promoted = md.Document(
+              extensionSet: md.ExtensionSet.gitHubFlavored,
+              encodeHtml: false,
+            ).parseLines(const LineSplitter().convert(tailPrefix));
+            if (promoted.isNotEmpty &&
+                promoted.every(_isFreezeSafeBlock) &&
+                _canFreezeAt(promoted)) {
+              _stablePrefixEnd += tailSplit;
+              _stablePrefixNodes = [..._stablePrefixNodes, ...promoted];
+            }
+          }
+        }
+      } else {
+        _stablePrefixEnd = 0;
+        _stablePrefixNodes = const [];
+        nodes = parseMarkdownNodes(data);
+      }
+    } else {
+      // A definition appended at the end can change a link in an earlier block.
+      nodes = parseMarkdownNodes(data);
+      _stablePrefixEnd = 0;
+      _stablePrefixNodes = const [];
+      if (reuseBlocks &&
+          lastData != null &&
+          data.length > lastData.length &&
+          data.startsWith(lastData) &&
+          !_refLinkDefPattern.hasMatch(data)) {
+        final split = _findSafeStreamingSplit(data);
+        if (split > 0) {
+          final prefixNodes = md.Document(
+            extensionSet: md.ExtensionSet.gitHubFlavored,
+            encodeHtml: false,
+          ).parseLines(const LineSplitter().convert(data.substring(0, split)));
+          if (prefixNodes.isNotEmpty &&
+              prefixNodes.every(_isFreezeSafeBlock) &&
+              _canFreezeAt(prefixNodes)) {
+            _stablePrefixEnd = split;
+            _stablePrefixNodes = prefixNodes;
+          }
+        }
+      }
+    }
+    _lastData = data;
     final groups = nodes.every(_isIndependentBlock)
         ? nodes.map((node) => [node])
         : [nodes];
@@ -179,11 +313,25 @@ class _MessageMarkdownBodyState extends State<MessageMarkdownBody> {
         'section',
       }.contains(node.tag);
 
+  static bool _isFreezeSafeBlock(md.Node node) => _isIndependentBlock(node);
+
+  // A trailing list or blockquote can be continued across a blank line, so only
+  // freeze prefixes ending in a self-contained block.
+  static bool _canFreezeAt(List<md.Node> prefixNodes) {
+    final last = prefixNodes.last;
+    if (last is! md.Element) return false;
+    return last.tag != 'ol' && last.tag != 'ul' && last.tag != 'blockquote';
+  }
+
   static bool _sameNodes(List<md.Node>? a, List<md.Node>? b) {
+    if (identical(a, b)) return true;
     if (a?.length != b?.length) return false;
     if (a == null || b == null) return true;
     for (var index = 0; index < a.length; index++) {
-      final equal = switch ((a[index], b[index])) {
+      final left = a[index];
+      final right = b[index];
+      if (identical(left, right)) continue;
+      final equal = switch ((left, right)) {
         (final md.Text a, final md.Text b) => a.text == b.text,
         (final md.Element a, final md.Element b) =>
           a.tag == b.tag &&

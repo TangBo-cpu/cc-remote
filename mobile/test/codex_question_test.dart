@@ -110,6 +110,12 @@ void main() {
       await tester.tap(find.byTooltip('收起提问'));
       await tester.pump();
       expect(find.text('还没写完的草稿'), findsOneWidget);
+      expect(find.text('等你回答'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('session-activity-pill')));
+      await tester.pump();
+      expect(find.text('发送回答'), findsOneWidget);
+      await tester.tap(find.byTooltip('收起提问'));
+      await tester.pump();
       await tester.tap(find.text('回答星铃'));
       await tester.pump();
       receive(question);

@@ -528,14 +528,18 @@ impl App {
     }
 
     unsafe fn receive(&mut self) {
+        let mut changed = false;
         while let Ok(event) = self.events.try_recv() {
             match event {
                 Event::Progress(note) => {
                     self.busy = true;
                     self.error_note = false;
                     self.note = note;
+                    changed = true;
                 }
                 Event::Status(status) => {
+                    let same_status =
+                        !self.busy && !self.error_note && self.status.as_ref() == Some(&status);
                     self.busy = false;
                     self.error_note = false;
                     if self.status.is_none() && !self.workspace.is_null() {
@@ -563,16 +567,21 @@ impl App {
                     );
                     self.settings.workspace = status.workspace_dir.clone();
                     self.status = Some(status);
+                    if !same_status {
+                        changed = true;
+                    }
                 }
                 Event::Pair(pair) => {
                     self.busy = false;
                     self.manual_pair = true;
                     self.set_pairing(Some(pair));
+                    changed = true;
                 }
                 Event::Error(note) => {
                     self.busy = false;
                     self.error_note = true;
                     self.note = note;
+                    changed = true;
                 }
                 Event::Stopped => {
                     self.busy = false;
@@ -582,12 +591,16 @@ impl App {
                     self.manual_pair = false;
                     self.set_pairing(None);
                     self.note = "服务已停止，配对凭据仍保留。".into();
+                    changed = true;
                 }
                 Event::Exit => {
                     DestroyWindow(self.host);
                     return;
                 }
             }
+        }
+        if !changed {
+            return;
         }
         if !self.window.is_null() {
             InvalidateRect(self.window, null(), 0);
@@ -838,16 +851,25 @@ impl App {
             let width = qr.len() as i32;
             let module = area / (width + 8);
             let offset = (area - module * width) / 2;
+            let brush = GetStockObject(BLACK_BRUSH) as HBRUSH;
             for y in 0..width {
-                for x in 0..width {
-                    if qr[y as usize][x as usize] {
+                let row = &qr[y as usize];
+                let mut x = 0;
+                while x < width {
+                    if row[x as usize] {
+                        let start = x;
+                        while x < width && row[x as usize] {
+                            x += 1;
+                        }
                         let rect = RECT {
-                            left: left + offset + x * module,
+                            left: left + offset + start * module,
                             top: top + offset + y * module,
-                            right: left + offset + (x + 1) * module,
+                            right: left + offset + x * module,
                             bottom: top + offset + (y + 1) * module,
                         };
-                        FillRect(dc, &rect, GetStockObject(BLACK_BRUSH) as HBRUSH);
+                        FillRect(dc, &rect, brush);
+                    } else {
+                        x += 1;
                     }
                 }
             }
@@ -979,7 +1001,11 @@ unsafe extern "system" fn window_proc(
         }
         OPEN => app.open(),
         EVENTS => app.receive(),
-        WM_TIMER => app.update(),
+        WM_TIMER => {
+            if app.pairing.is_some() {
+                app.update();
+            }
+        }
         WM_PAINT if hwnd != app.host => app.paint(hwnd),
         WM_CLOSE if hwnd != app.host => {
             DestroyWindow(hwnd);

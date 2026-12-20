@@ -3,8 +3,22 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { CodexBridge, extractCodexQuestion, extractCodexSessionInfo } from '../src/codexBridge.js';
+import { CodexBridge, extractCodexActivities, extractCodexQuestion, extractCodexSessionInfo } from '../src/codexBridge.js';
 import { createTranscriptState } from '../src/transcriptState.js';
+
+test('Codex reasoning emits only lifecycle metadata and keeps tool evidence distinct', () => {
+  const item = { id: 'r', type: 'reasoning', summary: ['private'], content: ['secret'] };
+  for (const [type, state] of [['item.started', 'running'], ['item.completed', 'done']]) {
+    assert.deepEqual(extractCodexActivities({ type, item }), [{ id: 'r', kind: 'thinking', state }]);
+  }
+  assert.deepEqual(extractCodexActivities({ type: 'item.reasoning.textDelta', item }), []);
+  for (const [type, tool] of [['commandExecution', 'Shell'], ['fileChange', 'FileChange']]) {
+    const [activity] = extractCodexActivities({ type: 'item.started', item: { type, id: 'x', command: 'npm test' } });
+    assert.equal(activity.toolName, tool);
+    assert.equal(activity.state, 'running');
+    assert.equal(activity.detail, 'npm test');
+  }
+});
 
 test('only structured Codex questions trigger previews and secret prompts stay private', () => {
   const item = { type: 'agentMessage', id: 'q', text: '还需要什么？', phase: 'final_answer' };

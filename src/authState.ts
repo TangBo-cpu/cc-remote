@@ -89,6 +89,15 @@ export async function createAuthState(
   let dirty = false;
   let dirEnsured = false;
   let tmpCounter = 0;
+  const MAX_VERIFIED_TOKEN_CACHE = 64;
+  const verifiedTokenCache = new Map<string, string>();
+  const devicesById = new Map<string, StoredDevice>();
+  const syncDeviceIndexes = () => {
+    verifiedTokenCache.clear();
+    devicesById.clear();
+    for (const device of state.devices) devicesById.set(device.id, device);
+  };
+  syncDeviceIndexes();
 
   async function save(next = state): Promise<void> {
     state = next;
@@ -134,9 +143,20 @@ export async function createAuthState(
 
   function verifyToken(token: string | undefined): string | null {
     if (!token) return null;
-    const hash = sha256(token.trim());
+    const trimmed = token.trim();
+    if (!trimmed) return null;
+    const cachedDeviceId = verifiedTokenCache.get(trimmed);
+    if (cachedDeviceId !== undefined) return cachedDeviceId;
+    const hash = sha256(trimmed);
     for (const device of state.devices) {
-      if (safeEqual(hash, device.tokenHash)) return device.id;
+      if (safeEqual(hash, device.tokenHash)) {
+        verifiedTokenCache.set(trimmed, device.id);
+        if (verifiedTokenCache.size > MAX_VERIFIED_TOKEN_CACHE) {
+          const oldest = verifiedTokenCache.keys().next().value as string | undefined;
+          if (oldest !== undefined) verifiedTokenCache.delete(oldest);
+        }
+        return device.id;
+      }
     }
     return null;
   }
@@ -194,6 +214,7 @@ export async function createAuthState(
       };
       state.devices = [...state.devices, device];
       state.authGeneration += 1;
+      syncDeviceIndexes();
       await save();
       return { token, deviceId: device.id };
     },
@@ -212,6 +233,7 @@ export async function createAuthState(
         : [];
       if (state.devices.length === before) return 0;
       state.authGeneration += 1;
+      syncDeviceIndexes();
       await save();
       return before - state.devices.length;
     },
@@ -222,7 +244,7 @@ export async function createAuthState(
 
     touchDevice(deviceId: string | null): void {
       if (!deviceId) return;
-      const device = state.devices.find(entry => entry.id === deviceId);
+      const device = devicesById.get(deviceId);
       if (!device) return;
       const now = Date.now();
       if (device.lastSeen && now - device.lastSeen < LAST_SEEN_THROTTLE_MS) return;
@@ -231,8 +253,7 @@ export async function createAuthState(
     },
 
     isDeviceActive(deviceId: string | null): boolean {
-      if (!deviceId) return false;
-      return state.devices.some(device => device.id === deviceId);
+      return deviceId !== null && devicesById.has(deviceId);
     },
 
     status(): AuthStatus {

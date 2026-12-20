@@ -17,6 +17,8 @@ ImageProvider remoteImageProvider(Uri url, String token) =>
 class RemoteImageProvider extends ImageProvider<RemoteImageProvider> {
   const RemoteImageProvider(this.url, this.token);
 
+  static final PeerHttpClient _sharedClient = PeerHttpClient();
+
   final Uri url;
   final String token;
 
@@ -31,12 +33,11 @@ class RemoteImageProvider extends ImageProvider<RemoteImageProvider> {
   ) => MultiFrameImageStreamCompleter(codec: _load(decode), scale: 1);
 
   Future<ui.Codec> _load(ImageDecoderCallback decode) async {
-    final client = PeerHttpClient();
     try {
       final request = http.Request('GET', url)
         ..followRedirects = false
         ..headers['Authorization'] = 'Bearer $token';
-      final response = await client
+      final response = await _sharedClient
           .send(request)
           .timeout(const Duration(seconds: 30));
       if (response.statusCode != 200) {
@@ -63,8 +64,6 @@ class RemoteImageProvider extends ImageProvider<RemoteImageProvider> {
     } catch (_) {
       scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(this));
       rethrow;
-    } finally {
-      client.close();
     }
   }
 

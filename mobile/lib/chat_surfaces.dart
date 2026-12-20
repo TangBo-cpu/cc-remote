@@ -373,7 +373,6 @@ class _GlassShadowCache {
     AppPalette palette,
     Size size,
     double dpr,
-    Offset phase,
   })?
   key;
   ui.Image? image;
@@ -407,18 +406,15 @@ class _ChatGlassShadow extends CustomPainter {
       _paintShadow(canvas, size);
       return;
     }
-    final deviceOrigin = translation * ratio;
-    // 缓存沿用屏幕上的亚像素位置，避免阴影边缘偏移。
-    final phase = Offset(deviceOrigin.dx % 1, deviceOrigin.dy % 1);
     final key = (
       shape: shape,
       palette: palette,
       size: size,
       dpr: ratio,
-      phase: phase,
     );
+    // Keep the shadow bitmap position-independent so keyboard/composer motion
+    // translates the cached image instead of re-rasterizing via toImageSync() every frame.
     final deviceBounds = (Offset.zero & (size * ratio))
-        .shift(phase)
         .inflate(_shadowPadding * ratio);
     final left = deviceBounds.left.floorToDouble();
     final top = deviceBounds.top.floorToDouble();
@@ -431,7 +427,7 @@ class _ChatGlassShadow extends CustomPainter {
     if (cache.key != key) {
       final recorder = ui.PictureRecorder();
       final recording = Canvas(recorder);
-      recording.translate(phase.dx - left, phase.dy - top);
+      recording.translate(-left, -top);
       recording.scale(ratio);
       _paintShadow(recording, size);
       final picture = recorder.endRecording();
@@ -442,7 +438,7 @@ class _ChatGlassShadow extends CustomPainter {
       cache.image = image;
     }
     canvas.save();
-    canvas.translate((left - phase.dx) / ratio, (top - phase.dy) / ratio);
+    canvas.translate(left / ratio, top / ratio);
     canvas.scale(1 / ratio);
     canvas.drawImage(cache.image!, Offset.zero, _imagePaint);
     canvas.restore();

@@ -12,7 +12,7 @@ use std::{
     ptr::null,
     sync::{mpsc, Arc, Mutex},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE},
@@ -83,7 +83,7 @@ fn relay_origin(root: &Path) -> Option<String> {
     Some(origin.to_string())
 }
 
-#[derive(Clone, Default, Deserialize)]
+#[derive(Clone, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     #[serde(default)]
@@ -291,6 +291,8 @@ pub struct Service {
     pub clock: Arc<dyn Clock>,
     pub spawner: Arc<dyn TunnelSpawner>,
     pub client: Arc<dyn ApiClient>,
+    token_cache: Mutex<Option<(u64, Option<SystemTime>, String)>>,
+    last_emitted_status: Option<Status>,
 }
 
 impl Service {
@@ -310,12 +312,31 @@ impl Service {
             clock,
             spawner,
             client,
+            token_cache: Mutex::new(None),
+            last_emitted_status: None,
+        }
+    }
+
+    fn emit_status_if_changed(&mut self, status: Status, emit: &impl Fn(Event)) {
+        if self.last_emitted_status.as_ref() != Some(&status) {
+            self.last_emitted_status = Some(status.clone());
+            emit(Event::Status(status));
         }
     }
 
     fn token(&self) -> Result<String, String> {
-        let raw = fs::read(self.root.join(".data/local-control.json"))
-            .map_err(|_| "本机控制凭据缺失，请先启动服务。".to_string())?;
+        let path = self.root.join(".data/local-control.json");
+        let meta =
+            fs::metadata(&path).map_err(|_| "本机控制凭据缺失，请先启动服务。".to_string())?;
+        let stamp = (meta.len(), meta.modified().ok());
+        if let Ok(cache) = self.token_cache.lock() {
+            if let Some((len, modified, cached)) = cache.as_ref() {
+                if *len == stamp.0 && *modified == stamp.1 {
+                    return Ok(cached.clone());
+                }
+            }
+        }
+        let raw = fs::read(&path).map_err(|_| "本机控制凭据缺失，请先启动服务。".to_string())?;
         let state: Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
         let token = state["token"].as_str().unwrap_or_default();
         if token.len() < 32
@@ -325,7 +346,11 @@ impl Service {
         {
             return Err("本机控制凭据无效。".into());
         }
-        Ok(token.into())
+        let owned = token.to_string();
+        if let Ok(mut cache) = self.token_cache.lock() {
+            *cache = Some((stamp.0, stamp.1, owned.clone()));
+        }
+        Ok(owned)
     }
 
     fn api(&self, method: &str, path: &str, body: Value) -> Result<Value, String> {
@@ -548,6 +573,7 @@ impl Service {
             }
         }
         self.owned.take();
+        self.last_emitted_status = None;
         Ok(())
     }
 
@@ -571,7 +597,7 @@ impl Service {
     pub fn handle_supervision_tick(&mut self, emit: &impl Fn(Event)) {
         let Some(owned) = &mut self.owned else {
             if let Ok(status) = self.status() {
-                emit(Event::Status(status));
+                self.emit_status_if_changed(status, emit);
             }
             return;
         };
@@ -581,6 +607,7 @@ impl Service {
                 Ok(Some(_)) => {
                     let expected = owned.recovery.stop_requested;
                     self.owned.take();
+                    self.last_emitted_status = None;
                     emit(Event::Stopped);
                     if !expected {
                         emit(Event::Error(
@@ -703,14 +730,15 @@ impl Service {
                         if let Some(owned) = &mut self.owned {
                             owned.recovery.recovering = false;
                         }
-                        emit(Event::Status(status));
+                        self.emit_status_if_changed(status, emit);
                     }
                 }
             }
         } else {
             match self.status() {
-                Ok(status) => emit(Event::Status(status)),
+                Ok(status) => self.emit_status_if_changed(status, emit),
                 Err(_) if self.owned.is_some() => {
+                    self.last_emitted_status = None;
                     emit(Event::Error("无法读取服务状态，请查看日志。".into()))
                 }
                 Err(_) => {}
@@ -776,29 +804,14 @@ pub fn run(
     requests: mpsc::Receiver<Request>,
     emit: impl Fn(Event),
 ) {
-    run_with(
+    let mut service = Service::new_with(
         root,
         port,
         logs,
-        requests,
-        emit,
         Arc::new(SystemClock),
         Arc::new(DefaultTunnelSpawner),
         Arc::new(DefaultApiClient),
-    )
-}
-
-pub fn run_with(
-    root: PathBuf,
-    port: u16,
-    logs: Logs,
-    requests: mpsc::Receiver<Request>,
-    emit: impl Fn(Event),
-    clock: Arc<dyn Clock>,
-    spawner: Arc<dyn TunnelSpawner>,
-    client: Arc<dyn ApiClient>,
-) {
-    let mut service = Service::new_with(root, port, logs, clock, spawner, client);
+    );
     if let Ok(status) = service.status() {
         emit(Event::Status(status));
     }

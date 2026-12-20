@@ -7,6 +7,7 @@ import 'package:phosphor_icons/phosphor_icons.dart';
 
 import 'activity_disclosure.dart';
 import 'data/remote_models.dart';
+import 'message_markdown.dart';
 import 'rolling_number.dart';
 import 'signal_console_theme.dart';
 
@@ -202,7 +203,7 @@ class _ThinkingHistoryBlockState extends State<ThinkingHistoryBlock> {
         child: showPreview
             ? _ThinkingPreview(text: detail, style: textStyle)
             : SelectionArea(
-                child: MarkdownBody(
+                child: MessageMarkdownBody(
                   data: detail,
                   styleSheet: _markdownStyleSheet(context, palette, textStyle),
                 ),

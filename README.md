@@ -4,9 +4,9 @@
 
 扫码或输入配对码连接电脑后，你可以在手机上给 Codex 发指令、看流式回复、回答问题、浏览工作区与 Git 变更。电脑端 daemon 通过 Codex CLI 的 App Server 执行任务。
 
-[下载 Android APK · v5.0.0](https://github.com/TangBo-cpu/cc-remote/releases/download/v5.0.0/cc-remote-v5.0.0-android.apk)
+[下载 Android APK · v5.1.0](https://github.com/TangBo-cpu/cc-remote/releases/download/v5.1.0/cc-remote-v5.1.0-android.apk)
 ·
-[Release 说明](https://github.com/TangBo-cpu/cc-remote/releases/tag/v5.0.0)
+[Release 说明](https://github.com/TangBo-cpu/cc-remote/releases/tag/v5.1.0)
 
 ```text
 手机 App  ──HTTPS / WSS──▶  Cloudflare Tunnel  ──▶  本机 daemon (:8787)  ──▶  Codex CLI
@@ -108,11 +108,11 @@ npm run cc-remote -- -WorkspaceDir "C:\path\to\your-project"
 
 ### 3. 手机端
 
-1. 安装 [v5.0.0 APK](https://github.com/TangBo-cpu/cc-remote/releases/download/v5.0.0/cc-remote-v5.0.0-android.apk)（测试签名，个人使用；覆盖更新时不要卸载旧版）
+1. 安装 [v5.1.0 APK](https://github.com/TangBo-cpu/cc-remote/releases/download/v5.1.0/cc-remote-v5.1.0-android.apk)（测试签名，个人使用；覆盖更新时不要卸载旧版）
 2. 允许「未知来源」安装
 3. 打开 App → 扫启动器窗口或终端中的二维码 → 确认电脑名与服务地址 → 进入控制台
 
-Android App 版本为 `5.0.0+4051`。请等当前任务结束，将电脑端也更新到 v5.0.0，运行 `npm run build` 并重启服务。手机直接覆盖安装可保留配对与设置。要接收星铃的提问通知，请在手机「设置 → 后台通知」中打开提醒，并允许 Android 发送通知。
+Android App 版本为 `5.1.0+4052`。等当前任务结束后，将电脑端也更新到 v5.1.0，运行 `npm ci` 和 `npm run build` 并重启服务。使用 Windows 启动器的用户请先从托盘退出，再用 `npm run build:desktop` 构建服务和启动器。手机直接覆盖安装可保留配对与设置。要接收星铃的提问通知，请在手机「设置 → 后台通知」中打开提醒，并允许 Android 发送通知。
 
 ### 4. 开始对话
 
@@ -258,9 +258,11 @@ cc-remote -WorkspaceDir "C:\Projects\app" -DeviceName "My PC"
 
 ## 版本
 
-当前公开版：**[v5.0.0](https://github.com/TangBo-cpu/cc-remote/releases/tag/v5.0.0)**
-APK：[`cc-remote-v5.0.0-android.apk`](https://github.com/TangBo-cpu/cc-remote/releases/download/v5.0.0/cc-remote-v5.0.0-android.apk)
+当前公开版：**[v5.1.0](https://github.com/TangBo-cpu/cc-remote/releases/tag/v5.1.0)**
+APK：[`cc-remote-v5.1.0-android.apk`](https://github.com/TangBo-cpu/cc-remote/releases/download/v5.1.0/cc-remote-v5.1.0-android.apk)
 
 v5.0.0 起只支持 Codex。其他引擎的旧会话和缺少引擎标记的会话仍保存在电脑上，新版不再显示，也不会将它们交给 Codex 继续执行。
 
-聊天助手「星铃」会在任务开始时轻跳。头像下的名牌展开显示运行状态，点击可打开工作区。遇到需要选择或填写答案的问题，可以直接在对话里回答。Android 版本为 `5.0.0+4051`，电脑端版本为 `5.0.0`。
+星铃的表情和名牌会跟着任务变化，显示「思考中」「读代码」「改代码」「跑测试」「回复中」「等你回答」「完成啦」或「出错了」。点「等你回答」可展开提问卡。连接旧版电脑端时，缺少活动信息的执行阶段仍显示「运行中」。
+
+v5.1.0 还优化了电脑端的会话搜索和工作区查询，减少了手机显示长回复和 Windows 启动器空闲时的重复绘制。

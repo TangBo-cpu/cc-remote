@@ -1,8 +1,9 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { hostname } from 'node:os';
 import { existsSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { delimiter, extname, join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import qrcode from 'qrcode-terminal';
 import WebSocket, { WebSocketServer } from 'ws';
 import { createAuthState, DEFAULT_MAX_PAIRED_DEVICES, type PairingPayload } from './authState.js';
@@ -151,7 +152,7 @@ const workspaceServices = new Map<string, WorkspaceService>();
 function getWorkspaceService(projectPath: string): WorkspaceService {
   let service = workspaceServices.get(projectPath);
   if (!service) {
-    service = new WorkspaceService(projectPath);
+    service = new WorkspaceService(projectPath, { watch: true });
     workspaceServices.set(projectPath, service);
   }
   return service;
@@ -220,7 +221,7 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method !== 'GET') return sendJson(res, 405, { error: 'method_not_allowed' });
-    await serveStatic(res, url.pathname);
+    await serveStatic(req, res, url.pathname);
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err);
     sendJson(res, error === 'invalid_engine' ? 400 : 500, { error });
@@ -355,7 +356,7 @@ wss.on('connection', ws => {
         if (!auth.isDeviceActive(deviceId) || ws.readyState !== WebSocket.OPEN) return false;
         authedSockets.set(ws, deviceId);
         sendStatus(ws, true);
-        send(ws, { type: 'catalog', ...projectSessions.catalog() });
+        sendCatalogPayload(ws, projectSessions.catalogView());
         // A brief disconnect can span a question while Codex keeps working.
         for (const run of runs.values()) {
           if (run.stopRequested) continue;
@@ -370,7 +371,7 @@ wss.on('connection', ws => {
         if (Object.keys(sessionInfo).length) {
           send(ws, sessionMessage({ type: 'session_info', ...sessionInfo }));
         }
-        const transcript = activeContext.transcript.snapshot({});
+        const transcript = activeContext.transcript.snapshotView({});
         const unchanged = typeof resume === 'object' && resume !== null
           && 'sessionId' in resume && resume.sessionId === activeContext.session.id
           && 'token' in resume && resume.token === transcript.history?.token;
@@ -521,6 +522,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       if (run.bridge !== bridge) run.bridge?.close();
     }
     historyBridge?.close();
+    for (const service of workspaceServices.values()) service.close();
     clearInterval(nativeHistoryTimer);
     clearInterval(wsHeartbeatTimer);
     closeAllSockets();
@@ -610,10 +612,10 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       activeSessionId: activeContext.session.id,
       engine: activeContext.session.engine,
       sessionInfo: activeContext.transcript.meta().sessionInfo,
-      catalog: projectSessions.catalog(),
+      catalog: projectSessions.catalogView(),
       ...auth.status(),
       ...engineSessionStatus(activeContext),
-    });
+    }, req);
     return;
   }
 
@@ -652,7 +654,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
   }
 
   if (req.method === 'GET' && url.pathname === '/api/projects') {
-    sendJson(res, 200, projectSessions.catalog());
+    sendJson(res, 200, projectSessions.catalogView(), req);
     return;
   }
 
@@ -689,15 +691,15 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       if (!history) return sendJson(res, 404, { error: 'native_session_not_found' });
       const context = await projectSessions.importNativeSession(native, history);
       await selectActiveSession(context);
-      const catalog = projectSessions.catalog();
+      const catalog = projectSessions.catalogView();
       const transcript = sessionMessage({
-        type: 'transcript_snapshot', ...context.transcript.snapshot({}), ...taskStatus(context),
+        type: 'transcript_snapshot', ...context.transcript.snapshotView({}), ...taskStatus(context),
       }, context);
       broadcastActiveSession(catalog, transcript);
       sendJson(res, 200, {
         ok: true, catalog,
         transcript,
-      });
+      }, req);
     } catch (error) {
       if (error instanceof DirectoryError) sendJson(res, error.status, { error: error.code });
       else if (error instanceof Error && error.message === 'native_session_too_large') {
@@ -761,7 +763,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
         projectId, engine,
         archived: archived === null ? undefined : archived === 'true',
       }),
-    });
+    }, req);
     return;
   }
 
@@ -800,10 +802,10 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     try {
       const context = await projectSessions.selectSession(decodeURIComponent(selectSessionMatch[1]));
       await selectActiveSession(context);
-      const catalog = projectSessions.catalog();
+      const catalog = projectSessions.catalogView();
       const transcript = sessionMessage({
         type: 'transcript_snapshot',
-        ...context.transcript.snapshot({}),
+        ...context.transcript.snapshotView({}),
         ...taskStatus(context),
       }, context);
       broadcastActiveSession(catalog, transcript);
@@ -811,7 +813,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
         ok: true,
         ...catalog,
         transcript,
-      });
+      }, req);
     } finally {
       runFlight.end();
     }
@@ -942,6 +944,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
   if (sessionMatch) {
     const context = projectSessions.getSession(decodeURIComponent(sessionMatch[1]));
     if (!context) return sendJson(res, 404, { error: 'session_not_found' });
+    await context.transcript.preload();
     if (url.searchParams.get('cached') === '1') {
       setImmediate(() => { void refreshNativeHistory(context); });
     } else {
@@ -952,7 +955,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
     }
     let transcript;
     try {
-      transcript = context.transcript.snapshot({ before: url.searchParams.get('before') ?? undefined });
+      transcript = context.transcript.snapshotView({ before: url.searchParams.get('before') ?? undefined });
     } catch (error) {
       const code = error instanceof Error ? error.message : '';
       if (code === 'invalid_transcript_cursor' || code === 'transcript_history_changed') {
@@ -966,7 +969,7 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
       title: context.session.title,
       archived: Boolean(context.session.archivedAt),
       transcript: { ...transcript, ...taskStatus(context) },
-    });
+    }, req);
     return;
   }
 
@@ -1007,20 +1010,20 @@ async function handleApi(req: IncomingMessage, res: ServerResponse, url: URL): P
   }
 
   if (req.method === 'GET' && url.pathname === '/api/workspace') {
-    sendJson(res, 200, await workspace.snapshot());
+    sendJson(res, 200, await workspace.snapshot(), req);
     return;
   }
 
   if (req.method === 'GET' && url.pathname === '/api/workspace/file') {
     const path = url.searchParams.get('path') || '';
-    sendJson(res, 200, await workspace.readFile(path));
+    sendJson(res, 200, await workspace.readFile(path), req);
     return;
   }
 
   if (req.method === 'GET' && url.pathname === '/api/workspace/diff') {
     const path = url.searchParams.get('path') || '';
     const staged = url.searchParams.get('staged') === '1';
-    sendJson(res, 200, { path, staged, diff: await workspace.diff(path, staged) });
+    sendJson(res, 200, { path, staged, diff: await workspace.diff(path, staged) }, req);
     return;
   }
 
@@ -1143,8 +1146,9 @@ async function handleWsMessage(
   if (msg.type === 'get_transcript') {
     const context = typeof msg.sessionId === 'string' ? projectSessions.getSession(msg.sessionId) : undefined;
     if (!context) throw new Error('session_not_found');
+    await context.transcript.preload();
     send(ws, sessionMessage({
-      type: 'transcript_snapshot', ...context.transcript.snapshot({}), ...taskStatus(context),
+      type: 'transcript_snapshot', ...context.transcript.snapshotView({}), ...taskStatus(context),
     }, context));
     return;
   }
@@ -1215,6 +1219,7 @@ async function handleWsMessage(
   const promptContext = projectSessions.getSession(msg.sessionId);
   if (!promptContext) throw new Error('session_not_found');
   if (promptContext.session.archivedAt) throw new Error('session_archived');
+  await promptContext.transcript.preload();
   const engine = normalizeAgentEngine(msg.engine);
   const sandboxMode = normalizeCodexSandboxMode(msg.sandboxMode);
   const serviceTier = msg.serviceTier;
@@ -1389,6 +1394,7 @@ async function runPromptFlight(
 
   const runBridge = run.bridge = runContext.session.id === activeContext.session.id
     ? bridge : createBridge(runContext.project.path);
+  const openReasoning = new Set<string>();
   const result = await runBridge.run({
     prompt: enginePrompt,
     sessionId: runContext.transcript.meta().engineSessionId,
@@ -1425,6 +1431,10 @@ async function runPromptFlight(
       const activities = extractCodexActivities(event);
       if (activities.length) flushTextDeltaBatch(run);
       for (const activity of activities) {
+        if (activity.kind === 'thinking') {
+          if (activity.state === 'running') openReasoning.add(activity.id);
+          else if (!openReasoning.delete(activity.id)) continue;
+        }
         const publicActivity = redactAttachmentPaths(activity, promptAttachments);
         runContext.transcript.mergeActivity(publicActivity);
         broadcast(sessionMessage({ type: 'activity', ...publicActivity }, runContext, runId));
@@ -1449,9 +1459,10 @@ async function runPromptFlight(
     await runContext.transcript.finishStopped();
     broadcast(sessionMessage({ type: 'stopped' }, runContext, runId));
   } else {
-    if (result.exitCode !== 0 && result.stderr) {
-      await runContext.transcript.finishError(result.stderr);
-      broadcast(sessionMessage({ type: 'error', message: result.stderr }, runContext, runId));
+    if (result.exitCode !== 0) {
+      const message = result.stderr || 'Codex 未能完成本轮任务';
+      await runContext.transcript.finishError(message);
+      broadcast(sessionMessage({ type: 'error', message }, runContext, runId));
     } else {
       await runContext.transcript.finishDone();
     }
@@ -1497,15 +1508,35 @@ function sendAttachment(res: ServerResponse, attachment: StoredAttachment): void
   stream.pipe(res);
 }
 
-async function serveStatic(res: ServerResponse, pathname: string): Promise<void> {
+const staticAssetCache = new Map<string, { mtimeMs: number; size: number; etag: string; data: Buffer }>();
+const GZIP_MIN_BYTES = 2048;
+
+async function serveStatic(req: IncomingMessage, res: ServerResponse, pathname: string): Promise<void> {
   const file = staticFile(pathname);
   if (!file) return sendJson(res, 404, { error: 'not_found' });
-  const data = await readFile(file.path);
+  const info = await stat(file.path);
+  let cached = staticAssetCache.get(file.path);
+  if (!cached || cached.mtimeMs !== info.mtimeMs || cached.size !== info.size) {
+    const data = await readFile(file.path);
+    const etag = `W/"${info.size.toString(16)}-${Math.trunc(info.mtimeMs).toString(16)}"`;
+    cached = { mtimeMs: info.mtimeMs, size: info.size, etag, data };
+    staticAssetCache.set(file.path, cached);
+  }
+  if (req.headers['if-none-match'] === cached.etag) {
+    res.writeHead(304, {
+      'Cache-Control': file.cache,
+      'ETag': cached.etag,
+    });
+    res.end();
+    return;
+  }
   res.writeHead(200, {
     'Content-Type': file.type,
+    'Content-Length': cached.data.length,
     'Cache-Control': file.cache,
+    'ETag': cached.etag,
   });
-  res.end(data);
+  res.end(cached.data);
 }
 
 function staticFile(pathname: string): { path: string; type: string; cache: string } | null {
@@ -1540,14 +1571,28 @@ async function readJson<T>(req: IncomingMessage): Promise<T> {
   return body ? JSON.parse(body) as T : {} as T;
 }
 
-function sendJson(res: ServerResponse, status: number, data: unknown): void {
+function sendJson(res: ServerResponse, status: number, data: unknown, req?: IncomingMessage): void {
   if (res.headersSent) return;
-  const body = JSON.stringify(data);
+  const raw = Buffer.from(JSON.stringify(data), 'utf8');
+  const acceptEncoding = req?.headers['accept-encoding'];
+  const supportsGzip = typeof acceptEncoding === 'string' && acceptEncoding.includes('gzip');
+  if (supportsGzip && raw.length >= GZIP_MIN_BYTES) {
+    const compressed = gzipSync(raw, { level: 1 });
+    res.writeHead(status, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'Content-Encoding': 'gzip',
+      'Vary': 'Accept-Encoding',
+      'Content-Length': compressed.length,
+    });
+    res.end(compressed);
+    return;
+  }
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store',
-    'Content-Length': Buffer.byteLength(body),
+    'Content-Length': raw.length,
   });
-  res.end(body);
+  res.end(raw);
 }
 
 function sendStatus(ws: WebSocket, authenticated: boolean): void {
@@ -1711,7 +1756,7 @@ function broadcastNativeTranscript(context: SessionContext, runId?: string): voi
   broadcastCatalog();
   broadcast(sessionMessage({
     type: 'transcript_snapshot',
-    ...context.transcript.snapshot({}),
+    ...context.transcript.snapshotView({}),
     ...taskStatus(context),
   }, context, runId));
 }
@@ -1752,8 +1797,36 @@ async function selectActiveSession(context: SessionContext): Promise<void> {
   setImmediate(() => { void refreshNativeHistory(context); });
 }
 
-function broadcastCatalog(catalog: ProjectSessionCatalog = projectSessions.catalog()): void {
-  broadcast({ type: 'catalog', ...catalog });
+let cachedCatalogPayload: { view: ProjectSessionCatalog; payload: string; bytes: number } | undefined;
+
+function getSerializedCatalogPayload(catalog: ProjectSessionCatalog): { payload: string; bytes: number } | undefined {
+  if (cachedCatalogPayload?.view === catalog) {
+    return { payload: cachedCatalogPayload.payload, bytes: cachedCatalogPayload.bytes };
+  }
+  const payload = serializePayload({ type: 'catalog', ...catalog });
+  if (payload === undefined) return undefined;
+  const bytes = Buffer.byteLength(payload);
+  cachedCatalogPayload = { view: catalog, payload, bytes };
+  return { payload, bytes };
+}
+
+function sendCatalogPayload(ws: WebSocket, catalog: ProjectSessionCatalog): void {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  const entry = getSerializedCatalogPayload(catalog);
+  if (entry) sendPayload(ws, entry.payload, entry.bytes);
+}
+
+function broadcastCatalog(catalog: ProjectSessionCatalog = projectSessions.catalogView()): void {
+  if (authedSockets.size === 0) return;
+  const entry = getSerializedCatalogPayload(catalog);
+  if (!entry) return;
+  for (const client of authedSockets.keys()) {
+    try {
+      sendPayload(client, entry.payload, entry.bytes);
+    } catch {
+      if (client.readyState !== WebSocket.CLOSED) client.terminate();
+    }
+  }
 }
 
 function broadcastActiveSession(
@@ -1772,7 +1845,7 @@ function broadcastActiveSession(
   broadcast(sessionMessage({ type: 'session_info', ...activeContext.transcript.meta().sessionInfo }, activeContext));
   broadcast(transcriptPayload ?? sessionMessage({
     type: 'transcript_snapshot',
-    ...activeContext.transcript.snapshot({}),
+    ...activeContext.transcript.snapshotView({}),
     ...taskStatus(activeContext),
   }, activeContext));
   broadcast(sessionMessage(permissionCapabilities()));

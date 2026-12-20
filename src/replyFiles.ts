@@ -22,6 +22,11 @@ const deliveryTypes: Record<string, string> = {
   '.mp4': 'video/mp4', '.webm': 'video/webm',
 };
 const bitmapExtension = /\.(png|jpe?g|gif|webp)$/i;
+const INLINE_CODE_RE = /(`+)[^\n]*?\1/g;
+const MARKDOWN_LINK_RE = /!?\[[^\]\r\n]*\]\(\s*(?:<([^>\r\n]+)>|((?:\\.|[^()\s\\]|\([^()\r\n]*\))+))(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\s*\)/g;
+const VISUALIZE_MARKER_RE = /visualize([^]*)/g;
+const HTML_EXTENSION_RE = /\.html?$/i;
+const EXTERNAL_SCHEME_RE = /^(?:https?:|data:|\/\/|\\\\)/i;
 
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
@@ -57,46 +62,111 @@ export async function resolveReplyFileRoots(options: {
   };
 }
 
-function replyFileReferences(text: string): Array<{ source: string; visualization: boolean }> {
-  if (!text.includes('](') && !text.includes('visualize')) return [];
-  let fence = '';
-  const prose = text.split(/\r?\n/).filter(line => {
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (fence) {
-      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) fence = '';
-      return false;
-    }
-    if (marker) {
-      fence = marker[1];
-      return false;
-    }
-    return true;
-  }).join('\n').replace(/(`+)[^\n]*?\1/g, '');
-  // shortcut: inline Markdown links only; add reference-style links when replies use them.
-  const links = /!?\[[^\]\r\n]*\]\(\s*(?:<([^>\r\n]+)>|((?:\\.|[^()\s\\]|\([^()\r\n]*\))+))(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\s*\)/g;
-  const references: Array<{ source: string; visualization: boolean }> = [];
-  for (const match of prose.matchAll(/visualize([^]*)/g)) {
-    try {
-      const value: unknown = JSON.parse(match[1]);
-      if (value && typeof value === 'object' && 'path' in value
-        && typeof value.path === 'string' && /\.html?$/i.test(value.path)) {
-        references.push({ source: value.path, visualization: true });
+function stripFencedCodeBlocks(text: string): string {
+  if (!text.includes('```') && !text.includes('~~~')) return text;
+  let fenceChar = 0;
+  let fenceLen = 0;
+  let out = '';
+  let keptStart = 0;
+  let start = 0;
+  const len = text.length;
+  while (start < len) {
+    let end = text.indexOf('\n', start);
+    const nextStart = end < 0 ? len : end + 1;
+    if (end < 0) end = len;
+    const lineEnd = end > start && text.charCodeAt(end - 1) === 13 ? end - 1 : end;
+    // Count up to 3 leading spaces without allocating substrings for normal lines.
+    let pos = start;
+    while (pos < lineEnd && pos - start < 3 && text.charCodeAt(pos) === 32) pos += 1;
+    const ch = pos < lineEnd ? text.charCodeAt(pos) : 0;
+    let isFence = false;
+    let runLen = 0;
+    if (ch === 96 || ch === 126) { // '`' or '~'
+      let runEnd = pos;
+      while (runEnd < lineEnd && text.charCodeAt(runEnd) === ch) runEnd += 1;
+      runLen = runEnd - pos;
+      if (runLen >= 3) {
+        if (fenceLen === 0) {
+          isFence = true;
+        } else if (ch === fenceChar && runLen >= fenceLen) {
+          let trailingWhitespace = true;
+          for (let k = runEnd; k < lineEnd; k += 1) {
+            const code = text.charCodeAt(k);
+            if (code !== 32 && code !== 9) { trailingWhitespace = false; break; }
+          }
+          if (trailingWhitespace) isFence = true;
+        }
       }
-    } catch {
-      // Ignore malformed references without hiding other files.
+    }
+    if (isFence) {
+      if (fenceLen === 0) {
+        if (start > keptStart) out += text.slice(keptStart, start);
+        fenceChar = ch;
+        fenceLen = runLen;
+      } else {
+        fenceChar = 0;
+        fenceLen = 0;
+        keptStart = nextStart;
+      }
+    }
+    start = nextStart;
+  }
+  if (fenceLen === 0 && keptStart < len) {
+    out += keptStart === 0 ? text : text.slice(keptStart);
+  }
+  return out;
+}
+
+function isDeliverableReference(source: string, visualization: boolean): boolean {
+  if (EXTERNAL_SCHEME_RE.test(source)) return false;
+  try {
+    let raw = source;
+    if (!visualization) {
+      const q = raw.indexOf('?');
+      const h = raw.indexOf('#');
+      const cut = q >= 0 && h >= 0 ? Math.min(q, h) : q >= 0 ? q : h;
+      if (cut >= 0) raw = raw.slice(0, cut);
+      if (raw.includes('%')) raw = decodeURIComponent(raw);
+    }
+    return bitmapExtension.test(raw) || Object.hasOwn(deliveryTypes, extname(raw).toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function replyFileReferences(text: string): Array<{ source: string; visualization: boolean }> {
+  const hasLinks = text.includes('](');
+  const hasVisualize = text.includes('visualize');
+  if (!hasLinks && !hasVisualize) return [];
+  let prose = stripFencedCodeBlocks(text);
+  if (prose.includes('`')) prose = prose.replace(INLINE_CODE_RE, '');
+  const references: Array<{ source: string; visualization: boolean }> = [];
+  if (hasVisualize) {
+    VISUALIZE_MARKER_RE.lastIndex = 0;
+    for (let match = VISUALIZE_MARKER_RE.exec(prose); match !== null; match = VISUALIZE_MARKER_RE.exec(prose)) {
+      try {
+        const value: unknown = JSON.parse(match[1]);
+        if (value && typeof value === 'object' && 'path' in value
+          && typeof value.path === 'string' && HTML_EXTENSION_RE.test(value.path)
+          && isDeliverableReference(value.path, true)) {
+          references.push({ source: value.path, visualization: true });
+        }
+      } catch {
+        // Ignore malformed references without hiding other files.
+      }
     }
   }
-  // Marker paths must win over Markdown aliases so the inline preview can find its attachment.
-  references.push(...[...prose.matchAll(links)].map(match => ({ source: match[1] ?? match[2], visualization: false })));
-  return references.filter(({ source, visualization }) => {
-    if (/^(https?:|data:|\/\/|\\\\)/i.test(source)) return false;
-    try {
-      const path = visualization ? source : decodeURIComponent(source.split(/[?#]/)[0]);
-      return bitmapExtension.test(path) || Object.hasOwn(deliveryTypes, extname(path).toLowerCase());
-    } catch {
-      return false;
+  if (hasLinks) {
+    // Marker paths must win over Markdown aliases so the inline preview can find its attachment.
+    MARKDOWN_LINK_RE.lastIndex = 0;
+    for (let match = MARKDOWN_LINK_RE.exec(prose); match !== null; match = MARKDOWN_LINK_RE.exec(prose)) {
+      const source = match[1] ?? match[2];
+      if (isDeliverableReference(source, false)) {
+        references.push({ source, visualization: false });
+      }
     }
-  });
+  }
+  return references;
 }
 
 export function replyFileSources(text: string): string[] {

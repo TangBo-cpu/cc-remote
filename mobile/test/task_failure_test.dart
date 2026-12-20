@@ -392,7 +392,7 @@ void main() {
         ActivityState.error,
       );
       expect(find.text('已修复问题，测试通过。'), findsOneWidget);
-      expect(find.text('任务执行失败'), findsNothing);
+      expect(find.text('出错了'), findsNothing);
       expect(hasCurrentFailureEvidence(messages), isFalse);
 
       emit({
@@ -403,7 +403,7 @@ void main() {
         'messages': messages.map((message) => message.toJson()).toList(),
       });
       await tester.pumpAndSettle();
-      expect(find.text('任务执行失败'), findsNothing);
+      expect(find.text('出错了'), findsNothing);
       await state.lastTranscriptWrite;
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
@@ -439,7 +439,7 @@ void main() {
     expect(failureStatus, findsOneWidget);
     expect(find.byKey(const ValueKey('transcript-error-card')), findsOneWidget);
     expect(find.text('命令退出码为 1'), findsOneWidget);
-    expect(find.text('任务已完成'), findsNothing);
+    expect(find.text('完成啦'), findsNothing);
     expect(find.text('部分输出'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('recovery-state-failed')));
     await tester.pumpAndSettle();
@@ -509,21 +509,21 @@ void main() {
     }
 
     await pumpPanel();
-    expect(find.text('任务执行失败'), findsOneWidget);
+    expect(find.text('出错了'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('recovery-state-failed')));
     await tester.pumpAndSettle();
     expect(find.widgetWithText(SelectableText, '本次任务失败'), findsOneWidget);
     await tester.tap(find.widgetWithText(TextButton, '收起失败提示'));
     await tester.pumpAndSettle();
-    expect(find.text('任务执行失败'), findsNothing);
+    expect(find.text('出错了'), findsNothing);
 
     await pumpPanel();
     await tester.pumpAndSettle();
-    expect(find.text('任务执行失败'), findsNothing);
+    expect(find.text('出错了'), findsNothing);
 
     await pumpPanel(detail: '下一次任务失败');
     await tester.pumpAndSettle();
-    expect(find.text('任务执行失败'), findsOneWidget);
+    expect(find.text('出错了'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('recovery-state-failed')));
     await tester.pumpAndSettle();
     expect(find.widgetWithText(SelectableText, '下一次任务失败'), findsOneWidget);
@@ -597,7 +597,7 @@ void main() {
           expect(tester.takeException(), isNull);
           await tester.tap(dismiss);
           await tester.pumpAndSettle();
-          expect(find.text('任务执行失败'), findsNothing);
+          expect(find.text('出错了'), findsNothing);
         }
       }
     } finally {

@@ -5,6 +5,8 @@ class TranscriptMotion {
   final Set<TranscriptMessage> _messages = Set.identity();
   Object? _lastCompletedRun;
   Object? completionEvent;
+  Object? liveRun;
+  bool replying = false;
 
   void recordMessage(TranscriptMessage message) => _messages.add(message);
 
@@ -27,6 +29,8 @@ class TranscriptMotion {
   void reset({bool preserveCompletedRun = false}) {
     discardEntrances();
     completionEvent = null;
+    liveRun = null;
+    replying = false;
     if (!preserveCompletedRun) _lastCompletedRun = null;
   }
 }

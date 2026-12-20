@@ -30,11 +30,11 @@ flutter run
 
 ## Android 安装
 
-当前公开版本为 [`v5.0.0`](https://github.com/TangBo-cpu/cc-remote/releases/tag/v5.0.0)。
+当前公开版本为 [`v5.1.0`](https://github.com/TangBo-cpu/cc-remote/releases/tag/v5.1.0)。
 
-请先等任务结束，再将电脑端同步升级到 v5.0.0，重新构建并重启服务。新版只显示 Codex 会话，其他引擎的旧会话及缺少引擎标记的会话仍保存在电脑上。聊天页的星铃名牌会随运行状态展开，点击「运行中」可查看工作区。
+请等任务结束后再将电脑端升级到 v5.1.0，重新构建并重启服务。星铃的表情和名牌会跟着 Codex 的活动变化。点「等你回答」可展开提问卡。旧版电脑端没有提供足够的活动信息时，名牌会显示「运行中」。新版只显示 Codex 会话，其他引擎的旧会话及缺少引擎标记的会话仍保存在电脑上。
 
-- [直接下载 Android APK](https://github.com/TangBo-cpu/cc-remote/releases/download/v5.0.0/cc-remote-v5.0.0-android.apk)
+- [直接下载 Android APK](https://github.com/TangBo-cpu/cc-remote/releases/download/v5.1.0/cc-remote-v5.1.0-android.apk)
 
 下载后在 Android 手机上允许当前来源安装未知应用，并打开 APK 完成安装。当前 APK 使用测试签名，适合个人测试，不应作为应用商店正式包分发。
 
@@ -133,7 +133,7 @@ WebSocket 鉴权后，App 接收项目目录、当前对话、沙箱选项和上
 
 ## 验证与发布状态
 
-v5.0.0 安装包版本为 `5.0.0+4051`，电脑端 package 版本为 `5.0.0`。发布包使用 release 模式并沿用测试签名。请直接覆盖安装，以保留配对数据。日常调试构建产物为 `app-debug.apk`。
+Android 安装包版本为 `5.1.0+4052`，电脑端版本为 `5.1.0`。发布包使用 release 模式并沿用测试签名。请直接覆盖安装，以保留配对数据。日常调试构建产物为 `app-debug.apk`。
 
 连接恢复回归位于 `test/connection_stability_test.dart`、`test/websocket_client_test.dart` 和 `test/websocket_transport_test.dart`，覆盖启动离线、前后台恢复、HTTP 与 WebSocket 状态竞争、鉴权就绪及真实回环连接。可在 `mobile` 目录运行：
 

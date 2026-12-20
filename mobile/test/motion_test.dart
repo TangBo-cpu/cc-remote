@@ -181,18 +181,18 @@ void main() {
     );
     await tester.pumpWidget(panel(ConsolePhase.running));
     await tester.pumpWidget(panel(ConsolePhase.connected));
-    expect(find.text('任务已完成'), findsNothing);
+    expect(find.text('完成啦'), findsNothing);
     final cue = Object();
     await tester.pumpWidget(panel(ConsolePhase.connected, cue));
-    expect(find.text('任务已完成'), findsOneWidget);
+    expect(find.text('完成啦'), findsOneWidget);
     expect(find.byType(SignalCompletionIcon), findsOneWidget);
     await tester.pump(AppMotion.signal);
     await tester.pumpAndSettle();
     await tester.pumpWidget(panel(ConsolePhase.connected, cue));
-    expect(find.text('任务已完成'), findsNothing);
+    expect(find.text('完成啦'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpWidget(panel(ConsolePhase.connected, cue));
-    expect(find.text('任务已完成'), findsNothing);
+    expect(find.text('完成啦'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -250,11 +250,97 @@ void main() {
       expect(motion.completionEvent, isNull);
       emit({'type': 'done'});
       expect(motion.completionEvent, isNull);
+      emit({'type': 'done', 'runId': 'historical', 'exitCode': 0});
+      expect(motion.completionEvent, isNull);
+      emit({
+        'type': 'status',
+        'runId': 'cancel',
+        'authenticated': true,
+        'running': true,
+        'stopping': true,
+      });
+      emit({'type': 'done', 'runId': 'cancel', 'exitCode': 0});
+      expect(motion.completionEvent, isNull);
       await state.lastTranscriptWrite;
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpAndSettle();
     },
   );
+
+  testWidgets('live Codex activities change only the header signal', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const CcRemoteApp(enableCamera: false, demoMode: true),
+    );
+    await tester.pumpAndSettle();
+    final dynamic shell = tester.state(find.byType(DemoShell));
+    await shell.connectDemoDevice();
+    await tester.pumpAndSettle();
+    void emit(String type, [Map<String, Object?> data = const {}]) =>
+        shell.handleWsMessage(
+          jsonEncode({
+            'sessionId': 'demo-session-polish',
+            'runId': 'live',
+            'type': type,
+            ...data,
+          }),
+        );
+    void tool(String name, String detail, [String state = 'running']) =>
+        emit('activity', {
+          'id': 'tool',
+          'kind': 'tool',
+          'state': state,
+          'toolName': name,
+          'detail': detail,
+        });
+    final pill = find.byKey(const ValueKey('session-activity-pill'));
+    Future<void> check(String label) async {
+      await tester.pump(const Duration(milliseconds: 100));
+      await tester.pump(const Duration(milliseconds: 160));
+      expect(tester.getSemantics(pill).label, '星铃，$label');
+    }
+
+    beginPrompt(shell.messages as List<TranscriptMessage>, 'test prompt');
+    emit('status', {'running': true, 'authenticated': true});
+    await check('运行中');
+    emit('activity', {'id': 'r', 'kind': 'thinking', 'state': 'running'});
+    await check('思考中');
+    tool('Shell', 'rg private');
+    await check('读代码');
+    tool('FileChange', 'private');
+    await tester.pump(const Duration(milliseconds: 90));
+    expect(find.text('改代码'), findsNothing);
+    tool('Shell', 'echo npm test');
+    await check('运行中');
+    tool('FileChange', 'private');
+    await check('改代码');
+    tool('Shell', '/bin/bash -lc "flutter test test/private.dart"');
+    await check('跑测试');
+    tool('Shell', 'npm test', 'done');
+    await check('运行中');
+    expect(find.text('完成啦'), findsNothing);
+    emit('text', {'text': 'partial'});
+    await check('回复中');
+    final header = tester.element(find.byKey(const ValueKey('session-header')));
+    emit('text', {'text': ' continuation'});
+    await check('回复中');
+    expect(
+      tester.element(find.byKey(const ValueKey('session-header'))),
+      same(header),
+    );
+    emit('stopped');
+    emit('done', {'exitCode': 0});
+    await tester.pump();
+    expect(
+      find.byKey(const ValueKey('recovery-state-stopped')),
+      findsOneWidget,
+    );
+    expect(shell.transcriptMotion.completionEvent, isNull);
+    await shell.lastTranscriptWrite;
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpAndSettle();
+  });
 
   testWidgets(
     'reading history neither moves the anchor nor queues late entrances',

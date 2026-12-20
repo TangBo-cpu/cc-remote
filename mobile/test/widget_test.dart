@@ -4335,7 +4335,7 @@ void main() {
       find.byKey(const ValueKey('recovery-state-completed')),
       findsOneWidget,
     );
-    expect(find.text('任务已完成'), findsOneWidget);
+    expect(find.text('完成啦'), findsOneWidget);
 
     await tester.pump(AppMotion.signal);
     await tester.pump(AppMotion.standard);

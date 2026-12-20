@@ -728,7 +728,7 @@ export class CodexBridge implements EngineBridge {
       if (run.nativeCommand === 'compact' && status === 'completed' && !run.stopped) {
         run.options.onText('上下文压缩完成。');
       }
-      this.finishRun(run, status === 'failed' ? 1 : 0, eventError);
+      this.finishRun(run, status === 'completed' || run.stopped ? 0 : 1, eventError);
     }
   }
 
@@ -747,7 +747,7 @@ export class CodexBridge implements EngineBridge {
     if (run.settled) return;
     run.settled = true;
     run.resolve({
-      exitCode,
+      exitCode: error && exitCode === 0 ? null : exitCode,
       stopped: run.stopped,
       sessionId: run.sessionId,
       stderr: run.stderr.trim() || error || '',
@@ -836,13 +836,17 @@ export function extractCodexActivities(event: unknown): EngineActivity[] {
   const item = event.item;
   if (typeof item.id !== 'string' || typeof item.type !== 'string') return [];
 
+  const failed = item.status === 'failed' || item.status === 'error';
+  const state = event.type === 'item.started' ? 'running' : failed ? 'error' : 'done';
+  if (item.type === 'reasoning') {
+    return [{ id: item.id, kind: 'thinking', state }];
+  }
   const toolName = codexToolName(item);
   if (!toolName) return [];
-  const failed = item.status === 'failed' || item.status === 'error';
   return [{
     id: item.id,
     kind: 'tool',
-    state: event.type === 'item.started' ? 'running' : failed ? 'error' : 'done',
+    state,
     toolName,
     detail: codexItemDetail(item),
   }];

@@ -223,11 +223,11 @@ try {
   $deadline = [datetime]::UtcNow.AddSeconds(5)
   do {
     if ((Read-LauncherText $window 205) -eq '服务运行中 · 已配对' -and
-        (Read-LauncherText $window 103) -eq '刷新二维码') { break }
+        (Read-LauncherText $window 103) -eq '刷新配对') { break }
     Start-Sleep -Milliseconds 100
   } while ([datetime]::UtcNow -lt $deadline)
   Assert-Launcher ((Read-LauncherText $window 205) -eq '服务运行中 · 已配对') 'Paired status was not rendered.'
-  Assert-Launcher ((Read-LauncherText $window 103) -eq '刷新二维码') 'Paired launcher did not offer QR refresh.'
+  Assert-Launcher ((Read-LauncherText $window 103) -eq '刷新配对') 'Paired launcher did not offer QR refresh.'
   Save-LauncherScreenshot $window 'desktop-launcher-paired.png' | Out-Null
   Exit-Launcher $launcher $window
   [pscustomobject]@{ Result = 'PASS'; WindowWorkingSetMiB = $windowMiB; WindowPrivateMiB = $windowPrivateMiB; TrayWorkingSetMiB = $trayMiB; TrayPrivateMiB = $trayPrivateMiB; WindowGdiObjects = $windowGdi; TrayGdiObjects = $trayGdi; Screenshot = $screenshot } | ConvertTo-Json

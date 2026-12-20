@@ -1,8 +1,10 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { request, type ClientRequest } from 'node:http';
+import { Agent, request, type ClientRequest } from 'node:http';
 import { join } from 'node:path';
 import wrtc from '@roamhq/wrtc';
+
+const loopbackAgent = new Agent({ keepAlive: true, maxSockets: 16, keepAliveMsecs: 30_000 });
 
 const CHUNK_BYTES = 16 * 1024;
 const HIGH_WATER_BYTES = 512 * 1024;
@@ -318,7 +320,7 @@ export class PeerTransport {
     if (expected !== undefined && (!Number.isSafeInteger(expected) || expected < 0 || expected > MAX_BODY_BYTES)) {
       throw new Error('invalid_peer_body_length');
     }
-    const req = request(url, { method: value.method as string, headers, timeout: 30_000 }, response => {
+    const req = request(url, { method: value.method as string, headers, timeout: 30_000, agent: loopbackAgent }, response => {
       void (async () => {
         const responseHeaders: Record<string, string> = {};
         for (const name of ['content-type', 'content-length', 'content-disposition', 'cache-control', 'x-content-type-options']) {

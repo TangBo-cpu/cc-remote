@@ -285,7 +285,7 @@ void main() {
       );
       await tester.tap(find.byKey(const ValueKey('thinking-history-toggle')));
       await tester.pump(const Duration(milliseconds: 220));
-      expect(find.byType(MarkdownBody), findsOneWidget);
+      expect(find.bySubtype<MarkdownBody>(), findsOneWidget);
       expect(find.byKey(const ValueKey('thinking-preview')), findsNothing);
       expect(
         tester
@@ -403,7 +403,7 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('thinking-history-toggle')));
         await tester.pumpAndSettle();
         expect(
-          tester.widget<MarkdownBody>(find.byType(MarkdownBody)).data,
+          tester.widget<MarkdownBody>(find.bySubtype<MarkdownBody>()).data,
           detail,
         );
         expect(tester.takeException(), isNull);
@@ -518,7 +518,9 @@ void main() {
         find.byKey(const ValueKey('thinking-history-content')),
         findsOneWidget,
       );
-      final markdown = tester.widget<MarkdownBody>(find.byType(MarkdownBody));
+      final markdown = tester.widget<MarkdownBody>(
+        find.bySubtype<MarkdownBody>(),
+      );
       expect(
         markdown.styleSheet!.p!.fontSize,
         lessThan(AppTypography.assistantBodySize),

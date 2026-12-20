@@ -68,14 +68,19 @@ class CodexQuestionCard extends StatefulWidget {
   final Widget composer;
 
   @override
-  State<CodexQuestionCard> createState() => _CodexQuestionCardState();
+  State<CodexQuestionCard> createState() => CodexQuestionCardState();
 }
 
-class _CodexQuestionCardState extends State<CodexQuestionCard> {
+class CodexQuestionCardState extends State<CodexQuestionCard> {
   late final answers = List.filled(widget.question._items.length, '');
   final input = TextEditingController();
   int index = 0;
   bool collapsed = false;
+
+  void expand() {
+    FocusScope.of(context).unfocus();
+    if (collapsed) setState(() => collapsed = false);
+  }
 
   @override
   void dispose() {
@@ -116,7 +121,7 @@ class _CodexQuestionCardState extends State<CodexQuestionCard> {
             shape: const StadiumBorder(),
             fillOpacity: AppPalette.pickerGlassOpacity,
             child: TextButton.icon(
-              onPressed: () => setState(() => collapsed = false),
+              onPressed: expand,
               icon: mark,
               label: Text('回答星铃', style: theme.labelLarge),
             ),

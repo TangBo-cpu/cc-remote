@@ -12,6 +12,7 @@ const _maxBodyBytes = 128 * 1024 * 1024;
 const _maxMessageBytes = 32 * 1024 * 1024;
 const _bufferHighWaterBytes = 512 * 1024;
 const _bufferCheckThresholdBytes = 256 * 1024;
+const _bufferRecheckIntervalBytes = 128 * 1024;
 const _requestTimeout = Duration(seconds: 30);
 final _activePeers = <String, RemotePeerTransport>{};
 
@@ -47,6 +48,7 @@ class RemotePeerTransport {
   int _requestId = 0;
   int _pendingBytes = 0;
   int _estimatedBufferedBytes = 0;
+  int _bytesSinceBufferCheck = 0;
   Future<void> _sending = Future.value();
   final _messages = <int, _PeerMessage>{};
   final _requests = <int, _PeerRequest>{};
@@ -525,6 +527,7 @@ class RemotePeerTransport {
     await _writable(encoded.length);
     await _channel!.send(RTCDataChannelMessage(encoded));
     _estimatedBufferedBytes += encoded.length;
+    _bytesSinceBufferCheck += encoded.length;
   }
 
   Future<void> _binary(int id, List<int> bytes) async {
@@ -537,6 +540,7 @@ class RemotePeerTransport {
       frame.setRange(4, frame.length, bytes, offset);
       await _channel!.send(RTCDataChannelMessage.fromBinary(frame));
       _estimatedBufferedBytes += frameLen;
+      _bytesSinceBufferCheck += frameLen;
     }
   }
 
@@ -544,7 +548,10 @@ class RemotePeerTransport {
     if (_closed || _channel?.state != RTCDataChannelState.RTCDataChannelOpen) {
       throw StateError('peer_channel_unavailable');
     }
-    if (_estimatedBufferedBytes + nextBytes < _bufferCheckThresholdBytes) {
+    final projected = _estimatedBufferedBytes + nextBytes;
+    if (projected < _bufferCheckThresholdBytes ||
+        (projected < _bufferHighWaterBytes &&
+            _bytesSinceBufferCheck < _bufferRecheckIntervalBytes)) {
       return;
     }
     final deadline = DateTime.now().add(const Duration(seconds: 15));
@@ -552,6 +559,7 @@ class RemotePeerTransport {
         _channel?.state == RTCDataChannelState.RTCDataChannelOpen) {
       final buffered = await _channel!.getBufferedAmount();
       _estimatedBufferedBytes = buffered;
+      _bytesSinceBufferCheck = 0;
       if (buffered < _bufferHighWaterBytes) return;
       if (DateTime.now().isAfter(deadline)) break;
       await Future<void>.delayed(const Duration(milliseconds: 10));
@@ -588,9 +596,9 @@ class RemotePeerTransport {
 }
 
 class PeerHttpClient extends http.BaseClient {
-  PeerHttpClient([this.peer]) : _fallback = http.Client();
+  PeerHttpClient([this.peer]);
   final RemotePeerTransport? Function()? peer;
-  final http.Client _fallback;
+  http.Client? _fallback;
   final _requests = <http.BaseRequest, RemotePeerTransport>{};
   bool _closed = false;
 
@@ -606,7 +614,9 @@ class PeerHttpClient extends http.BaseClient {
     }
     final transport = peer == null ? _activePeers[request.url.origin] : peer!();
     // Once sent, a failed HTTP mutation is not automatically replayed elsewhere.
-    if (transport?.canSend(request) != true) return _fallback.send(request);
+    if (transport?.canSend(request) != true) {
+      return (_fallback ??= http.Client()).send(request);
+    }
     _requests[request] = transport!;
     return transport
         .sendRequest(request, onFinished: () => _requests.remove(request))
@@ -623,7 +633,8 @@ class PeerHttpClient extends http.BaseClient {
       entry.value.cancelRequest(entry.key);
     }
     _requests.clear();
-    _fallback.close();
+    _fallback?.close();
+    _fallback = null;
   }
 }
 

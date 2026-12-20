@@ -1,12 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
-import { createTranscriptState, type TranscriptSummary, type TranscriptState } from './transcriptState.js';
+import {
+  createLazyTranscriptState,
+  createTranscriptState,
+  type TranscriptSummary,
+  type TranscriptState,
+} from './transcriptState.js';
 import { isAgentEngine, type AgentEngine } from './engineBridge.js';
 import { canonicalDirectory } from './directoryService.js';
 import type { NativeHistory, NativeSessionSummary } from './nativeHistory.js';
 
 const SCHEMA_VERSION = 1;
+const SUMMARY_CACHE_VERSION = 1;
+const BLOOM_WORDS = 128; // 4096 bits per session (~512 bytes)
+const BLOOM_MASK = BLOOM_WORDS * 32 - 1;
 
 type StoredProject = {
   id: string;
@@ -33,6 +41,25 @@ type StoredCatalog = {
   activeSessionId?: string;
   projects: StoredProject[];
   sessions: StoredSession[];
+};
+
+type CachedSummaryEntry = {
+  size: number;
+  mtimeMs: number;
+  summary: TranscriptSummary;
+};
+
+type SummaryCacheFile = {
+  version: typeof SUMMARY_CACHE_VERSION;
+  entries: Record<string, CachedSummaryEntry>;
+};
+
+type SessionSearchIndex = {
+  revision: number;
+  title: string;
+  bloom: Uint32Array;
+  hasSpecialCaseFold: boolean;
+  hasNonAscii: boolean;
 };
 
 export type ProjectSummary = StoredProject & {
@@ -81,6 +108,7 @@ export type SessionContext = {
 
 export type ProjectSessionState = {
   catalog(): ProjectSessionCatalog;
+  catalogView(): ProjectSessionCatalog;
   active(): SessionContext;
   getSession(sessionId: string): SessionContext | undefined;
   searchSessions(query: string, limit?: number, filters?: { projectId?: string; engine?: AgentEngine; archived?: boolean }): SessionSearchResult[];
@@ -117,17 +145,20 @@ export async function createProjectSessionState(options: {
 }): Promise<ProjectSessionState> {
   const dataDir = options.dataDir ?? join(process.cwd(), '.data');
   const catalogPath = join(dataDir, 'projects.json');
+  const summaryCachePath = join(dataDir, 'session-summaries.json');
   const sessionsDir = join(dataDir, 'sessions');
   // Keep unsupported sessions on disk without ever loading them into a Codex context.
   const legacySessions: unknown[] = [];
   let catalog = await loadCatalog(catalogPath, legacySessions);
   const projectsById = new Map<string, StoredProject>();
   const sessionsById = new Map<string, StoredSession>();
+  let catalogVersion = 1;
   const rebuildIndexes = () => {
     projectsById.clear();
     for (const project of catalog.projects) projectsById.set(project.id, project);
     sessionsById.clear();
     for (const session of catalog.sessions) sessionsById.set(session.id, session);
+    catalogVersion += 1;
   };
   const setCatalog = (next: StoredCatalog) => {
     catalog = next;
@@ -139,6 +170,19 @@ export async function createProjectSessionState(options: {
   let dirEnsured = false;
   let tmpCounter = 0;
   const transcripts = new Map<string, TranscriptState>();
+  const searchIndexes = new Map<string, SessionSearchIndex>();
+  let summaryCacheEntries = await loadSummaryCache(summaryCachePath);
+  let summaryCacheDirty = false;
+  let transcriptChangeVersion = 1;
+  const onTranscriptMutate = () => {
+    transcriptChangeVersion += 1;
+  };
+  let cachedCatalog: {
+    version: number;
+    transcriptVersion: number;
+    attentionKey: string;
+    value: ProjectSessionCatalog;
+  } | undefined;
 
   function mutate<Args extends unknown[], Result>(apply: (...args: Args) => Promise<Result>) {
     return (...args: Args): Promise<Result> => {
@@ -172,11 +216,71 @@ export async function createProjectSessionState(options: {
     await write;
   }
 
-  async function loadTranscript(sessionId: string): Promise<TranscriptState> {
+  async function saveSummaryCache(): Promise<void> {
+    const entries: Record<string, CachedSummaryEntry> = {};
+    const STAT_CONCURRENCY = 16;
+    const items = catalog.sessions;
+    for (let i = 0; i < items.length; i += STAT_CONCURRENCY) {
+      await Promise.all(items.slice(i, i + STAT_CONCURRENCY).map(async session => {
+        const transcript = transcripts.get(session.id);
+        if (!transcript) return;
+        if (!transcript.isLoaded()) {
+          const existing = summaryCacheEntries[session.id];
+          if (existing) entries[session.id] = existing;
+          return;
+        }
+        const summary = transcript.summary();
+        if (summary.running) return;
+        const filePath = join(sessionsDir, `${session.id}.json`);
+        const info = await stat(filePath).catch(() => undefined);
+        if (!info || !info.isFile()) return;
+        entries[session.id] = {
+          size: info.size,
+          mtimeMs: Math.trunc(info.mtimeMs),
+          summary,
+        };
+      }));
+    }
+    summaryCacheEntries = entries;
+    summaryCacheDirty = false;
+    const payload: SummaryCacheFile = { version: SUMMARY_CACHE_VERSION, entries };
+    const tmp = `${summaryCachePath}.${process.pid}.${tmpCounter += 1}.tmp`;
+    let renamed = false;
+    try {
+      await mkdir(dirname(summaryCachePath), { recursive: true });
+      await writeFile(tmp, JSON.stringify(payload) + '\n', 'utf8');
+      await rename(tmp, summaryCachePath);
+      renamed = true;
+    } catch {
+      // Sidecar summary cache is purely an optimization; ignore write errors.
+    } finally {
+      if (!renamed) await rm(tmp, { force: true }).catch(() => undefined);
+    }
+  }
+
+  async function loadTranscript(sessionId: string, eager = false): Promise<TranscriptState> {
     const existing = transcripts.get(sessionId);
-    if (existing) return existing;
-    const state = await createTranscriptState(join(sessionsDir, `${sessionId}.json`));
+    if (existing) {
+      if (eager && !existing.isLoaded()) await existing.preload();
+      return existing;
+    }
+    const filePath = join(sessionsDir, `${sessionId}.json`);
+    if (!eager) {
+      const cached = summaryCacheEntries[sessionId];
+      if (cached && !cached.summary.running) {
+        const info = await stat(filePath).catch(() => undefined);
+        if (info && info.isFile()
+          && info.size === cached.size
+          && Math.trunc(info.mtimeMs) === cached.mtimeMs) {
+          const lazy = createLazyTranscriptState(filePath, cached.summary, onTranscriptMutate);
+          transcripts.set(sessionId, lazy);
+          return lazy;
+        }
+      }
+    }
+    const state = await createTranscriptState(filePath, onTranscriptMutate);
     transcripts.set(sessionId, state);
+    summaryCacheDirty = true;
     return state;
   }
 
@@ -184,7 +288,7 @@ export async function createProjectSessionState(options: {
     projectId: string,
     title = '新会话',
     engine: AgentEngine = 'codex',
-    next = structuredClone(catalog),
+    next = cloneCatalog(catalog),
   ): Promise<SessionContext> {
     if (!isAgentEngine(engine)) throw new Error('invalid_engine');
     const project = next.projects.find(item => item.id === projectId);
@@ -202,7 +306,7 @@ export async function createProjectSessionState(options: {
     next.activeProjectId = projectId;
     next.activeSessionId = session.id;
     project.updatedAt = now;
-    const transcript = await createTranscriptState(join(sessionsDir, `${session.id}.json`));
+    const transcript = await createTranscriptState(join(sessionsDir, `${session.id}.json`), onTranscriptMutate);
     try {
       await saveCatalog(next);
     } catch (error) {
@@ -243,10 +347,12 @@ export async function createProjectSessionState(options: {
     else catalog.activeSessionId = (await createSessionRecord(catalog.activeProjectId)).session.id;
   }
 
-  const STARTUP_CONCURRENCY = 12;
+  const STARTUP_CONCURRENCY = 16;
+  const activeId = catalog.activeSessionId;
   for (let i = 0; i < catalog.sessions.length; i += STARTUP_CONCURRENCY) {
     await Promise.all(
-      catalog.sessions.slice(i, i + STARTUP_CONCURRENCY).map(session => loadTranscript(session.id)),
+      catalog.sessions.slice(i, i + STARTUP_CONCURRENCY).map(session =>
+        loadTranscript(session.id, session.id === activeId)),
     );
   }
 
@@ -265,7 +371,23 @@ export async function createProjectSessionState(options: {
     return context;
   }
 
-  function snapshotCatalog(): ProjectSessionCatalog {
+  function computeAttentionKey(): string {
+    if (!options.needsAttention) return '';
+    let key = '';
+    for (const session of catalog.sessions) {
+      if (options.needsAttention(session.id)) key += `${session.id};`;
+    }
+    return key;
+  }
+
+  function snapshotCatalogView(): ProjectSessionCatalog {
+    const attentionKey = computeAttentionKey();
+    if (cachedCatalog
+      && cachedCatalog.version === catalogVersion
+      && cachedCatalog.transcriptVersion === transcriptChangeVersion
+      && cachedCatalog.attentionKey === attentionKey) {
+      return cachedCatalog.value;
+    }
     const projectStats = new Map<string, { sessionCount: number; running: boolean }>();
     const sessions = catalog.sessions
       .map(session => {
@@ -295,17 +417,86 @@ export async function createProjectSessionState(options: {
         };
       })
       .sort((a, b) => b.updatedAt - a.updatedAt);
-    return {
+    const value: ProjectSessionCatalog = {
       version: SCHEMA_VERSION,
       activeProjectId: catalog.activeProjectId!,
       activeSessionId: catalog.activeSessionId!,
       projects,
       sessions,
     };
+    cachedCatalog = {
+      version: catalogVersion,
+      transcriptVersion: transcriptChangeVersion,
+      attentionKey,
+      value,
+    };
+    return value;
+  }
+
+  function snapshotCatalog(): ProjectSessionCatalog {
+    const view = snapshotCatalogView();
+    return {
+      version: view.version,
+      activeProjectId: view.activeProjectId,
+      activeSessionId: view.activeSessionId,
+      projects: view.projects.map(project => ({ ...project })),
+      sessions: view.sessions.map(session => ({ ...session })),
+    };
+  }
+
+  function getSearchIndex(session: StoredSession, transcript: TranscriptState): SessionSearchIndex {
+    const revision = transcript.revision();
+    const cached = searchIndexes.get(session.id);
+    if (cached && cached.revision === revision && cached.title === session.title) {
+      return cached;
+    }
+    const bloom = new Uint32Array(BLOOM_WORDS);
+    let hasSpecialCaseFold = false;
+    let hasNonAscii = false;
+    const scanText = (text: string) => {
+      const len = text.length;
+      if (len === 0) return;
+      let prev = text.charCodeAt(0);
+      if (prev > 127) {
+        hasNonAscii = true;
+        if (prev === 0x0130 || prev === 0x0131 || prev === 0x017f || prev === 0x212a) hasSpecialCaseFold = true;
+      } else if (prev >= 65 && prev <= 90) {
+        prev |= 32;
+      }
+      for (let i = 1; i < len; i += 1) {
+        let cur = text.charCodeAt(i);
+        if (cur > 127) {
+          hasNonAscii = true;
+          if (cur === 0x0130 || cur === 0x0131 || cur === 0x017f || cur === 0x212a) hasSpecialCaseFold = true;
+        } else if (cur >= 65 && cur <= 90) {
+          cur |= 32;
+        }
+        const hash = ((prev * 31 + cur) ^ (prev >>> 3)) & BLOOM_MASK;
+        bloom[hash >>> 5] |= 1 << (hash & 31);
+        prev = cur;
+      }
+    };
+    const messages = transcript.messagesView();
+    for (let i = 0; i < messages.length; i += 1) {
+      const message = messages[i];
+      if (message.role === 'user' || message.role === 'assistant') {
+        scanText(message.text);
+      }
+    }
+    const built: SessionSearchIndex = {
+      revision,
+      title: session.title,
+      bloom,
+      hasSpecialCaseFold,
+      hasNonAscii,
+    };
+    searchIndexes.set(session.id, built);
+    return built;
   }
 
   return {
     catalog: snapshotCatalog,
+    catalogView: snapshotCatalogView,
     active: current,
     getSession: getSessionContext,
 
@@ -313,7 +504,17 @@ export async function createProjectSessionState(options: {
       const needle = query.trim();
       if (!needle) return [];
       const maxResults = Math.max(1, Math.min(Math.trunc(limit), 50));
-      const matcher = compileSearchMatcher(needle);
+      const normalizedNeedle = needle.replace(/\s+/g, ' ').trim();
+      const tokens = normalizedNeedle.split(' ');
+      const singleToken = tokens.length === 1;
+      const needleCaselessNonAscii = isCaselessOrAscii(normalizedNeedle);
+      const bloomTokens = tokens.filter(token => token.length >= 2 && isCaselessOrAscii(token));
+      const isCaselessExact = singleToken && normalizedNeedle.toLowerCase() === normalizedNeedle.toUpperCase();
+      let unicodeMatcher: { rawPattern: RegExp; normalizedPattern: RegExp } | undefined;
+      let asciiMatcher: { rawPattern: RegExp; normalizedPattern: RegExp } | undefined;
+      const getUnicodeMatcher = () => unicodeMatcher ??= compileSearchMatcher(normalizedNeedle, tokens, true);
+      const getAsciiMatcher = () => asciiMatcher ??= compileSearchMatcher(normalizedNeedle, tokens, false);
+
       const results: SessionSearchResult[] = [];
       for (const session of catalog.sessions) {
         if ((filters.projectId && session.projectId !== filters.projectId)
@@ -323,28 +524,65 @@ export async function createProjectSessionState(options: {
         }
         const transcript = transcripts.get(session.id);
         if (!transcript) continue;
-        const messages = transcript.messagesView();
+        const searchIndex = getSearchIndex(session, transcript);
+        let mayMatchMessages = true;
+        if (!searchIndex.hasSpecialCaseFold && bloomTokens.length > 0) {
+          for (let t = 0; t < bloomTokens.length; t += 1) {
+            if (!bloomMayContain(searchIndex.bloom, bloomTokens[t])) {
+              mayMatchMessages = false;
+              break;
+            }
+          }
+        }
+
+        const titleHasSpecialFold = /[\u0130\u0131\u017f\u212a]/.test(session.title);
+        const useSimpleAsciiRegex = !searchIndex.hasSpecialCaseFold && !titleHasSpecialFold && needleCaselessNonAscii;
         let matchCount = 0;
         let bestText: string | undefined;
         let bestRole: SessionSearchResult['role'] = 'title';
         let bestMessageIndex = -1;
-        for (let index = messages.length - 1; index >= 0; index -= 1) {
-          const message = messages[index];
-          if (message.role !== 'user' && message.role !== 'assistant') continue;
-          if (!matcher.rawPattern.test(message.text)) continue;
-          matchCount += 1;
-          if (bestText === undefined) {
-            bestText = message.text;
-            bestRole = message.role;
-            bestMessageIndex = index;
+
+        if (isCaselessExact && !searchIndex.hasSpecialCaseFold && !titleHasSpecialFold) {
+          if (mayMatchMessages) {
+            const messages = transcript.messagesView();
+            for (let index = messages.length - 1; index >= 0; index -= 1) {
+              const message = messages[index];
+              if (message.role !== 'user' && message.role !== 'assistant') continue;
+              if (!message.text.includes(normalizedNeedle)) continue;
+              matchCount += 1;
+              if (bestText === undefined) {
+                bestText = message.text;
+                bestRole = message.role;
+                bestMessageIndex = index;
+              }
+            }
           }
+          if (session.title.includes(normalizedNeedle)) matchCount += 1;
+        } else {
+          const matcher = useSimpleAsciiRegex ? getAsciiMatcher() : getUnicodeMatcher();
+          const rawPattern = matcher.rawPattern;
+          if (mayMatchMessages) {
+            const messages = transcript.messagesView();
+            for (let index = messages.length - 1; index >= 0; index -= 1) {
+              const message = messages[index];
+              if (message.role !== 'user' && message.role !== 'assistant') continue;
+              if (!rawPattern.test(message.text)) continue;
+              matchCount += 1;
+              if (bestText === undefined) {
+                bestText = message.text;
+                bestRole = message.role;
+                bestMessageIndex = index;
+              }
+            }
+          }
+          if (rawPattern.test(session.title)) matchCount += 1;
         }
-        const titleMatched = matcher.rawPattern.test(session.title);
-        if (titleMatched) matchCount += 1;
+
         if (matchCount === 0) continue;
-        const chosen = bestText !== undefined
-          ? createSearchSnippet(bestText, matcher.normalizedPattern)
-          : createSearchSnippet(session.title, matcher.normalizedPattern);
+        const targetText = bestText !== undefined ? bestText : session.title;
+        const chosen = isCaselessExact && !searchIndex.hasSpecialCaseFold
+          ? createExactSearchSnippet(targetText, normalizedNeedle)
+          : createSearchSnippet(targetText, (useSimpleAsciiRegex ? getAsciiMatcher() : getUnicodeMatcher()).normalizedPattern);
         if (!chosen) continue;
         results.push({
           sessionId: session.id,
@@ -367,7 +605,7 @@ export async function createProjectSessionState(options: {
     registerProject: mutate(async (path: string, name?: string): Promise<ProjectSessionCatalog> => {
       const canonicalPath = resolve(path);
       if (!(await stat(canonicalPath)).isDirectory()) throw new Error('workspace_not_directory');
-      const next = structuredClone(catalog);
+      const next = cloneCatalog(catalog);
       let project = next.projects.find(item => samePath(item.path, canonicalPath));
       if (!project) {
         project = newProject(canonicalPath, name);
@@ -381,6 +619,7 @@ export async function createProjectSessionState(options: {
         .sort((a, b) => b.updatedAt - a.updatedAt)[0];
       if (latest) {
         next.activeSessionId = latest.id;
+        await transcripts.get(latest.id)?.preload();
         await saveCatalog(next);
         setCatalog(next);
       } else {
@@ -401,7 +640,7 @@ export async function createProjectSessionState(options: {
           if (actual && samePath(actual, canonicalPath)) { existing = project; break; }
         }
       }
-      const next = structuredClone(catalog);
+      const next = cloneCatalog(catalog);
       const project = existing
         ? next.projects.find(item => item.id === existing.id)!
         : newProject(canonicalPath);
@@ -417,7 +656,7 @@ export async function createProjectSessionState(options: {
       project.updatedAt = now;
       const transcriptPath = join(sessionsDir, `${session.id}.json`);
       try {
-        const transcript = await createTranscriptState(transcriptPath);
+        const transcript = await createTranscriptState(transcriptPath, onTranscriptMutate);
         await transcript.flush();
         await saveCatalog(next);
         transcripts.set(session.id, transcript);
@@ -439,9 +678,10 @@ export async function createProjectSessionState(options: {
         && transcripts.get(session.id)?.summary().engineSessionId === native.sessionId);
       if (existing) {
         const context = getSessionContext(existing.id)!;
+        await context.transcript.preload();
         if (context.transcript.summary().running) throw new Error('session_busy');
         await context.transcript.importNativeHistory(history);
-        const next = structuredClone(catalog);
+        const next = cloneCatalog(catalog);
         delete next.sessions.find(session => session.id === existing.id)!.archivedAt;
         next.activeProjectId = existing.projectId;
         next.activeSessionId = existing.id;
@@ -450,7 +690,7 @@ export async function createProjectSessionState(options: {
         return getSessionContext(existing.id)!;
       }
       const path = await canonicalDirectory(native.workspaceDir);
-      const next = structuredClone(catalog);
+      const next = cloneCatalog(catalog);
       let project = next.projects.find(project => samePath(project.path, path));
       if (!project) {
         for (const candidate of next.projects) {
@@ -471,7 +711,7 @@ export async function createProjectSessionState(options: {
       project.updatedAt = now;
       const transcriptPath = join(sessionsDir, `${session.id}.json`);
       try {
-        const transcript = await createTranscriptState(transcriptPath);
+        const transcript = await createTranscriptState(transcriptPath, onTranscriptMutate);
         transcript.setEngineSessionId(native.sessionId);
         await transcript.importNativeHistory(history);
         await transcript.flush();
@@ -490,7 +730,8 @@ export async function createProjectSessionState(options: {
       const context = getSessionContext(sessionId);
       if (!context) throw new Error('session_not_found');
       if (context.session.archivedAt) throw new Error('session_archived');
-      const next = structuredClone(catalog);
+      await context.transcript.preload();
+      const next = cloneCatalog(catalog);
       next.activeProjectId = context.project.id;
       next.activeSessionId = sessionId;
       next.projects.find(item => item.id === context.project.id)!.updatedAt = Date.now();
@@ -503,7 +744,7 @@ export async function createProjectSessionState(options: {
       const context = getSessionContext(sessionId);
       if (!context) return;
       const now = Date.now();
-      const next = structuredClone(catalog);
+      const next = cloneCatalog(catalog);
       const session = next.sessions.find(item => item.id === sessionId)!;
       if (isDefaultTitle(session.title)) {
         session.title = titleFromPrompt(prompt);
@@ -520,7 +761,7 @@ export async function createProjectSessionState(options: {
       const cleaned = cleanName(title).slice(0, 48);
       if (!cleaned) throw new Error('title_required');
       const now = Date.now();
-      const next = structuredClone(catalog);
+      const next = cloneCatalog(catalog);
       const session = next.sessions.find(item => item.id === sessionId)!;
       session.title = cleaned;
       session.updatedAt = now;
@@ -533,13 +774,13 @@ export async function createProjectSessionState(options: {
     archiveSession: mutate(async (sessionId: string): Promise<SessionContext> => {
       const context = getSessionContext(sessionId);
       if (!context) throw new Error('session_not_found');
-      if (context.transcript.meta().running) throw new Error('session_busy');
+      if (context.transcript.summary().running) throw new Error('session_busy');
       if (context.session.archivedAt) return current();
       const projectSessions = catalog.sessions.filter(item =>
         item.projectId === context.project.id && !item.archivedAt);
       if (projectSessions.length <= 1) throw new Error('last_session');
       const now = Date.now();
-      const nextCatalog = structuredClone(catalog);
+      const nextCatalog = cloneCatalog(catalog);
       const archived = nextCatalog.sessions.find(item => item.id === sessionId)!;
       archived.archivedAt = now;
       archived.updatedAt = now;
@@ -550,6 +791,7 @@ export async function createProjectSessionState(options: {
           .sort((a, b) => b.updatedAt - a.updatedAt)[0];
         if (!next) throw new Error('last_session');
         nextCatalog.activeSessionId = next.id;
+        await transcripts.get(next.id)?.preload();
       }
       await saveCatalog(nextCatalog);
       setCatalog(nextCatalog);
@@ -558,7 +800,7 @@ export async function createProjectSessionState(options: {
 
     restoreSession: mutate(async (sessionId: string): Promise<void> => {
       if (!getSessionContext(sessionId)) throw new Error('session_not_found');
-      const next = structuredClone(catalog);
+      const next = cloneCatalog(catalog);
       delete next.sessions.find(item => item.id === sessionId)!.archivedAt;
       await saveCatalog(next);
       setCatalog(next);
@@ -566,7 +808,7 @@ export async function createProjectSessionState(options: {
 
     setSessionPinned: mutate(async (sessionId: string, pinned: boolean): Promise<void> => {
       if (!getSessionContext(sessionId)) throw new Error('session_not_found');
-      const next = structuredClone(catalog);
+      const next = cloneCatalog(catalog);
       next.sessions.find(item => item.id === sessionId)!.pinned = pinned;
       await saveCatalog(next);
       setCatalog(next);
@@ -575,7 +817,7 @@ export async function createProjectSessionState(options: {
     deleteSession: mutate(async (sessionId: string): Promise<{ catalog: ProjectSessionCatalog; deletedSessionId: string }> => {
       const context = getSessionContext(sessionId);
       if (!context) throw new Error('session_not_found');
-      if (context.transcript.meta().running) throw new Error('session_busy');
+      if (context.transcript.summary().running) throw new Error('session_busy');
       const projectId = context.project.id;
       const now = Date.now();
       const next: StoredCatalog = {
@@ -591,13 +833,14 @@ export async function createProjectSessionState(options: {
           id: randomUUID(), projectId, title: '新会话', engine: context.session.engine,
           createdAt: now, updatedAt: now,
         };
-        replacementTranscript = await createTranscriptState(join(sessionsDir, `${replacement.id}.json`));
+        replacementTranscript = await createTranscriptState(join(sessionsDir, `${replacement.id}.json`), onTranscriptMutate);
         next.sessions.push(replacement);
         remainingInProject.push(replacement);
       }
       if (next.activeSessionId === sessionId) {
         next.activeProjectId = projectId;
         next.activeSessionId = remainingInProject.sort((a, b) => b.updatedAt - a.updatedAt)[0].id;
+        await transcripts.get(next.activeSessionId)?.preload();
       }
       await context.transcript.flush();
       try {
@@ -609,6 +852,8 @@ export async function createProjectSessionState(options: {
       if (replacement && replacementTranscript) transcripts.set(replacement.id, replacementTranscript);
       setCatalog(next);
       transcripts.delete(sessionId);
+      searchIndexes.delete(sessionId);
+      delete summaryCacheEntries[sessionId];
       await rm(join(sessionsDir, `${sessionId}.json`), { force: true }).catch(() => undefined);
       return { catalog: snapshotCatalog(), deletedSessionId: sessionId };
     }),
@@ -617,7 +862,20 @@ export async function createProjectSessionState(options: {
       await mutationQueue;
       await Promise.all([...transcripts.values()].map(item => item.flush()));
       await saveQueue;
+      if (summaryCacheDirty || transcripts.size > 0) {
+        await saveSummaryCache();
+      }
     },
+  };
+}
+
+function cloneCatalog(value: StoredCatalog): StoredCatalog {
+  return {
+    version: value.version,
+    activeProjectId: value.activeProjectId,
+    activeSessionId: value.activeSessionId,
+    projects: value.projects.map(project => ({ ...project })),
+    sessions: value.sessions.map(session => ({ ...session })),
   };
 }
 
@@ -648,14 +906,53 @@ function sessionSummary(session: StoredSession, summary?: TranscriptSummary, nee
   };
 }
 
-function compileSearchMatcher(needle: string): { rawPattern: RegExp; normalizedPattern: RegExp } {
-  const normalizedNeedle = needle.replace(/\s+/g, ' ').trim();
-  const normalizedPattern = new RegExp(escapeSearchPattern(normalizedNeedle), 'iu');
-  const tokens = normalizedNeedle.split(' ').map(escapeSearchPattern);
+function isCaselessOrAscii(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code > 127) {
+      const ch = value[i];
+      if (ch.toLowerCase() !== ch.toUpperCase()) return false;
+    }
+  }
+  return true;
+}
+
+function bloomMayContain(bits: Uint32Array, token: string): boolean {
+  const len = token.length;
+  if (len < 2) return true;
+  let prev = token.charCodeAt(0);
+  if (prev >= 65 && prev <= 90) prev |= 32;
+  for (let i = 1; i < len; i += 1) {
+    let cur = token.charCodeAt(i);
+    if (cur >= 65 && cur <= 90) cur |= 32;
+    const hash = ((prev * 31 + cur) ^ (prev >>> 3)) & BLOOM_MASK;
+    if ((bits[hash >>> 5] & (1 << (hash & 31))) === 0) return false;
+    prev = cur;
+  }
+  return true;
+}
+
+function compileSearchMatcher(
+  normalizedNeedle: string,
+  tokens: string[],
+  unicode: boolean,
+): { rawPattern: RegExp; normalizedPattern: RegExp } {
+  const flags = unicode ? 'iu' : 'i';
+  const normalizedPattern = new RegExp(escapeSearchPattern(normalizedNeedle), flags);
   const rawPattern = tokens.length > 1
-    ? new RegExp(tokens.join('\\s+'), 'iu')
+    ? new RegExp(tokens.map(escapeSearchPattern).join('\\s+'), flags)
     : normalizedPattern;
   return { rawPattern, normalizedPattern };
+}
+
+function createExactSearchSnippet(
+  text: string,
+  needle: string,
+): Pick<SessionSearchResult, 'snippet' | 'matchStart' | 'matchEnd'> | undefined {
+  const normalized = text.replace(/\s+/g, ' ').trim();
+  const matchIndex = normalized.indexOf(needle);
+  if (matchIndex < 0) return undefined;
+  return buildSnippetWindow(normalized, matchIndex, needle.length);
 }
 
 function createSearchSnippet(
@@ -665,8 +962,14 @@ function createSearchSnippet(
   const normalized = text.replace(/\s+/g, ' ').trim();
   const match = pattern.exec(normalized);
   if (!match) return undefined;
-  const matchIndex = match.index;
-  const matchLength = match[0].length;
+  return buildSnippetWindow(normalized, match.index, match[0].length);
+}
+
+function buildSnippetWindow(
+  normalized: string,
+  matchIndex: number,
+  matchLength: number,
+): Pick<SessionSearchResult, 'snippet' | 'matchStart' | 'matchEnd'> {
   const contextBefore = 44;
   const contextAfter = 72;
   const sliceStart = Math.max(0, matchIndex - contextBefore);
@@ -684,6 +987,39 @@ function createSearchSnippet(
 
 function escapeSearchPattern(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+async function loadSummaryCache(path: string): Promise<Record<string, CachedSummaryEntry>> {
+  try {
+    const parsed = JSON.parse(await readFile(path, 'utf8')) as Partial<SummaryCacheFile>;
+    if (!isRecord(parsed) || parsed.version !== SUMMARY_CACHE_VERSION || !isRecord(parsed.entries)) {
+      return {};
+    }
+    const entries: Record<string, CachedSummaryEntry> = {};
+    for (const [id, raw] of Object.entries(parsed.entries)) {
+      if (!isRecord(raw) || typeof raw.size !== 'number' || typeof raw.mtimeMs !== 'number'
+        || !isRecord(raw.summary) || typeof raw.summary.updatedAt !== 'number'
+        || typeof raw.summary.running !== 'boolean' || typeof raw.summary.messageCount !== 'number') {
+        continue;
+      }
+      entries[id] = {
+        size: raw.size,
+        mtimeMs: raw.mtimeMs,
+        summary: {
+          engineSessionId: typeof raw.summary.engineSessionId === 'string' ? raw.summary.engineSessionId : undefined,
+          updatedAt: raw.summary.updatedAt,
+          running: raw.summary.running,
+          messageCount: raw.summary.messageCount,
+          model: typeof raw.summary.model === 'string' ? raw.summary.model : undefined,
+          remainingTokens: typeof raw.summary.remainingTokens === 'number' ? raw.summary.remainingTokens : undefined,
+          preview: typeof raw.summary.preview === 'string' ? raw.summary.preview : undefined,
+        },
+      };
+    }
+    return entries;
+  } catch {
+    return {};
+  }
 }
 
 async function loadCatalog(path: string, legacySessions: unknown[]): Promise<StoredCatalog> {

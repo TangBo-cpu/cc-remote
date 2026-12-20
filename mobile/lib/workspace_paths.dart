@@ -110,13 +110,11 @@ final _workspacePathCandidate = RegExp(
   r'|\.[\w.\-]+',
 );
 
-final _schemePrefix = RegExp(r'(?:^|[^a-z0-9+.-])[a-z][a-z0-9+.-]*:$');
 final _leadingPathPunctuation = RegExp('^[\\s`\'"(\\[{<]+');
 final _trailingPathPunctuation = RegExp('[`\'",.;:)\\]}>\\s]+\$');
 final _trailingSlashes = RegExp(r'/+$');
 final _windowsDrivePrefix = RegExp(r'^[A-Za-z]:/');
 final _dotNameLetter = RegExp(r'[A-Za-z_]');
-final _rejectedPathPrevChar = RegExp(r'[\w./\\+\-]');
 
 @immutable
 class WorkspacePathMatch {
@@ -201,10 +199,23 @@ class WorkspacePortal extends InheritedWidget {
   }
 }
 
-String? normalizeWorkspacePath(String raw, {String? workspaceDir}) {
+String? _normalizeWorkspaceRootLower(String? workspaceDir) {
+  final root = workspaceDir
+      ?.trim()
+      .replaceAll(r'\', '/')
+      .replaceFirst(_trailingSlashes, '');
+  if (root == null || root.isEmpty) return null;
+  return '${root.toLowerCase()}/';
+}
+
+String? normalizeWorkspacePath(
+  String raw, {
+  String? workspaceDir,
+  String? normalizedRootPrefixLower,
+}) {
   var path = raw.trim();
   if (path.length < 2 || path.length > 240) return null;
-  path = path.replaceAll(r'\', '/');
+  if (path.contains(r'\')) path = path.replaceAll(r'\', '/');
   path = path.replaceFirst(_leadingPathPunctuation, '');
   path = path.replaceFirst(_trailingPathPunctuation, '');
   if (path.startsWith('./')) path = path.substring(2);
@@ -215,14 +226,10 @@ String? normalizeWorkspacePath(String raw, {String? workspaceDir}) {
       lower.startsWith('tel:')) {
     return null;
   }
-  final root = workspaceDir
-      ?.trim()
-      .replaceAll(r'\', '/')
-      .replaceFirst(_trailingSlashes, '');
-  if (root != null &&
-      root.isNotEmpty &&
-      path.toLowerCase().startsWith('${root.toLowerCase()}/')) {
-    path = path.substring(root.length + 1);
+  final rootPrefix =
+      normalizedRootPrefixLower ?? _normalizeWorkspaceRootLower(workspaceDir);
+  if (rootPrefix != null && lower.startsWith(rootPrefix)) {
+    path = path.substring(rootPrefix.length);
   }
   if (_windowsDrivePrefix.hasMatch(path) || path.startsWith('/')) {
     return null;
@@ -260,11 +267,12 @@ List<WorkspacePathMatch> findWorkspacePaths(
   String? workspaceDir,
 }) {
   final matches = <WorkspacePathMatch>[];
+  final rootPrefixLower = _normalizeWorkspaceRootLower(workspaceDir);
   for (final match in _workspacePathCandidate.allMatches(text)) {
     if (_hasRejectedPathContext(text, match.start)) continue;
     final path = normalizeWorkspacePath(
       match.group(0)!,
-      workspaceDir: workspaceDir,
+      normalizedRootPrefixLower: rootPrefixLower,
     );
     if (path == null || !looksLikeNormalizedWorkspacePath(path)) continue;
     matches.add(
@@ -301,12 +309,38 @@ bool _looksLikeHostSegment(String segment) {
   return _hostTlds.contains(lower.substring(dot + 1));
 }
 
+bool _isAsciiAlpha(int c) =>
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+
+bool _isSchemeChar(int c) =>
+    _isAsciiAlpha(c) ||
+    (c >= 48 && c <= 57) ||
+    c == 43 || // '+'
+    c == 45 || // '-'
+    c == 46; // '.'
+
+bool _isRejectedPathPrevCodeUnit(int c) =>
+    _isAsciiAlpha(c) ||
+    (c >= 48 && c <= 57) ||
+    c == 95 || // '_'
+    c == 46 || // '.'
+    c == 47 || // '/'
+    c == 92 || // '\'
+    c == 43 || // '+'
+    c == 45; // '-'
+
 bool _hasRejectedPathContext(String text, int start) {
   if (start <= 0) return false;
-  final prev = text[start - 1];
-  if (_rejectedPathPrevChar.hasMatch(prev)) return true;
-  if (prev != ':') return false;
-  return _schemePrefix.hasMatch(text.substring(0, start).toLowerCase());
+  final prev = text.codeUnitAt(start - 1);
+  if (_isRejectedPathPrevCodeUnit(prev)) return true;
+  if (prev != 58) return false; // ':'
+  // Walk backward across scheme chars [a-zA-Z0-9+.-] in O(scheme_len) without allocating.
+  var i = start - 2;
+  if (i < 0 || !_isSchemeChar(text.codeUnitAt(i))) return false;
+  while (i > 0 && _isSchemeChar(text.codeUnitAt(i - 1))) {
+    i--;
+  }
+  return _isAsciiAlpha(text.codeUnitAt(i));
 }
 
 TextSpan workspacePathInlineSpan(

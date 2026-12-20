@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -11,6 +12,8 @@ const SAVE_DELAY_MS = 200;
 const INTERRUPTED_MESSAGE = '电脑端重启，任务已中断';
 export const TRANSCRIPT_PAGE_SIZE = 10;
 const TRANSCRIPT_PAGE_MAX_RECORDS = 200;
+const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/;
+const CURSOR_PATTERN = /^[\w-]{1,2048}$/;
 
 export type TranscriptMessage = {
   role: 'user' | 'assistant' | 'system' | 'activity';
@@ -48,7 +51,6 @@ export type TranscriptSnapshot = {
   };
 };
 
-
 export type TranscriptSummary = {
   engineSessionId?: string;
   updatedAt: number;
@@ -69,9 +71,13 @@ export type TranscriptMeta = {
 
 export type TranscriptState = {
   snapshot(page?: { before?: string }): TranscriptSnapshot;
+  snapshotView(page?: { before?: string }): TranscriptSnapshot;
   meta(): TranscriptMeta;
+  revision(): number;
   messagesView(): readonly TranscriptMessage[];
   summary(): TranscriptSummary;
+  preload(): Promise<void>;
+  isLoaded(): boolean;
   beginPrompt(
     prompt: string,
     attachments?: AttachmentDescriptor[],
@@ -95,6 +101,8 @@ export type TranscriptState = {
   flush(): Promise<void>;
 };
 
+const messageHashCache = new WeakMap<TranscriptMessage, string>();
+
 function clearPendingAssistantPrefix(holder: { pendingAssistantPrefix: string; messageId?: string }): void {
   holder.pendingAssistantPrefix = '';
   holder.messageId = undefined;
@@ -102,8 +110,109 @@ function clearPendingAssistantPrefix(holder: { pendingAssistantPrefix: string; m
 
 export async function createTranscriptState(
   statePath = join(process.cwd(), '.data', 'transcript.json'),
+  onMutate?: () => void,
 ): Promise<TranscriptState> {
-  let state = await loadState(statePath);
+  const initialState = await loadState(statePath);
+  return instantiateTranscriptState(statePath, initialState, onMutate);
+}
+
+/**
+ * Creates a lazy TranscriptState backed by a verified summary cache.
+ * Serves summary() in O(1) without touching disk; loads the full transcript on demand.
+ */
+export function createLazyTranscriptState(
+  statePath: string,
+  cachedSummary: TranscriptSummary,
+  onMutate?: () => void,
+): TranscriptState {
+  let loaded: TranscriptState | undefined;
+  let loading: Promise<TranscriptState> | undefined;
+
+  function ensureSync(): TranscriptState {
+    if (loaded) return loaded;
+    const initialState = loadStateSync(statePath);
+    loaded = instantiateTranscriptStateSync(statePath, initialState, onMutate);
+    return loaded;
+  }
+
+  async function ensureAsync(): Promise<TranscriptState> {
+    if (loaded) return loaded;
+    if (loading) return loading;
+    const pending = createTranscriptState(statePath, onMutate).then(state => {
+      if (!loaded) loaded = state;
+      return loaded;
+    }).finally(() => {
+      if (loading === pending) loading = undefined;
+    });
+    loading = pending;
+    return pending;
+  }
+
+  return {
+    isLoaded: () => loaded !== undefined,
+    async preload(): Promise<void> {
+      await ensureAsync();
+    },
+    snapshot: page => ensureSync().snapshot(page),
+    snapshotView: page => ensureSync().snapshotView(page),
+    meta: () => loaded ? loaded.meta() : ensureSync().meta(),
+    revision: () => loaded ? loaded.revision() : 0,
+    messagesView: () => ensureSync().messagesView(),
+    summary: () => loaded ? loaded.summary() : { ...cachedSummary },
+    beginPrompt: (...args) => ensureSync().beginPrompt(...args),
+    appendText: (...args) => ensureSync().appendText(...args),
+    appendSteer: (...args) => ensureSync().appendSteer(...args),
+    setAssistantAttachments: (...args) => ensureSync().setAssistantAttachments(...args),
+    mergeActivity: (...args) => ensureSync().mergeActivity(...args),
+    setSessionInfo: (...args) => ensureSync().setSessionInfo(...args),
+    setEngineSessionId: (...args) => ensureSync().setEngineSessionId(...args),
+    setNativePrompt: (...args) => ensureSync().setNativePrompt(...args),
+    finishDone: async () => (await ensureAsync()).finishDone(),
+    finishStopped: async () => (await ensureAsync()).finishStopped(),
+    finishError: async message => (await ensureAsync()).finishError(message),
+    clear: async () => (await ensureAsync()).clear(),
+    importNativeHistory: async history => (await ensureAsync()).importNativeHistory(history),
+    recordRejectedPrompt: async (prompt, error, attachments) =>
+      (await ensureAsync()).recordRejectedPrompt(prompt, error, attachments),
+    flush: async () => {
+      if (loaded) await loaded.flush();
+      else if (loading) await (await loading).flush();
+    },
+  };
+}
+
+function instantiateTranscriptStateSync(
+  statePath: string,
+  initialState: TranscriptSnapshot,
+  onMutate?: () => void,
+): TranscriptState {
+  const { instance, needsInterruptSave } = buildTranscriptState(statePath, initialState, onMutate);
+  if (needsInterruptSave) {
+    void instance.flush().catch(error => {
+      console.warn('[transcript] Could not save interrupted session history:', error);
+    });
+  }
+  return instance;
+}
+
+async function instantiateTranscriptState(
+  statePath: string,
+  initialState: TranscriptSnapshot,
+  onMutate?: () => void,
+): Promise<TranscriptState> {
+  const { instance, needsInterruptSave, saveNow } = buildTranscriptState(statePath, initialState, onMutate);
+  if (needsInterruptSave) {
+    await saveNow();
+  }
+  return instance;
+}
+
+function buildTranscriptState(
+  statePath: string,
+  initialState: TranscriptSnapshot,
+  onMutate?: () => void,
+): { instance: TranscriptState; needsInterruptSave: boolean; saveNow: () => Promise<void> } {
+  let state = initialState;
   let activeWrite: Promise<void> | undefined;
   let dirty = false;
   let dirEnsured = false;
@@ -115,6 +224,7 @@ export async function createTranscriptState(
     start: number;
     before: string | null;
     token: string;
+    view: TranscriptSnapshot;
   } | undefined;
   let lastNoopImport: {
     revision: number;
@@ -124,6 +234,68 @@ export async function createTranscriptState(
   // Whitespace-only stream fragments may arrive before visible text; keep them
   // until a non-whitespace delta arrives so indent/code fences are not lost.
   const pending: { pendingAssistantPrefix: string; messageId?: string } = { pendingAssistantPrefix: '' };
+
+  // O(1) current-turn tracking to avoid O(N) backward scans on every streaming delta/activity.
+  let turnStartIndex = 0;
+  const turnActivitiesById = new Map<string, number>();
+  const turnAssistantsById = new Map<string, number>();
+  let runningThinkingIndices = new Set<number>();
+  let runningOtherActivityIndices = new Set<number>();
+
+  function rebuildTurnIndex(): void {
+    turnStartIndex = currentTurnStart(state.messages);
+    turnActivitiesById.clear();
+    turnAssistantsById.clear();
+    runningThinkingIndices.clear();
+    runningOtherActivityIndices.clear();
+    for (let index = turnStartIndex; index < state.messages.length; index += 1) {
+      const message = state.messages[index];
+      if (message.role === 'activity') {
+        if (message.activityId) turnActivitiesById.set(message.activityId, index);
+        if (message.activityState === 'running') {
+          if (message.activityKind === 'thinking') runningThinkingIndices.add(index);
+          else runningOtherActivityIndices.add(index);
+        }
+      } else if (message.role === 'assistant' && message.messageId) {
+        turnAssistantsById.set(message.messageId, index);
+      }
+    }
+  }
+
+  function finishRunningActivitiesFast(
+    status: 'done' | 'error' | 'stopped',
+    kind?: EngineActivity['kind'],
+  ): void {
+    const finishSet = (indices: Set<number>) => {
+      if (indices.size === 0) return;
+      for (const index of indices) {
+        const message = state.messages[index];
+        if (!message || message.role !== 'activity' || message.activityState !== 'running') continue;
+        if (kind && message.activityKind !== kind) continue;
+        const label = message.activityKind === 'thinking' ? '思考' : '工具执行';
+        const next: TranscriptMessage = {
+          ...message,
+          activityState: status,
+          text: status === 'done' ? `${label}完成`
+            : status === 'error' ? `${label}失败` : `${label}已停止`,
+        };
+        state.messages[index] = next;
+      }
+      if (!kind) {
+        indices.clear();
+      } else if (kind === 'thinking') {
+        runningThinkingIndices.clear();
+      } else {
+        for (const index of [...indices]) {
+          if (state.messages[index]?.activityState !== 'running') indices.delete(index);
+        }
+      }
+    };
+    if (!kind || kind === 'thinking') finishSet(runningThinkingIndices);
+    if (!kind || kind !== 'thinking') finishSet(runningOtherActivityIndices);
+  }
+
+  rebuildTurnIndex();
 
   async function writeSerialized(serialized: string): Promise<void> {
     const tmp = `${statePath}.${process.pid}.${tmpCounter += 1}.tmp`;
@@ -189,6 +361,8 @@ export async function createTranscriptState(
     }
     state = next;
     dirty = false;
+    rebuildTurnIndex();
+    onMutate?.();
   }
 
   function scheduleSave(): void {
@@ -207,6 +381,7 @@ export async function createTranscriptState(
     update();
     state.revision += 1;
     state.updatedAt = Date.now();
+    onMutate?.();
     scheduleSave();
   }
 
@@ -224,46 +399,58 @@ export async function createTranscriptState(
     }
   }
 
+  function getDefaultPageView(): TranscriptSnapshot {
+    if (cachedDefaultPage?.revision === state.revision) {
+      return cachedDefaultPage.view;
+    }
+    const messages = state.messages;
+    const start = transcriptPageStart(messages, messages.length);
+    const slice = messages.slice(start);
+    const before = start > 0
+      ? Buffer.from(JSON.stringify({ index: start, anchor: hashMessage(messages[start]) })).toString('base64url')
+      : null;
+    const token = hashValue({ revision: state.revision, start, messages: slice });
+    const view: TranscriptSnapshot = {
+      ...state,
+      messages: slice,
+      history: {
+        start,
+        total: messages.length,
+        before,
+        token,
+      },
+    };
+    cachedDefaultPage = { revision: state.revision, start, before, token, view };
+    return view;
+  }
+
+  let needsInterruptSave = false;
   if (state.running) {
     state.running = false;
-    finishActivities(state.messages, 'stopped');
+    finishRunningActivitiesFast('stopped');
     state.messages.push({ role: 'system', text: INTERRUPTED_MESSAGE });
     state.revision += 1;
     state.updatedAt = Date.now();
     clearPendingAssistantPrefix(pending);
-    await saveNow();
+    needsInterruptSave = true;
   }
 
-  return {
+  const instance: TranscriptState = {
+    isLoaded: () => true,
+    async preload(): Promise<void> {},
+
     snapshot(page): TranscriptSnapshot {
       if (!page) return cloneSnapshot(state);
       if (page.before === undefined) {
-        if (cachedDefaultPage?.revision !== state.revision) {
-          const messages = state.messages;
-          const start = transcriptPageStart(messages, messages.length);
-          const slice = messages.slice(start);
-          cachedDefaultPage = {
-            revision: state.revision,
-            start,
-            before: start > 0
-              ? Buffer.from(JSON.stringify({ index: start, anchor: hashValue(messages[start]) })).toString('base64url')
-              : null,
-            token: hashValue({ revision: state.revision, start, messages: slice }),
-          };
-        }
-        const meta = cachedDefaultPage;
-        return structuredClone({
-          ...state,
-          messages: state.messages.slice(meta.start),
-          history: {
-            start: meta.start,
-            total: state.messages.length,
-            before: meta.before,
-            token: meta.token,
-          },
-        });
+        return cloneSnapshot(getDefaultPageView());
       }
-      return transcriptPage(state, page.before);
+      return cloneSnapshot(transcriptPageView(state, page.before));
+    },
+
+    snapshotView(page): TranscriptSnapshot {
+      if (!page) return state;
+      if (page.before === undefined) return getDefaultPageView();
+      return transcriptPageView(state, page.before);
     },
 
     meta(): TranscriptMeta {
@@ -274,6 +461,10 @@ export async function createTranscriptState(
         engineSessionId: state.engineSessionId,
         sessionInfo: { ...state.sessionInfo },
       };
+    },
+
+    revision(): number {
+      return state.revision;
     },
 
     messagesView(): readonly TranscriptMessage[] {
@@ -324,8 +515,13 @@ export async function createTranscriptState(
           text: prompt,
           ...(nativePrompt !== undefined && nativePrompt !== prompt ? { nativePrompt } : {}),
           ...(nativeLocalOnly ? { nativeLocalOnly: true } : {}),
-          attachments: attachments.length ? structuredClone(attachments) : undefined,
+          attachments: attachments.length ? cloneAttachments(attachments) : undefined,
         });
+        turnStartIndex = state.messages.length;
+        turnActivitiesById.clear();
+        turnAssistantsById.clear();
+        runningThinkingIndices.clear();
+        runningOtherActivityIndices.clear();
       });
     },
 
@@ -336,19 +532,13 @@ export async function createTranscriptState(
     appendText(text: string, metadata: EngineTextMetadata = {}): void {
       if ((!text && !metadata.replace) || !state.running) return;
       const { messageId, phase, replace } = metadata;
-      const start = currentTurnStart(state.messages);
       let last: TranscriptMessage | undefined;
       if (messageId) {
-        const tail = state.messages.at(-1);
-        if (tail?.role === 'assistant' && tail.messageId === messageId) {
-          last = tail;
-        } else {
-          for (let index = state.messages.length - 2; index >= start; index -= 1) {
-            const candidate = state.messages[index];
-            if (candidate.role === 'assistant' && candidate.messageId === messageId) {
-              last = candidate;
-              break;
-            }
+        const idx = turnAssistantsById.get(messageId);
+        if (idx !== undefined) {
+          const candidate = state.messages[idx];
+          if (candidate?.role === 'assistant' && candidate.messageId === messageId) {
+            last = candidate;
           }
         }
       } else {
@@ -356,8 +546,9 @@ export async function createTranscriptState(
       }
       if (last?.role === 'assistant' && last.messageId === messageId) {
         mutate(() => {
-          last.text = replace ? text : last.text + text;
-          if (phase) last.phase = phase;
+          last!.text = replace ? text : last!.text + text;
+          if (phase) last!.phase = phase;
+          messageHashCache.delete(last!);
         });
         return;
       }
@@ -373,9 +564,15 @@ export async function createTranscriptState(
       const nextText = pending.pendingAssistantPrefix + text;
       clearPendingAssistantPrefix(pending);
       mutate(() => {
-        finishActivities(state.messages, 'done', 'thinking');
-        state.messages.push({ role: 'assistant', text: nextText,
-          ...(messageId ? { messageId } : {}), ...(phase ? { phase } : {}) });
+        finishRunningActivitiesFast('done', 'thinking');
+        const msg: TranscriptMessage = {
+          role: 'assistant',
+          text: nextText,
+          ...(messageId ? { messageId } : {}),
+          ...(phase ? { phase } : {}),
+        };
+        const idx = state.messages.push(msg) - 1;
+        if (messageId) turnAssistantsById.set(messageId, idx);
       });
     },
 
@@ -384,7 +581,8 @@ export async function createTranscriptState(
       if (message?.role !== 'assistant'
           || sameAttachments(message.attachments, attachments)) return false;
       mutate(() => {
-        message.attachments = attachments.length ? structuredClone(attachments) : undefined;
+        message.attachments = attachments.length ? cloneAttachments(attachments) : undefined;
+        messageHashCache.delete(message);
       });
       return true;
     },
@@ -393,20 +591,29 @@ export async function createTranscriptState(
       if (!state.running || activity.kind === 'summary') return;
       mutate(() => {
         if (activity.kind === 'tool' && activity.state === 'running') {
-          finishActivities(state.messages, 'done', 'thinking');
+          finishRunningActivitiesFast('done', 'thinking');
         }
-        const start = currentTurnStart(state.messages);
-        let index = -1;
-        for (let candidate = state.messages.length - 1; candidate >= start; candidate -= 1) {
-          if (state.messages[candidate].role === 'activity'
-              && state.messages[candidate].activityId === activity.id) {
-            index = candidate;
-            break;
-          }
-        }
+        const existingIndex = turnActivitiesById.get(activity.id);
+        const index = existingIndex !== undefined && existingIndex >= turnStartIndex
+          && state.messages[existingIndex]?.role === 'activity'
+          && state.messages[existingIndex]?.activityId === activity.id
+          ? existingIndex
+          : -1;
         const next = activityMessage(activity, index >= 0 ? state.messages[index] : undefined);
-        if (index >= 0) state.messages[index] = next;
-        else state.messages.push(next);
+        let targetIndex: number;
+        if (index >= 0) {
+          state.messages[index] = next;
+          targetIndex = index;
+        } else {
+          targetIndex = state.messages.push(next) - 1;
+          turnActivitiesById.set(activity.id, targetIndex);
+        }
+        runningThinkingIndices.delete(targetIndex);
+        runningOtherActivityIndices.delete(targetIndex);
+        if (next.activityState === 'running') {
+          if (next.activityKind === 'thinking') runningThinkingIndices.add(targetIndex);
+          else runningOtherActivityIndices.add(targetIndex);
+        }
       });
     },
 
@@ -446,7 +653,10 @@ export async function createTranscriptState(
         }
       }
       if (!user || (user.nativePrompt ?? user.text) === prompt) return;
-      mutate(() => { user.nativePrompt = prompt; });
+      mutate(() => {
+        user!.nativePrompt = prompt;
+        messageHashCache.delete(user!);
+      });
     },
 
     async finishDone(): Promise<void> {
@@ -454,7 +664,7 @@ export async function createTranscriptState(
       clearPendingAssistantPrefix(pending);
       mutate(() => {
         state.running = false;
-        finishActivities(state.messages, 'done');
+        finishRunningActivitiesFast('done');
         if (!hasAssistantReplyAfterLastUser(state.messages)) {
           state.messages.push({ role: 'system', text: '本轮没有返回文本，请重试' });
         }
@@ -467,7 +677,7 @@ export async function createTranscriptState(
       clearPendingAssistantPrefix(pending);
       mutate(() => {
         state.running = false;
-        finishActivities(state.messages, 'stopped');
+        finishRunningActivitiesFast('stopped');
         state.messages.push({ role: 'system', text: '已停止' });
       });
       await flush();
@@ -478,7 +688,7 @@ export async function createTranscriptState(
       clearPendingAssistantPrefix(pending);
       mutate(() => {
         state.running = false;
-        finishActivities(state.messages, 'error');
+        finishRunningActivitiesFast('error');
         state.messages.push({ role: 'system', text: `错误：${message}` });
       });
       await flush();
@@ -493,6 +703,11 @@ export async function createTranscriptState(
         state.sandboxMode = undefined;
         state.sessionInfo = {};
         state.messages = [];
+        turnStartIndex = 0;
+        turnActivitiesById.clear();
+        turnAssistantsById.clear();
+        runningThinkingIndices.clear();
+        runningOtherActivityIndices.clear();
       });
       await flush();
     },
@@ -546,13 +761,15 @@ export async function createTranscriptState(
         updatedAt: Date.now(),
         messages: [...state.messages, {
           role: 'user', text: prompt, nativeLocalOnly: true,
-          ...(attachments.length ? { attachments: structuredClone(attachments) } : {}),
+          ...(attachments.length ? { attachments: cloneAttachments(attachments) } : {}),
         }, { role: 'system', text: '错误：' + error }],
       });
     },
 
     flush,
   };
+
+  return { instance, needsInterruptSave, saveNow };
 }
 
 function emptySnapshot(): TranscriptSnapshot {
@@ -566,44 +783,77 @@ function emptySnapshot(): TranscriptSnapshot {
   };
 }
 
-async function loadState(statePath: string): Promise<TranscriptSnapshot> {
-  try {
-    const parsed = JSON.parse(await readFile(statePath, 'utf8')) as Partial<TranscriptSnapshot>;
-    if (!isRecord(parsed) || parsed.version !== SCHEMA_VERSION
-      || !Array.isArray(parsed.messages) || !parsed.messages.every(isTranscriptMessage)) {
+function parseLoadedState(raw: string, statePath: string): TranscriptSnapshot {
+  const parsed = JSON.parse(raw) as Partial<TranscriptSnapshot>;
+  if (!isRecord(parsed) || parsed.version !== SCHEMA_VERSION || !Array.isArray(parsed.messages)) {
+    throw new Error(`Invalid transcript state: ${statePath}`);
+  }
+  const rawMessages = parsed.messages as unknown[];
+  const messages = new Array<TranscriptMessage>(rawMessages.length);
+  for (let i = 0; i < rawMessages.length; i += 1) {
+    const entry = rawMessages[i];
+    if (!isTranscriptMessage(entry)) {
       throw new Error(`Invalid transcript state: ${statePath}`);
     }
-    return {
-      version: SCHEMA_VERSION,
-      revision: typeof parsed.revision === 'number' ? parsed.revision : 0,
-      running: parsed.running === true,
-      updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
-      engineSessionId: typeof parsed.engineSessionId === 'string'
-        ? parsed.engineSessionId
-        : undefined,
-      ...(Number.isSafeInteger(parsed.nativeHistoryStart)
-        && parsed.nativeHistoryStart! >= 0 && parsed.nativeHistoryStart! <= parsed.messages.length
-        ? { nativeHistoryStart: parsed.nativeHistoryStart } : {}),
-      sandboxMode: isCodexSandboxMode(parsed.sandboxMode)
-        ? parsed.sandboxMode
-        : undefined,
-      sessionInfo: isRecord(parsed.sessionInfo) ? parsed.sessionInfo as EngineSessionInfo : {},
-      messages: parsed.messages.map(message => {
-        const { native, nativePrompt, nativeLocalOnly, messageId, phase, ...rest } = message;
-        const validBinding = message.role === 'user' && isRecord(native)
-          && Array.isArray(native.ids) && native.ids.length > 0
-          && native.ids.every(id => typeof id === 'string' && id.length > 0)
-          && typeof native.hash === 'string' && /^[a-f0-9]{64}$/.test(native.hash);
-        return {
-          ...rest,
-          ...(message.role === 'assistant' && typeof messageId === 'string' && messageId ? { messageId } : {}),
-          ...(message.role === 'assistant' && assistantPhase(phase) ? { phase } : {}),
-          ...(validBinding ? { native: native as NativeBinding } : {}),
-          ...(typeof nativePrompt === 'string' ? { nativePrompt } : {}),
-          ...(nativeLocalOnly === true ? { nativeLocalOnly: true } : {}),
-        };
-      }),
-    };
+    const msg = entry as TranscriptMessage & Record<string, unknown>;
+    // Fast path: keep clean parsed objects untouched so V8 preserves fast hidden classes (no `delete` deopt).
+    const invalidMessageId = 'messageId' in msg
+      && (msg.role !== 'assistant' || typeof msg.messageId !== 'string' || !msg.messageId);
+    const validPhase = msg.role === 'assistant' ? assistantPhase(msg.phase) : undefined;
+    const invalidPhase = 'phase' in msg && validPhase === undefined;
+    const hasNative = 'native' in msg;
+    const validBinding = hasNative && msg.role === 'user' && isRecord(msg.native)
+      && Array.isArray(msg.native.ids) && msg.native.ids.length > 0
+      && msg.native.ids.every(id => typeof id === 'string' && id.length > 0)
+      && typeof msg.native.hash === 'string' && SHA256_HEX_PATTERN.test(msg.native.hash);
+    const invalidNative = hasNative && !validBinding;
+    const invalidNativePrompt = 'nativePrompt' in msg && typeof msg.nativePrompt !== 'string';
+    const invalidNativeLocalOnly = 'nativeLocalOnly' in msg && msg.nativeLocalOnly !== true;
+    if (!invalidMessageId && !invalidPhase && !invalidNative && !invalidNativePrompt && !invalidNativeLocalOnly) {
+      messages[i] = msg;
+    } else {
+      const { native, nativePrompt, nativeLocalOnly, messageId, phase, ...rest } = msg;
+      messages[i] = {
+        ...(rest as TranscriptMessage),
+        ...(msg.role === 'assistant' && typeof messageId === 'string' && messageId ? { messageId } : {}),
+        ...(validPhase ? { phase: validPhase } : {}),
+        ...(validBinding ? { native: native as NativeBinding } : {}),
+        ...(typeof nativePrompt === 'string' ? { nativePrompt } : {}),
+        ...(nativeLocalOnly === true ? { nativeLocalOnly: true } : {}),
+      };
+    }
+  }
+  return {
+    version: SCHEMA_VERSION,
+    revision: typeof parsed.revision === 'number' ? parsed.revision : 0,
+    running: parsed.running === true,
+    updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
+    engineSessionId: typeof parsed.engineSessionId === 'string'
+      ? parsed.engineSessionId
+      : undefined,
+    ...(Number.isSafeInteger(parsed.nativeHistoryStart)
+      && parsed.nativeHistoryStart! >= 0 && parsed.nativeHistoryStart! <= messages.length
+      ? { nativeHistoryStart: parsed.nativeHistoryStart } : {}),
+    sandboxMode: isCodexSandboxMode(parsed.sandboxMode)
+      ? parsed.sandboxMode
+      : undefined,
+    sessionInfo: isRecord(parsed.sessionInfo) ? parsed.sessionInfo as EngineSessionInfo : {},
+    messages,
+  };
+}
+
+async function loadState(statePath: string): Promise<TranscriptSnapshot> {
+  try {
+    return parseLoadedState(await readFile(statePath, 'utf8'), statePath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return emptySnapshot();
+    throw error;
+  }
+}
+
+function loadStateSync(statePath: string): TranscriptSnapshot {
+  try {
+    return parseLoadedState(readFileSync(statePath, 'utf8'), statePath);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return emptySnapshot();
     throw error;
@@ -638,25 +888,6 @@ function currentTurnStart(messages: TranscriptMessage[]): number {
   return 0;
 }
 
-function finishActivities(
-  messages: TranscriptMessage[],
-  status: 'done' | 'error' | 'stopped',
-  kind?: EngineActivity['kind'],
-): void {
-  for (let index = currentTurnStart(messages); index < messages.length; index += 1) {
-    const message = messages[index];
-    if (message.role !== 'activity' || message.activityState !== 'running'
-        || (kind && message.activityKind !== kind)) continue;
-    const label = message.activityKind === 'thinking' ? '思考' : '工具执行';
-    messages[index] = {
-      ...message,
-      activityState: status,
-      text: status === 'done' ? `${label}完成`
-        : status === 'error' ? `${label}失败` : `${label}已停止`,
-    };
-  }
-}
-
 function hasAssistantReplyAfterLastUser(messages: TranscriptMessage[]): boolean {
   let lastUser = -1;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
@@ -680,12 +911,21 @@ function hashValue(value: unknown): string {
   return createHash('sha256').update(JSON.stringify(value)).digest('base64url');
 }
 
+function hashMessage(message: TranscriptMessage): string {
+  let cached = messageHashCache.get(message);
+  if (cached === undefined) {
+    cached = hashValue(message);
+    messageHashCache.set(message, cached);
+  }
+  return cached;
+}
+
 function extractPreview(text: string, maxChars: number): string | undefined {
   let out = '';
   let inSpace = false;
   for (let i = 0; i < text.length; i += 1) {
     const code = text.charCodeAt(i);
-    const isSpace = code <= 32 || code === 160 || code === 0x3000 || /\s/.test(text[i]);
+    const isSpace = code <= 32 || code === 160 || code === 0x3000 || (code > 127 && /\s/.test(text[i]));
     if (isSpace) {
       if (out.length > 0) inSpace = true;
       continue;
@@ -726,8 +966,35 @@ function sameAttachments(a: AttachmentDescriptor[] | undefined, b: AttachmentDes
   return true;
 }
 
+function cloneAttachments(attachments: AttachmentDescriptor[]): AttachmentDescriptor[] {
+  const out = new Array<AttachmentDescriptor>(attachments.length);
+  for (let i = 0; i < attachments.length; i += 1) {
+    const item = attachments[i];
+    out[i] = item.source !== undefined
+      ? { id: item.id, name: item.name, mimeType: item.mimeType, size: item.size, source: item.source }
+      : { id: item.id, name: item.name, mimeType: item.mimeType, size: item.size };
+  }
+  return out;
+}
+
+function cloneMessage(message: TranscriptMessage): TranscriptMessage {
+  const copy: TranscriptMessage = { ...message };
+  if (message.attachments) copy.attachments = cloneAttachments(message.attachments);
+  if (message.native) copy.native = { ids: message.native.ids.slice(), hash: message.native.hash };
+  return copy;
+}
+
 function cloneSnapshot(snapshot: TranscriptSnapshot): TranscriptSnapshot {
-  return structuredClone(snapshot);
+  const messages = new Array<TranscriptMessage>(snapshot.messages.length);
+  for (let i = 0; i < snapshot.messages.length; i += 1) {
+    messages[i] = cloneMessage(snapshot.messages[i]);
+  }
+  return {
+    ...snapshot,
+    sessionInfo: { ...snapshot.sessionInfo },
+    messages,
+    ...(snapshot.history ? { history: { ...snapshot.history } } : {}),
+  };
 }
 
 function transcriptPageStart(messages: TranscriptMessage[], end: number): number {
@@ -764,13 +1031,13 @@ function transcriptPageStart(messages: TranscriptMessage[], end: number): number
   return precedingBody === undefined ? lowerBound : precedingBody + 1;
 }
 
-function transcriptPage(snapshot: TranscriptSnapshot, before?: string): TranscriptSnapshot {
+function transcriptPageView(snapshot: TranscriptSnapshot, before?: string): TranscriptSnapshot {
   const messages = snapshot.messages;
   let end = messages.length;
   if (before !== undefined) {
     let cursor: { index?: unknown; anchor?: unknown };
     try {
-      if (!/^[\w-]{1,2048}$/.test(before)) throw new Error();
+      if (!CURSOR_PATTERN.test(before)) throw new Error();
       cursor = JSON.parse(Buffer.from(before, 'base64url').toString('utf8'));
       if (!cursor || !Number.isSafeInteger(cursor.index) || Number(cursor.index) < 1
         || typeof cursor.anchor !== 'string') throw new Error();
@@ -778,24 +1045,24 @@ function transcriptPage(snapshot: TranscriptSnapshot, before?: string): Transcri
       throw new Error('invalid_transcript_cursor');
     }
     end = Number(cursor.index);
-    if (end >= messages.length || hashValue(messages[end]) !== cursor.anchor) {
+    if (end >= messages.length || hashMessage(messages[end]) !== cursor.anchor) {
       throw new Error('transcript_history_changed');
     }
   }
   const start = transcriptPageStart(messages, end);
   const page = messages.slice(start, end);
-  return structuredClone({
+  return {
     ...snapshot,
     messages: page,
     history: {
       start,
       total: messages.length,
       before: start > 0
-        ? Buffer.from(JSON.stringify({ index: start, anchor: hashValue(messages[start]) })).toString('base64url')
+        ? Buffer.from(JSON.stringify({ index: start, anchor: hashMessage(messages[start]) })).toString('base64url')
         : null,
       token: hashValue({ revision: snapshot.revision, start, messages: page }),
     },
-  });
+  };
 }
 
 function isTranscriptMessage(value: unknown): value is TranscriptMessage {

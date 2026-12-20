@@ -67,6 +67,7 @@ import 'window_adaptive.dart';
 import 'wallpaper_background.dart';
 import 'wallpaper_preference.dart';
 import 'wake_slider.dart';
+import 'xingling.dart';
 
 export 'thinking_block.dart';
 
@@ -1372,7 +1373,10 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
 
   void handleWsConnectionState(RemoteConnectionSnapshot snapshot) {
     // Authentication replays only questions that are still open on the host.
-    if (snapshot.phase == RemoteConnectionPhase.connecting) codexQuestions.clear();
+    if (snapshot.phase == RemoteConnectionPhase.connecting) {
+      codexQuestions.clear();
+      transcriptMotion.reset(preserveCompletedRun: true);
+    }
     final reconnected = snapshot.phase == RemoteConnectionPhase.connected &&
         reconnectSnapshot.phase != RemoteConnectionPhase.connected;
     reconnectSnapshot = snapshot;
@@ -1568,7 +1572,16 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
               ? DateTime.fromMillisecondsSinceEpoch(nextStartedAt)
               : null;
           removeDisconnectedRunNotice();
-          if (running) currentRunFailed = false;
+          if (running) {
+            currentRunFailed = false;
+            final key =
+                activeRunId ??
+                messages.where((m) => m.role == MessageRole.user).lastOrNull;
+            if (transcriptMotion.liveRun != key) {
+              transcriptMotion.replying = false;
+            }
+            transcriptMotion.liveRun = stopping ? null : key;
+          }
           if (!running) removeInterruptedRunNotice();
         });
         openPendingNotificationSession();
@@ -1599,8 +1612,10 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
           }
         });
       case 'text':
+        final text = decoded['text'] as String? ?? '';
+        if (text.trim().isNotEmpty) transcriptMotion.replying = true;
         queueAssistantText(
-          decoded['text'] as String? ?? '',
+          text,
           messageId: decoded['messageId'] as String?,
           phase: assistantPhase(decoded['phase']),
           replace: decoded['replace'] == true,
@@ -1631,6 +1646,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       case 'activity':
         final activity = RemoteActivity.tryParse(decoded);
         if (activity == null || activity.kind == ActivityKind.summary) return;
+        transcriptMotion.replying = false;
         mergeRemoteActivity(messages, activity);
         activityRefreshTimer ??= Timer(
           streamTextBatchInterval,
@@ -1644,24 +1660,34 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
             messages
                 .where((message) => message.role == MessageRole.user)
                 .lastOrNull;
-        final successful = !failed && decoded['exitCode'] == 0;
+        final successful =
+            !failed &&
+            !stopping &&
+            decoded['exitCode'] == 0 &&
+            completedRun != null &&
+            completedRun == transcriptMotion.liveRun;
+        transcriptMotion.liveRun = null;
         flushStreamTextBatch();
         setState(() {
           running = false;
           stopping = false;
           currentRunFailed = false;
-          if (successful && completedRun != null && canAnimateLiveFeedback) {
+          if (successful && canAnimateLiveFeedback) {
             transcriptMotion.completeRun(completedRun);
           }
           activeRunId = null;
           runStartedAt = null;
           removeDisconnectedRunNotice();
           removeCurrentTurnActivities(messages);
-          if (!hasAssistantReplyAfterLastUser(messages)) {
+          if (!failed &&
+              decoded['exitCode'] is int &&
+              decoded['exitCode'] != 0) {
+            messages.add(TranscriptMessage.system('错误：任务未能完成'));
+          } else if (!hasAssistantReplyAfterLastUser(messages)) {
             messages.add(TranscriptMessage.system('本轮没有返回文本，请重试'));
           }
         });
-        if (!failed) {
+        if (successful) {
           showBackgroundNotification(
             key: 'done-${activeSessionId ?? 'current'}',
             title: '任务已完成',
@@ -1673,6 +1699,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         releaseQueuedPromptAfterTurn('done');
 
       case 'stopped':
+        transcriptMotion.liveRun = null;
         flushStreamTextBatch();
         setState(() {
           running = false;
@@ -1693,6 +1720,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
         releaseQueuedPromptAfterTurn('stopped');
 
       case 'error':
+        transcriptMotion.liveRun = null;
         final errorMessage = switch (decoded['message']) {
           'codex_concurrency_limit' => '已有两个 Codex 会话在运行，等一个结束后再发送',
           'session_busy' => '电脑端正忙，请稍后重试',
@@ -1743,6 +1771,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
       running = snapshot.running;
       stopping = snapshot.running && snapshot.stopping;
       activeRunId = snapshot.running ? snapshot.runId ?? activeRunId : null;
+      if (!stopping) transcriptMotion.liveRun = activeRunId;
       runStartedAt = snapshot.running ? snapshot.startedAt : null;
       removeDisconnectedRunNotice();
       messages
@@ -2364,6 +2393,7 @@ class _DemoShellState extends State<DemoShell> with WidgetsBindingObserver {
 
     setState(() {
       stopping = true;
+      transcriptMotion.liveRun = null;
       messages.add(TranscriptMessage.system('正在停止'));
     });
     persistTranscriptSnapshotLater();
@@ -5336,63 +5366,94 @@ class ChatScreen extends StatelessWidget {
             );
     }
 
+    final questionKey = codexQuestion == null
+        ? null
+        : GlobalObjectKey<CodexQuestionCardState>(codexQuestion!);
+    XinglingState activity() {
+      if (presentation.phase != ConsolePhase.running) return XinglingState.idle;
+      if (questionKey != null) return XinglingState.waiting;
+      return XinglingState.activity(
+        messages,
+        streaming: transcriptMotion?.replying == true,
+      );
+    }
+
+    Widget statusPanel(XinglingState state) => RecoveryStatePanel(
+      key: ValueKey(activeSessionId),
+      presentation: presentation,
+      activity: state,
+      onOpenQuestion: () => questionKey?.currentState?.expand(),
+      completionEvent: completionEvent,
+      hostLabel: session?.deviceName,
+      failureDetail: evidence.failureDetail,
+      failureKey: (
+        activeSessionId,
+        messages.lastIndexWhere((message) => message.role == MessageRole.user),
+      ),
+      reconnectSnapshot: reconnectSnapshot,
+      hasTranscript: messages.isNotEmpty,
+      hasDraft:
+          promptController.text.trim().isNotEmpty ||
+          pendingAttachments.isNotEmpty,
+      onReconnect: onReconnect,
+      onStop: onStop,
+      onOpenWorkspace: onOpenWorkspace,
+      onEditPreviousPrompt: canRestorePreviousPrompt
+          ? () => onFillPrompt(previousPrompt)
+          : null,
+    );
     final headerNotification = switching
-        ? Semantics(
-            liveRegion: true,
-            label: peek!.failed
-                ? '切换「${peek!.title}」失败'
-                : '正在同步「${peek!.title}」',
-            child: Padding(
-              padding: const EdgeInsets.only(top: _AgentNameplate.hitPadding),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: peek!.failed
-                        ? TextButton.icon(
-                            onPressed: onRetryPeek,
-                            icon: SmartIcon(
-                              LucideIcons.rotateCcw,
-                              size: AppIconSizes.inline,
-                            ),
-                            label: const Text('重试'),
-                          )
-                        : const SizedBox.shrink(),
+        ? Stack(
+            alignment: Alignment.topCenter,
+            clipBehavior: Clip.none,
+            children: [
+              Semantics(
+                liveRegion: true,
+                label: peek!.failed
+                    ? '切换「${peek!.title}」失败'
+                    : '正在同步「${peek!.title}」',
+                child: Padding(
+                  padding: const EdgeInsets.only(
+                    top: _AgentNameplate.hitPadding,
                   ),
-                  IconButton(
-                    key: const ValueKey('session-switch-return'),
-                    tooltip: '返回当前会话',
-                    onPressed: onExitPeek,
-                    icon: const SmartIcon(LucideIcons.x, size: 18),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: peek!.failed
+                            ? TextButton.icon(
+                                onPressed: onRetryPeek,
+                                icon: SmartIcon(
+                                  LucideIcons.rotateCcw,
+                                  size: AppIconSizes.inline,
+                                ),
+                                label: const Text('重试'),
+                              )
+                            : const SizedBox.shrink(),
+                      ),
+                      IconButton(
+                        key: const ValueKey('session-switch-return'),
+                        tooltip: '返回当前会话',
+                        onPressed: onExitPeek,
+                        icon: const SmartIcon(LucideIcons.x, size: 18),
+                      ),
+                    ],
                   ),
-                ],
+                ),
               ),
-            ),
+              const Positioned(
+                top: AppSizes.touchTarget - AppSizes.sessionHeader,
+                child: IgnorePointer(child: XinglingAvatar(XinglingState.idle)),
+              ),
+            ],
           )
         : peeking
-        ? null
-        : RecoveryStatePanel(
-            key: ValueKey(activeSessionId),
-            presentation: presentation,
-            completionEvent: completionEvent,
-            hostLabel: session?.deviceName,
-            failureDetail: evidence.failureDetail,
-            failureKey: (
-              activeSessionId,
-              messages.lastIndexWhere(
-                (message) => message.role == MessageRole.user,
-              ),
-            ),
-            reconnectSnapshot: reconnectSnapshot,
-            hasTranscript: messages.isNotEmpty,
-            hasDraft:
-                promptController.text.trim().isNotEmpty ||
-                pendingAttachments.isNotEmpty,
-            onReconnect: onReconnect,
-            onStop: onStop,
-            onOpenWorkspace: onOpenWorkspace,
-            onEditPreviousPrompt: canRestorePreviousPrompt
-                ? () => onFillPrompt(previousPrompt)
-                : null,
+        ? const _AgentNameplate()
+        : transcriptRevisionListenable == null
+        ? statusPanel(activity())
+        : _ValueListenableSelector<int, XinglingState>(
+            valueListenable: transcriptRevisionListenable!,
+            selector: (_) => activity(),
+            builder: (_, state, _) => statusPanel(state),
           );
 
     Widget buildHeader(String? activeModelName, Widget? notification) =>
@@ -5518,7 +5579,7 @@ class ChatScreen extends StatelessWidget {
       final question = codexQuestion;
       if (peeking || !running || stopping || question == null) return composer;
       return CodexQuestionCard(
-        key: ValueKey(question.key),
+        key: questionKey,
         question: question,
         onAnswer: connected && !offline && onAnswerCodex != null
             ? (answers) => onAnswerCodex!(question, answers)
@@ -5972,17 +6033,6 @@ class ConnectionHeader extends StatelessWidget {
     final headerFillOpacity =
         AppPalette.of(context).brightness == Brightness.dark ? 0.34 : 0.42;
 
-    const avatar = Image(
-      image: AssetImage('assets/agent_avatar.png'),
-      width: AppSizes.touchTarget,
-      height: AppSizes.touchTarget,
-      excludeFromSemantics: true,
-    );
-    final animateAvatar =
-        running &&
-        console.phase == ConsolePhase.running &&
-        !MediaQuery.disableAnimationsOf(context) &&
-        TickerMode.of(context);
     final status =
         notification ??
         (showActivePill
@@ -6070,21 +6120,13 @@ class ConnectionHeader extends StatelessWidget {
             ),
           ],
         ),
-        IgnorePointer(
-          child: animateAvatar
-              ? _RunningAgentAvatar(
-                  key: ValueKey(activeSessionId),
-                  child: avatar,
-                )
-              : avatar,
-        ),
       ],
     );
   }
 }
 
 class _RunningAgentAvatar extends StatefulWidget {
-  const _RunningAgentAvatar({super.key, required this.child});
+  const _RunningAgentAvatar({required this.child});
 
   final Widget child;
 
@@ -6168,6 +6210,7 @@ class _AgentNameplate extends StatelessWidget {
   static const hitPadding = AppSizes.touchTarget - 34;
 
   const _AgentNameplate({
+    this.state = XinglingState.idle,
     this.statusKey,
     this.label,
     this.color,
@@ -6180,35 +6223,51 @@ class _AgentNameplate extends StatelessWidget {
   factory _AgentNameplate.active(
     BuildContext context,
     ConsolePresentation presentation,
-    VoidCallback onTap,
-  ) {
+    VoidCallback onTap, {
+    XinglingState state = XinglingState.running,
+  }) {
     final palette = AppPalette.of(context);
-    final color = presentation.tone == ConsoleTone.warning
-        ? palette.warning
-        : palette.activityThinking;
+    final active = presentation.phase == ConsolePhase.running;
+    final waiting = state == XinglingState.waiting;
+    final color = switch (state) {
+      XinglingState.waiting => palette.warning,
+      XinglingState.reading => palette.link,
+      XinglingState.editing => palette.success,
+      XinglingState.testing || XinglingState.replying => palette.accentStrong,
+      _ =>
+        presentation.tone == ConsoleTone.warning
+            ? palette.warning
+            : palette.activityThinking,
+    };
     final label = presentation.phase == ConsolePhase.stopping
         ? '等待停止确认'
+        : active
+        ? state.label
         : presentation.statusLabel;
     return _AgentNameplate(
+      state: active ? state : XinglingState.idle,
       statusKey: const ValueKey('session-activity-pill'),
       label: label,
       color: color,
-      indicator: Icon(
-        switch (presentation.phase) {
-          ConsolePhase.uploading => LucideIcons.uploadCloud,
-          ConsolePhase.stopping => LucideIcons.square,
-          ConsolePhase.stopTimedOut => LucideIcons.circleAlert,
-          _ => PhosphorIconsFill.sparkle,
-        },
-        size: 12,
-        color: color,
-      ),
+      indicator: active
+          ? XinglingIndicator(state, color)
+          : Icon(
+              switch (presentation.phase) {
+                ConsolePhase.uploading => LucideIcons.uploadCloud,
+                ConsolePhase.stopping => LucideIcons.square,
+                ConsolePhase.stopTimedOut => LucideIcons.circleAlert,
+                _ => PhosphorIconsFill.sparkle,
+              },
+              size: 12,
+              color: color,
+            ),
       onTap: onTap,
       semanticsLabel: '星铃，$label',
-      semanticsHint: '查看工作区',
+      semanticsHint: waiting ? '回答星铃' : '查看工作区',
     );
   }
 
+  final XinglingState state;
   final Key? statusKey;
   final String? label;
   final Color? color;
@@ -6230,7 +6289,7 @@ class _AgentNameplate extends StatelessWidget {
           opacity: animation.drive(CurveTween(curve: const Interval(0.84, 1))),
           child: AnimatedSize(
             alignment: Alignment.centerLeft,
-            duration: AppMotion.fast,
+            duration: AppMotion.standard,
             curve: AppMotion.enter,
             clipBehavior: Clip.none,
             child: child,
@@ -6240,9 +6299,11 @@ class _AgentNameplate extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final reduced = MediaQuery.disableAnimationsOf(context);
+    final reduced =
+        MediaQuery.disableAnimationsOf(context) || !TickerMode.of(context);
     final description = semanticsLabel ?? '星铃';
-    final suffix = label == null
+    final avatar = XinglingAvatar(state);
+    final row = label == null
         ? null
         : Row(
             mainAxisSize: MainAxisSize.min,
@@ -6261,6 +6322,16 @@ class _AgentNameplate extends StatelessWidget {
               ),
             ],
           );
+    final suffix = row == null || state == XinglingState.idle || reduced
+        ? row
+        : KeyedSubtree(
+            child: SignalEntrance(
+              key: ValueKey(state),
+              animate: true,
+              distance: 2,
+              child: row,
+            ),
+          );
     final nameStyle = Theme.of(context).textTheme.titleSmall;
     final lineHeight =
         MediaQuery.textScalerOf(context).scale(nameStyle?.fontSize ?? 14) *
@@ -6269,6 +6340,8 @@ class _AgentNameplate extends StatelessWidget {
       enabled: onTap != null,
       child: Stack(
         key: const ValueKey('recovery-state-panel'),
+        alignment: Alignment.topCenter,
+        clipBehavior: Clip.none,
         children: [
           ExcludeSemantics(
             child: Padding(
@@ -6330,6 +6403,16 @@ class _AgentNameplate extends StatelessWidget {
                     ),
             ),
           ),
+          Positioned(
+            top: AppSizes.touchTarget - AppSizes.sessionHeader,
+            child: IgnorePointer(
+              child: RepaintBoundary(
+                child: state == XinglingState.running && !reduced
+                    ? _RunningAgentAvatar(child: avatar)
+                    : avatar,
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -6340,6 +6423,8 @@ class RecoveryStatePanel extends StatefulWidget {
   const RecoveryStatePanel({
     super.key,
     required this.presentation,
+    this.activity = XinglingState.running,
+    this.onOpenQuestion,
     this.hostLabel,
     this.failureDetail,
     this.failureKey,
@@ -6354,6 +6439,8 @@ class RecoveryStatePanel extends StatefulWidget {
   });
 
   final ConsolePresentation presentation;
+  final XinglingState activity;
+  final VoidCallback? onOpenQuestion;
   final String? hostLabel;
   final String? failureDetail;
   final Object? failureKey;
@@ -6383,6 +6470,8 @@ class RecoveryStatePanel extends StatefulWidget {
 }
 
 class _RecoveryStatePanelState extends State<RecoveryStatePanel> {
+  Timer? activityTimer;
+  late XinglingState activity = widget.activity;
   Timer? completionTimer;
   Timer? stoppedTimer;
   ModalRoute<void>? detailsRoute;
@@ -6407,6 +6496,24 @@ class _RecoveryStatePanelState extends State<RecoveryStatePanel> {
   @override
   void didUpdateWidget(covariant RecoveryStatePanel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.activity != oldWidget.activity ||
+        widget.presentation.phase != oldWidget.presentation.phase) {
+      activityTimer?.cancel();
+      if (widget.presentation.phase != ConsolePhase.running ||
+          widget.activity == XinglingState.waiting ||
+          activity == XinglingState.waiting) {
+        activity = widget.activity;
+      } else {
+        if (oldWidget.presentation.phase != ConsolePhase.running) {
+          activity = XinglingState.running;
+        }
+        if (widget.activity != activity) {
+          activityTimer = Timer(const Duration(milliseconds: 140), () {
+            setState(() => activity = widget.activity);
+          });
+        }
+      }
+    }
     if (widget.presentation.phase != oldWidget.presentation.phase ||
         widget.failureKey != oldWidget.failureKey ||
         widget.failureDetail != oldWidget.failureDetail ||
@@ -6442,7 +6549,7 @@ class _RecoveryStatePanelState extends State<RecoveryStatePanel> {
       // Only an explicit successful terminal event confirms completion.
       HapticFeedback.lightImpact();
       completionTimer?.cancel();
-      completionTimer = Timer(AppMotion.signal, () {
+      completionTimer = Timer(const Duration(milliseconds: 1500), () {
         if (!mounted) return;
         setState(() => showCompletion = false);
       });
@@ -6456,6 +6563,7 @@ class _RecoveryStatePanelState extends State<RecoveryStatePanel> {
 
   @override
   void dispose() {
+    activityTimer?.cancel();
     completionTimer?.cancel();
     stoppedTimer?.cancel();
     dismissDetails();
@@ -6742,12 +6850,15 @@ class _RecoveryStatePanelState extends State<RecoveryStatePanel> {
           };
     if (content == null) {
       return switch (widget.presentation.phase) {
-        ConsolePhase.running || ConsolePhase.uploading =>
-          _AgentNameplate.active(
-            context,
-            widget.presentation,
-            widget.onOpenWorkspace,
-          ),
+        ConsolePhase.running ||
+        ConsolePhase.uploading => _AgentNameplate.active(
+          context,
+          widget.presentation,
+          activity == XinglingState.waiting
+              ? widget.onOpenQuestion ?? widget.onOpenWorkspace
+              : widget.onOpenWorkspace,
+          state: activity,
+        ),
         _ => const _AgentNameplate(),
       };
     }
@@ -6755,6 +6866,10 @@ class _RecoveryStatePanelState extends State<RecoveryStatePanel> {
         ? 'completed'
         : widget.presentation.phase.name;
     final summary = switch (widget.presentation.phase) {
+      ConsolePhase.connected when showCompletion =>
+        XinglingState.completed.label,
+      ConsolePhase.failed => XinglingState.failed.label,
+      ConsolePhase.stopped => '已停止',
       ConsolePhase.offline when reconnecting && reconnectAttempt < 6 =>
         switch (reconnectSecondsRemaining) {
           final int seconds when seconds > 0 => '重连 · $seconds 秒后',
@@ -6766,6 +6881,7 @@ class _RecoveryStatePanelState extends State<RecoveryStatePanel> {
     };
     final hasDetails =
         content.action != null ||
+        showCompletion ||
         widget.presentation.phase == ConsolePhase.failed;
     final VoidCallback? openDetails = hasDetails
         ? () => unawaited(showStatusDetails(content))
@@ -6777,6 +6893,11 @@ class _RecoveryStatePanelState extends State<RecoveryStatePanel> {
 
     return _AgentNameplate(
       statusKey: ValueKey('recovery-state-$phaseKey'),
+      state: showCompletion
+          ? XinglingState.completed
+          : widget.presentation.phase == ConsolePhase.failed
+          ? XinglingState.failed
+          : XinglingState.idle,
       label: summary,
       color: toneColor,
       semanticsLabel: semanticsLabel,
@@ -8265,24 +8386,41 @@ class _TranscriptProcessBlock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final tools = group.rows
-        .where((row) => row.message.activityKind == ActivityKind.tool)
-        .map((row) => row.message)
-        .toList();
-    final reveal = group.rows.any((row) => row.rawIndex == revealRawIndex);
-    final liveThought = group.running
-        ? group.rows
-              .where(
-                (row) =>
-                    row.message.activityKind == ActivityKind.thinking &&
-                    row.message.activityState == ActivityState.running,
-              )
-              .lastOrNull
-        : null;
-    final historyRows = group.rows.where((row) => row != liveThought).toList();
-    final narration = historyRows
-        .where((row) => row.message.role == MessageRole.assistant)
-        .lastOrNull;
+    final tools = <TranscriptMessage>[];
+    String? revealActivityId;
+    var reveal = false;
+    _VisibleTranscriptRow? liveThought;
+    for (final row in group.rows) {
+      final msg = row.message;
+      if (msg.activityKind == ActivityKind.tool) tools.add(msg);
+      if (row.rawIndex == revealRawIndex) {
+        reveal = true;
+        revealActivityId ??= msg.activityId;
+      }
+      if (group.running &&
+          msg.activityKind == ActivityKind.thinking &&
+          msg.activityState == ActivityState.running) {
+        liveThought = row;
+      }
+    }
+    final historyRows = headerOnly
+        ? const <_VisibleTranscriptRow>[]
+        : [
+            for (final row in group.rows)
+              if (row != liveThought) row,
+          ];
+    _VisibleTranscriptRow? narration;
+    if (!headerOnly) {
+      for (var i = historyRows.length - 1; i >= 0; i--) {
+        if (historyRows[i].message.role == MessageRole.assistant) {
+          narration = historyRows[i];
+          break;
+        }
+      }
+    }
+    final hasHistory = headerOnly
+        ? group.rows.any((row) => row != liveThought)
+        : historyRows.isNotEmpty;
     Widget buildParts(Widget Function(TranscriptMessage)? buildTool) => Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -8296,24 +8434,21 @@ class _TranscriptProcessBlock extends StatelessWidget {
         ],
       ],
     );
-    final content = historyRows.isEmpty
+    final content = !hasHistory
         ? buildParts(null)
         : ActivityTimelineCard(
             activities: tools,
             running: group.running,
             expanded: reveal ? true : expanded,
             onExpandedChanged: onExpandedChanged,
-            revealActivityId: reveal
-                ? group.rows
-                      .firstWhere((row) => row.rawIndex == revealRawIndex)
-                      .message
-                      .activityId
-                : null,
+            revealActivityId: reveal ? revealActivityId : null,
             contentBuilder: (context, buildTool) => headerOnly
                 ? const SizedBox.shrink()
                 : buildParts(buildTool),
             headerOnly: headerOnly,
-            preview: narration == null ? null : buildPart(narration),
+            preview: headerOnly || narration == null
+                ? null
+                : buildPart(narration),
           );
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -9391,15 +9526,28 @@ class _TranscriptViewState extends State<TranscriptView>
       }
     }
     final itemCount = displayRows.length + (echo == null ? 0 : 1);
-    final earlierCount = displayRows.takeWhile((item) {
-      final index = switch (item) {
-        _ProcessGroupRow group => group.rawIndex,
-        (_ProcessGroupRow group, _VisibleTranscriptRow _) => group.rawIndex,
-        _ => (item as _VisibleTranscriptRow).rawIndex,
-      };
-      return index + widget.messageStart <
-          (transcriptCenterIndex ?? widget.messageStart);
-    }).length;
+    final centerIndex = transcriptCenterIndex ?? widget.messageStart;
+    var earlierCount = 0;
+    if (centerIndex > widget.messageStart && displayRows.isNotEmpty) {
+      // displayRows is ordered monotonically by rawIndex; binary search in O(log N).
+      var lo = 0;
+      var hi = displayRows.length;
+      while (lo < hi) {
+        final mid = (lo + hi) >> 1;
+        final item = displayRows[mid];
+        final index = switch (item) {
+          _ProcessGroupRow group => group.rawIndex,
+          (_ProcessGroupRow group, _VisibleTranscriptRow _) => group.rawIndex,
+          _ => (item as _VisibleTranscriptRow).rawIndex,
+        };
+        if (index + widget.messageStart < centerIndex) {
+          lo = mid + 1;
+        } else {
+          hi = mid;
+        }
+      }
+      earlierCount = lo;
+    }
     Object itemAt(int index) {
       if (index < displayRows.length) return displayRows[index];
       return echo!;
@@ -10470,26 +10618,23 @@ class MarkdownSourceLink {
 }
 
 final _markdownSourceMarker = RegExp(
-  r'https?\\?:|&|www\.',
+  r'https?\\?:|www\.|&(?:#\d+|#x[0-9a-f]+|colon);',
   caseSensitive: false,
 );
 
 const _maxCachedMarkdownSourceLinks = 64;
-const _maxCachedMarkdownSourceLength = 65536;
+const _maxCachedMarkdownSourceLength = 131072;
 final _markdownSourceLinksCache = <String, List<MarkdownSourceLink>>{};
 
 List<MarkdownSourceLink> extractMarkdownSourceLinks(String data) {
-  // Include escaped or encoded schemes and GFM's www autolinks.
+  // Include escaped or encoded schemes and GFM's www autolinks without triggering
+  // on ordinary C/JS/Dart `&&` or `&` operators.
   if (!_markdownSourceMarker.hasMatch(data)) return const [];
   final cached = _markdownSourceLinksCache.remove(data);
   if (cached != null) {
     _markdownSourceLinksCache[data] = cached;
     return cached;
   }
-  final document = md.Document(
-    extensionSet: md.ExtensionSet.gitHubFlavored,
-    encodeHtml: false,
-  );
   final sources = <Uri, MarkdownSourceLink>{};
 
   void visit(md.Node node) {
@@ -10515,7 +10660,7 @@ List<MarkdownSourceLink> extractMarkdownSourceLinks(String data) {
     }
   }
 
-  for (final node in document.parseLines(const LineSplitter().convert(data))) {
+  for (final node in parseMarkdownNodes(data)) {
     visit(node);
   }
   final result = List<MarkdownSourceLink>.unmodifiable(sources.values);
@@ -14995,7 +15140,11 @@ void mergeRemoteActivity(
   }
   var existingIndex = -1;
   for (var index = messages.length - 1; index >= start; index--) {
-    if (messages[index].activityId == activity.id) {
+    final message = messages[index];
+    if (message.activityId == activity.id ||
+        (activity.kind == ActivityKind.thinking &&
+            message.activityId == 'thinking' &&
+            message.activityState == ActivityState.running)) {
       existingIndex = index;
       break;
     }

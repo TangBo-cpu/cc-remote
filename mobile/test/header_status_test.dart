@@ -4,6 +4,7 @@ import 'package:cc_remote/data/websocket_client.dart';
 import 'package:cc_remote/main.dart';
 import 'package:cc_remote/session_interaction.dart';
 import 'package:cc_remote/signal_console_theme.dart';
+import 'package:cc_remote/xingling.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -36,6 +37,52 @@ Widget panel(ConsolePhase phase, {VoidCallback? onOpenWorkspace}) =>
     );
 
 void main() {
+  test('only current, unambiguous operations drive the nameplate', () {
+    final messages = <TranscriptMessage>[];
+    void command(String command, XinglingState expected) {
+      mergeRemoteActivity(
+        messages,
+        RemoteActivity(
+          id: 'shell',
+          kind: ActivityKind.tool,
+          state: ActivityState.running,
+          toolName: 'Shell',
+          detail: command,
+        ),
+      );
+      expect(XinglingState.activity(messages, streaming: false), expected);
+    }
+
+    command(
+      r'"C:\Program Files\PowerShell\7\pwsh.exe" -Command "npm test"',
+      XinglingState.testing,
+    );
+    command("Get-Content 'private.dart'", XinglingState.reading);
+    command("echo 'flutter test'", XinglingState.running);
+    command('npm test && npm run build', XinglingState.running);
+    command('rg test lib/', XinglingState.reading);
+    beginPrompt(messages, 'Next');
+    expect(
+      XinglingState.activity(messages, streaming: false),
+      XinglingState.running,
+    );
+  });
+
+  testWidgets('idle blink ends and remains off with reduced motion', (
+    tester,
+  ) async {
+    const idle = XinglingAvatar(XinglingState.idle);
+    final blink = find.image(const AssetImage('assets/xingling/blink.webp'));
+    await tester.pumpWidget(host(idle));
+    await tester.pump(const Duration(seconds: 5));
+    expect(blink, findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 130));
+    expect(blink, findsNothing);
+    await tester.pumpWidget(host(idle, reduced: true));
+    await tester.pump(const Duration(seconds: 5));
+    expect(blink, findsNothing);
+  });
+
   testWidgets('avatar hops once per run and rests between alternating tilts', (
     tester,
   ) async {
@@ -45,7 +92,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     final controller = TextEditingController();
     addTearDown(controller.dispose);
-    final avatar = find.image(const AssetImage('assets/agent_avatar.png'));
+    final avatar = find.byType(XinglingAvatar);
     Offset center() => tester.getCenter(avatar);
     for (final brightness in Brightness.values) {
       Future<void> chat({
@@ -203,9 +250,18 @@ void main() {
     expect(changing.height, active.height);
     await tester.pump(AppMotion.standard);
     final completed = tester.getRect(plate);
-    expect(completed.width, greaterThan(changing.width));
-    expect(find.text('任务已完成'), findsOneWidget);
-    await tester.pump(AppMotion.signal);
+    expect(completed.center, changing.center);
+    expect(find.text('完成啦'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 1190));
+    expect(
+      find.byKey(const ValueKey('recovery-state-completed')),
+      findsOneWidget,
+    );
+    await tester.pump(const Duration(milliseconds: 10));
+    expect(
+      find.byKey(const ValueKey('recovery-state-completed')),
+      findsNothing,
+    );
     await tester.pump(const Duration(milliseconds: 120));
     final folding = tester.getRect(plate);
     expect(folding.width, lessThan(completed.width));
@@ -213,7 +269,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.getSize(plate).width, lessThan(folding.width));
     expect(find.text('星铃'), findsOneWidget);
-    expect(find.text('任务已完成'), findsNothing);
+    expect(find.text('完成啦'), findsNothing);
   });
 
   testWidgets('activity signal pauses for reduced motion and hidden routes', (
@@ -253,6 +309,86 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     expect(tester.binding.transientCallbackCount, 0);
   });
+
+  testWidgets(
+    'all working expressions fit both themes and respect reduced motion',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      for (final width in [320.0, 393.0]) {
+        tester.view.physicalSize = Size(width, 700);
+        for (final brightness in Brightness.values) {
+          for (final scale in [1.0, 2.0]) {
+            for (final activity in XinglingState.values.where(
+              (s) =>
+                  s.index >= XinglingState.running.index &&
+                  s.index <= XinglingState.waiting.index,
+            )) {
+              await tester.pumpWidget(
+                host(
+                  Padding(
+                    padding: const EdgeInsets.all(8),
+                    child: ConnectionHeader(
+                      session: null,
+                      running: true,
+                      connected: true,
+                      offline: false,
+                      uploadingAttachments: false,
+                      modelName: null,
+                      contextWindow: null,
+                      remainingContext: null,
+                      notification: RecoveryStatePanel(
+                        presentation: const ConsolePresentation(
+                          ConsolePhase.running,
+                        ),
+                        activity: activity,
+                        onReconnect: () {},
+                        onStop: () {},
+                        onOpenWorkspace: () {},
+                      ),
+                      onReconnect: () {},
+                      onOpenSettings: () {},
+                      onNewConversation: () {},
+                      onOpenSessions: () {},
+                      onOpenWorkspace: () {},
+                    ),
+                  ),
+                  brightness: brightness,
+                  scale: scale,
+                  reduced: true,
+                ),
+              );
+              await tester.pump(const Duration(milliseconds: 300));
+              await tester.pump();
+              final pill = find.byKey(const ValueKey('session-activity-pill'));
+              final rect = tester.getRect(pill);
+              expect(rect.center.dx, width / 2);
+              expect(rect.height, greaterThanOrEqualTo(48));
+              expect(rect.width, lessThanOrEqualTo(160));
+              expect(tester.getSemantics(pill).label, '星铃，${activity.label}');
+              expect(
+                tester
+                    .widget<XinglingAvatar>(find.byType(XinglingAvatar))
+                    .state,
+                activity,
+              );
+              for (final type in [XinglingAvatar, XinglingIndicator]) {
+                expect(
+                  find.descendant(
+                    of: find.byType(type),
+                    matching: find.byType(TweenAnimationBuilder<double>),
+                  ),
+                  findsNothing,
+                );
+              }
+              expect(tester.takeException(), isNull);
+            }
+          }
+        }
+      }
+    },
+  );
 
   testWidgets(
     'header capsules fit narrow screens, large text and both palettes',
@@ -303,9 +439,7 @@ void main() {
               final status = find.byKey(
                 const ValueKey('session-activity-pill'),
               );
-              final avatar = tester.getRect(
-                find.image(const AssetImage('assets/agent_avatar.png')),
-              );
+              final avatar = tester.getRect(find.byType(XinglingAvatar));
               expect(avatar.size, const Size.square(48));
               expect(avatar.center.dx, 160);
               expect(avatar.top, 8);
